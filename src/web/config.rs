@@ -121,7 +121,7 @@ fn merge_yaml_value(
                 })
                 .unwrap_or(false);
         if keep_existing {
-            // Frontend redacts secrets in /api/config as "***"; keep existing value when unchanged.
+            // Frontend redacts secrets in /api/v1/config as "***"; keep existing value when unchanged.
             return;
         }
     }

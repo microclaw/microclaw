@@ -58,6 +58,12 @@ pub(crate) struct HookWakeRequest {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct StreamQuery {
+    pub(crate) last_event_id: Option<u64>,
+}
+
+/// `GET /api/v1/runs/:run_id/events` after the path and query are joined.
+#[derive(Debug)]
+pub(crate) struct StreamRun {
     pub(crate) run_id: String,
     pub(crate) last_event_id: Option<u64>,
 }
@@ -67,7 +73,7 @@ pub(crate) struct ResetRequest {
     pub(crate) session_key: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 pub(crate) struct RunStatusQuery {
     pub(crate) run_id: String,
 }

@@ -184,7 +184,7 @@ pub(crate) async fn api_send(
     {
         info!(
             target: "web",
-            endpoint = "/api/send",
+            endpoint = "/api/v1/chat",
             session_key = %session_key,
             status = status.as_u16(),
             reason = %msg,
@@ -204,7 +204,7 @@ pub(crate) async fn api_send(
         .await;
     info!(
         target: "web",
-        endpoint = "/api/send",
+        endpoint = "/api/v1/chat",
         session_key = %session_key,
         ok = result.is_ok(),
         latency_ms = start.elapsed().as_millis(),

@@ -144,6 +144,15 @@ pub async fn api_task_runs(
     })))
 }
 
+pub async fn api_create_task(
+    headers: HeaderMap,
+    State(state): State<WebState>,
+    Json(_body): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    require_scope(&state, &headers, AuthScope::Write).await?;
+    Err((StatusCode::NOT_IMPLEMENTED, "not implemented".into()))
+}
+
 /// Allowed panel-driven status transitions. Everything else is rejected so
 /// the web UI cannot resurrect retired tasks or fight the scheduler over a
 /// task it has already claimed (`running` rows are only touched by the

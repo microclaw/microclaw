@@ -12,9 +12,9 @@
 
 ## 通用检查接口
 
-- `GET /api/metrics`
-- `GET /api/metrics/summary`
-- `GET /api/metrics/history?minutes=60`
+- `GET /api/v1/metrics`
+- `GET /api/v1/metrics/summary`
+- `GET /api/v1/metrics/history?minutes=60`
 
 ---
 
@@ -148,8 +148,8 @@
 1. 执行若干工具/MCP请求后，访问 metrics 接口。
 2. 检查字段完整性。
 - 检查项:
-1. `/api/metrics` 包含 `mcp_rate_limited_rejections`、`mcp_bulkhead_rejections`、`mcp_circuit_open_rejections`。
-2. `/api/metrics/summary` 包含 `summary.mcp_rejections_total`、`summary.mcp_rejection_ratio`。
+1. `/api/v1/metrics` 包含 `mcp_rate_limited_rejections`、`mcp_bulkhead_rejections`、`mcp_circuit_open_rejections`。
+2. `/api/v1/metrics/summary` 包含 `summary.mcp_rejections_total`、`summary.mcp_rejection_ratio`。
 - 预期:
 1. 字段存在且类型正确（整数/浮点）。
 - 记录:
@@ -163,7 +163,7 @@
 1. 产生一些流量。
 2. 访问历史接口查看 points。
 - 检查项:
-1. `/api/metrics/history?minutes=60` 的 `points` 非空。
+1. `/api/v1/metrics/history?minutes=60` 的 `points` 非空。
 2. 每个点含 `mcp_rate_limited_rejections`、`mcp_bulkhead_rejections`、`mcp_circuit_open_rejections`。
 - 预期:
 1. 指标按分钟桶落盘且可读。

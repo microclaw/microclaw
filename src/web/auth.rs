@@ -91,11 +91,110 @@ pub(super) async fn api_auth_set_password(
     Ok(Json(json!({"ok": true})))
 }
 
+/// Headers a reverse proxy adds. A request carrying any of them did not
+/// originate on this machine, even when the TCP peer is loopback (the proxy).
+pub(crate) const FORWARDING_HEADERS: &[&str] = &["x-forwarded-for", "forwarded", "x-real-ip"];
+
+/// Error code returned when the default password is used from elsewhere.
+pub(crate) const DEFAULT_PASSWORD_REMOTE_ERROR: &str = "default_password_local_only";
+
+/// Whether a request provably comes from this machine: the TCP peer is a
+/// loopback address and no proxy forwarded it. An unknown peer is not local.
+pub(crate) fn request_is_local(peer: Option<std::net::SocketAddr>, headers: &HeaderMap) -> bool {
+    let Some(peer) = peer else {
+        return false;
+    };
+    let ip = match peer.ip() {
+        std::net::IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map(std::net::IpAddr::V4)
+            .unwrap_or(std::net::IpAddr::V6(v6)),
+        v4 => v4,
+    };
+    ip.is_loopback() && !FORWARDING_HEADERS.iter().any(|h| headers.contains_key(*h))
+}
+
+/// Whether `web_host` binds only loopback interfaces.
+pub(crate) fn bind_host_is_loopback(host: &str) -> bool {
+    let host = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.parse::<std::net::IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
+}
+
+fn default_password_refusal() -> axum::response::Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "ok": false,
+            "error": DEFAULT_PASSWORD_REMOTE_ERROR,
+            "message": "This server still uses the default password, which only works from the \
+                        machine it runs on. Set your own operator password, then sign in again.",
+            "how_to_fix": [
+                "microclaw web password <new-password>   (on the server; min 8 chars)",
+                "microclaw setup   (the wizard asks for a Web password)",
+                format!("{WEB_PASSWORD_ENV}=<new-password>   (environment variable, read at startup; for containers)"),
+            ],
+            "docs": "https://microclaw.ai/docs/upgrade-1.0#default-password",
+        })),
+    )
+        .into_response()
+}
+
+/// What `apply_startup_password` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartupPassword {
+    /// A custom password was already stored; nothing changed.
+    Custom,
+    /// `MICROCLAW_WEB_PASSWORD` was stored as the operator password.
+    FromEnv,
+    /// No custom password: the default one is in effect (loopback only).
+    Default,
+}
+
+/// Decide the operator password at startup. The environment value is applied
+/// only while no custom password is stored (none at all, or still the
+/// default), so it never overrides a password set by the operator later.
+pub(crate) fn apply_startup_password(
+    db: &microclaw::engine::storage::db::Database,
+    env_password: Option<&str>,
+) -> Result<StartupPassword, microclaw::protocol::error::MicroClawError> {
+    let stored = db.get_auth_password_hash()?;
+    let custom = stored
+        .as_deref()
+        .map(|h| !verify_password_hash(h, DEFAULT_WEB_PASSWORD))
+        .unwrap_or(false);
+    if custom {
+        if env_password.is_some() {
+            info!("{WEB_PASSWORD_ENV} is set but an operator password is already stored; keeping the stored one");
+        }
+        return Ok(StartupPassword::Custom);
+    }
+    if let Some(candidate) = env_password.map(str::trim).filter(|v| !v.is_empty()) {
+        if candidate.len() < 8 {
+            warn!("{WEB_PASSWORD_ENV} ignored: the password must be at least 8 characters");
+        } else if candidate == DEFAULT_WEB_PASSWORD {
+            warn!("{WEB_PASSWORD_ENV} ignored: it is the default password");
+        } else {
+            db.upsert_auth_password_hash(&make_password_hash(candidate))?;
+            return Ok(StartupPassword::FromEnv);
+        }
+    }
+    if stored.is_none() {
+        db.upsert_auth_password_hash(&make_password_hash(DEFAULT_WEB_PASSWORD))?;
+    }
+    Ok(StartupPassword::Default)
+}
+
 pub(super) async fn api_auth_login(
+    connect: Option<axum::extract::ConnectInfo<std::net::SocketAddr>>,
     headers: HeaderMap,
     State(state): State<WebState>,
     Json(body): Json<LoginRequest>,
-) -> Result<impl IntoResponse, (StatusCode, String)> {
+) -> Result<axum::response::Response, (StatusCode, String)> {
     metrics_http_inc(&state).await;
     let client_key = client_key_from_headers_with_config(&headers, &state.app_state.config);
     let allowed = state
@@ -115,6 +214,24 @@ pub(super) async fn api_auth_login(
     let Some(hash) = maybe_hash else {
         return Err((StatusCode::BAD_REQUEST, "password is not configured".into()));
     };
+    // The default password is a first-run convenience for the machine the
+    // server runs on. From anywhere else (or through a proxy) every attempt is
+    // refused until the operator sets a password of their own.
+    if verify_password_hash(&hash, DEFAULT_WEB_PASSWORD)
+        && !request_is_local(connect.map(|c| c.0), &headers)
+    {
+        audit_log(
+            &state,
+            "operator",
+            "login",
+            "auth.login",
+            None,
+            "denied",
+            Some(DEFAULT_PASSWORD_REMOTE_ERROR),
+        )
+        .await;
+        return Ok(default_password_refusal());
+    }
     if !verify_password_hash(&hash, &body.password) {
         return Err((StatusCode::UNAUTHORIZED, "invalid credentials".into()));
     }
@@ -178,7 +295,8 @@ pub(super) async fn api_auth_login(
             "csrf_token": csrf_token,
             "session_id": session_id
         })),
-    ))
+    )
+        .into_response())
 }
 
 pub(super) async fn api_auth_logout(
@@ -424,5 +542,214 @@ mod tests {
         let scopes = vec![" ".to_string()];
         let err = normalize_api_key_scopes(scopes).expect_err("expected non-empty scope error");
         assert_eq!(err, "at least one scope is required");
+    }
+}
+
+#[cfg(test)]
+mod default_password_tests {
+    use super::*;
+    #[allow(unused_imports)]
+    use crate::web::test_prelude::*;
+    use axum::extract::ConnectInfo;
+    use std::net::SocketAddr;
+
+    fn login_request(
+        peer: Option<&str>,
+        extra_header: Option<(&str, &str)>,
+        password: &str,
+    ) -> Request<Body> {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri("/api/v1/auth/login")
+            .header("content-type", "application/json");
+        if let Some((name, value)) = extra_header {
+            builder = builder.header(name, value);
+        }
+        let mut req = builder
+            .body(Body::from(json!({ "password": password }).to_string()))
+            .unwrap();
+        if let Some(peer) = peer {
+            req.extensions_mut()
+                .insert(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
+        }
+        req
+    }
+
+    async fn state_with_password(env: Option<&'static str>) -> (WebState, StartupPassword) {
+        let web_state = test_web_state(Box::new(DummyLlm), WebLimits::default());
+        let outcome = call_blocking(web_state.app_state.db.clone(), move |db| {
+            apply_startup_password(db, env)
+        })
+        .await
+        .unwrap();
+        (web_state, outcome)
+    }
+
+    async fn body_json(resp: axum::response::Response) -> serde_json::Value {
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn default_password_logs_in_from_loopback() {
+        let (web_state, outcome) = state_with_password(None).await;
+        assert_eq!(outcome, StartupPassword::Default);
+        for peer in ["127.0.0.1:50000", "[::1]:50000", "[::ffff:127.0.0.1]:50000"] {
+            let resp = build_router(web_state.clone())
+                .oneshot(login_request(Some(peer), None, DEFAULT_WEB_PASSWORD))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "{peer}");
+        }
+    }
+
+    #[tokio::test]
+    async fn default_password_is_refused_from_other_machines() {
+        let (web_state, _) = state_with_password(None).await;
+        for peer in [Some("192.168.1.20:50000"), Some("203.0.113.9:443"), None] {
+            let resp = build_router(web_state.clone())
+                .oneshot(login_request(peer, None, DEFAULT_WEB_PASSWORD))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{peer:?}");
+            let value = body_json(resp).await;
+            assert_eq!(value["error"], DEFAULT_PASSWORD_REMOTE_ERROR);
+            let fixes = value["how_to_fix"].as_array().unwrap();
+            assert_eq!(fixes.len(), 3);
+            assert!(fixes[0]
+                .as_str()
+                .unwrap()
+                .contains("microclaw web password"));
+            assert!(fixes[1].as_str().unwrap().contains("microclaw setup"));
+            assert!(fixes[2]
+                .as_str()
+                .unwrap()
+                .contains("MICROCLAW_WEB_PASSWORD"));
+        }
+    }
+
+    #[tokio::test]
+    async fn default_password_is_refused_behind_a_proxy_on_loopback() {
+        let (web_state, _) = state_with_password(None).await;
+        for header in [
+            ("x-forwarded-for", "203.0.113.9"),
+            ("forwarded", "for=203.0.113.9;proto=https"),
+            ("x-real-ip", "203.0.113.9"),
+        ] {
+            let resp = build_router(web_state.clone())
+                .oneshot(login_request(
+                    Some("127.0.0.1:50000"),
+                    Some(header),
+                    DEFAULT_WEB_PASSWORD,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{}", header.0);
+            assert_eq!(
+                body_json(resp).await["error"],
+                DEFAULT_PASSWORD_REMOTE_ERROR
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn custom_password_works_from_any_address() {
+        let (web_state, _) = state_with_password(None).await;
+        let hash = make_password_hash("my-own-passw0rd");
+        call_blocking(web_state.app_state.db.clone(), move |db| {
+            db.upsert_auth_password_hash(&hash)
+        })
+        .await
+        .unwrap();
+        for (peer, header) in [
+            (Some("203.0.113.9:443"), None),
+            (
+                Some("127.0.0.1:50000"),
+                Some(("x-forwarded-for", "203.0.113.9")),
+            ),
+            (None, None),
+        ] {
+            let resp = build_router(web_state.clone())
+                .oneshot(login_request(peer, header, "my-own-passw0rd"))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "{peer:?} {header:?}");
+        }
+        // The default password is simply wrong now, from anywhere.
+        let resp = build_router(web_state.clone())
+            .oneshot(login_request(
+                Some("127.0.0.1:50000"),
+                None,
+                DEFAULT_WEB_PASSWORD,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn env_password_is_applied_only_without_a_custom_password() {
+        let (web_state, outcome) = state_with_password(Some("from-env-passw0rd")).await;
+        assert_eq!(outcome, StartupPassword::FromEnv);
+        let resp = build_router(web_state.clone())
+            .oneshot(login_request(
+                Some("203.0.113.9:443"),
+                None,
+                "from-env-passw0rd",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // A later start with a different env value keeps the stored password.
+        let db = web_state.app_state.db.clone();
+        let second = call_blocking(db, |db| {
+            apply_startup_password(db, Some("another-passw0rd"))
+        })
+        .await
+        .unwrap();
+        assert_eq!(second, StartupPassword::Custom);
+        let resp = build_router(web_state.clone())
+            .oneshot(login_request(
+                Some("203.0.113.9:443"),
+                None,
+                "another-passw0rd",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn env_password_replaces_a_stored_default_and_rejects_weak_values() {
+        // First start without the variable stores the default hash.
+        let (web_state, outcome) = state_with_password(None).await;
+        assert_eq!(outcome, StartupPassword::Default);
+        let db = web_state.app_state.db.clone();
+        for weak in ["short", DEFAULT_WEB_PASSWORD, "   "] {
+            let outcome =
+                call_blocking(db.clone(), move |db| apply_startup_password(db, Some(weak)))
+                    .await
+                    .unwrap();
+            assert_eq!(outcome, StartupPassword::Default, "{weak:?}");
+        }
+        let outcome = call_blocking(db, |db| {
+            apply_startup_password(db, Some("container-passw0rd"))
+        })
+        .await
+        .unwrap();
+        assert_eq!(outcome, StartupPassword::FromEnv);
+    }
+
+    #[test]
+    fn bind_host_loopback_detection() {
+        for host in ["127.0.0.1", "localhost", "::1", "[::1]", "127.0.0.2"] {
+            assert!(bind_host_is_loopback(host), "{host}");
+        }
+        for host in ["0.0.0.0", "::", "192.168.1.5", "example.com", ""] {
+            assert!(!bind_host_is_loopback(host), "{host}");
+        }
     }
 }

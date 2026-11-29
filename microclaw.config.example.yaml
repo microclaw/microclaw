@@ -352,8 +352,8 @@ channels:
 # Agent-to-agent HTTP integration (optional)
 # Exposes:
 # - /.well-known/agent.json
-# - /api/a2a/agent-card
-# - /api/a2a/message
+# - /api/v1/a2a/agent-card
+# - /api/v1/a2a/message
 # Built-in tools:
 # - a2a_list_peers
 # - a2a_send

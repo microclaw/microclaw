@@ -26,33 +26,32 @@ pub(crate) async fn index_or_ws(
 pub async fn start_web_server(state: Arc<AppState>) {
     let limits = WebLimits::from_config(&state.config);
     let flush_interval = metrics_flush_interval(&state.config);
-    let mut has_password = call_blocking(state.db.clone(), |db| db.get_auth_password_hash())
-        .await
-        .ok()
-        .flatten()
-        .is_some();
-    if !has_password {
-        let default_hash = make_password_hash(DEFAULT_WEB_PASSWORD);
-        let _ = call_blocking(state.db.clone(), move |db| {
-            db.upsert_auth_password_hash(&default_hash)
-        })
-        .await;
-        warn!(
-            "web auth default password enabled: no operator password was configured. Temporary password is '{}'. Please change it in Web UI after sign in.",
-            DEFAULT_WEB_PASSWORD
-        );
-        has_password = true;
+    let env_password = std::env::var(WEB_PASSWORD_ENV).ok();
+    let startup_password = call_blocking(state.db.clone(), move |db| {
+        auth::apply_startup_password(db, env_password.as_deref())
+    })
+    .await;
+    match startup_password {
+        Ok(auth::StartupPassword::Custom) => {}
+        Ok(auth::StartupPassword::FromEnv) => {
+            info!("web auth: operator password set from {WEB_PASSWORD_ENV}");
+        }
+        Ok(auth::StartupPassword::Default) => {
+            if auth::bind_host_is_loopback(&state.config.web_host) {
+                info!(
+                    "web auth: no operator password set; the default password '{}' works from this machine only (http://{}:{}). Set your own with `microclaw web password <new>`.",
+                    DEFAULT_WEB_PASSWORD, state.config.web_host, state.config.web_port
+                );
+            } else {
+                warn!(
+                    "web auth: web_host is {} (not loopback) and no operator password is set. The default password is refused for remote requests, so nobody can sign in from another machine. Set one with `microclaw web password <new>`, `microclaw setup`, or {}=<new> in the environment.",
+                    state.config.web_host, WEB_PASSWORD_ENV
+                );
+            }
+        }
+        Err(e) => error!("web auth: failed to initialize the operator password: {e}"),
     }
-    let bootstrap_token = if has_password {
-        None
-    } else {
-        let token = uuid::Uuid::new_v4().to_string();
-        info!(
-            "web auth bootstrap token generated: use header x-bootstrap-token={} to set operator password",
-            token
-        );
-        Some(token)
-    };
+    let bootstrap_token: Option<String> = None;
     let web_state = WebState {
         bootstrap_token: Arc::new(Mutex::new(bootstrap_token)),
         app_state: state.clone(),
@@ -101,7 +100,12 @@ pub async fn start_web_server(state: Arc<AppState>) {
     };
 
     info!("Web UI available at http://{addr}");
-    if let Err(e) = axum::serve(listener, router).await {
+    if let Err(e) = axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await
+    {
         error!("Web server error: {e}");
     }
 }
@@ -140,121 +144,266 @@ pub(crate) async fn favicon_file() -> impl IntoResponse {
     (StatusCode::NOT_FOUND, "Not Found").into_response()
 }
 
-pub(crate) fn build_router(web_state: WebState) -> Router {
-    Router::new()
-        .route("/", get(index_or_ws))
-        .route("/health", get(api_health_root))
-        .route("/assets/*file", get(asset_file))
-        .route("/icon.png", get(icon_file))
-        .route("/favicon.ico", get(favicon_file))
-        .route("/api/health", get(api_health))
-        .route("/.well-known/agent.json", get(a2a::api_a2a_agent_card))
-        .route("/api/auth/status", get(auth::api_auth_status))
-        .route("/api/auth/password", post(auth::api_auth_set_password))
-        .route("/api/auth/login", post(auth::api_auth_login))
-        .route("/api/auth/logout", post(auth::api_auth_logout))
-        .route(
-            "/api/auth/api_keys",
-            get(auth::api_auth_api_keys).post(auth::api_auth_create_api_key),
+/// Prefix of the versioned operator API. `/api/v1` only grows; a breaking
+/// change ships as `/api/v2`. The full list is snapshotted in
+/// `src/web/api_v1_routes.snapshot` (see `route_contract_matches_snapshot`).
+pub(crate) const API_V1_PREFIX: &str = "/api/v1";
+
+/// Guide a caller of a pre-1.0 path is pointed at.
+pub(crate) const API_MIGRATION_DOC_URL: &str = "https://microclaw.ai/docs/upgrade-1.0#api-clients";
+
+/// Router builder that records every `(method, path)` it registers, so the
+/// contract test can snapshot the surface without a second hand-kept list.
+struct RouteTable {
+    router: Router<WebState>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    routes: Vec<(&'static str, String)>,
+}
+
+impl RouteTable {
+    fn new() -> Self {
+        Self {
+            router: Router::new(),
+            routes: Vec::new(),
+        }
+    }
+
+    fn add(
+        mut self,
+        method: &'static str,
+        path: &str,
+        handler: axum::routing::MethodRouter<WebState>,
+    ) -> Self {
+        self.routes.push((method, path.to_string()));
+        self.router = self.router.route(path, handler);
+        self
+    }
+
+    fn get(self, path: &str, handler: axum::routing::MethodRouter<WebState>) -> Self {
+        self.add("GET", path, handler)
+    }
+
+    /// A versioned API route: `path` is relative to [`API_V1_PREFIX`].
+    fn v1(
+        self,
+        method: &'static str,
+        path: &str,
+        handler: axum::routing::MethodRouter<WebState>,
+    ) -> Self {
+        self.add(method, &format!("{API_V1_PREFIX}{path}"), handler)
+    }
+}
+
+/// Answer for any `/api/...` path that is not a registered `/api/v1` route,
+/// and for the pre-1.0 `/hooks/*` aliases. Unversioned paths were removed in
+/// 1.0.0 without a deprecation release, so the body says where they went.
+pub(crate) async fn api_unversioned_gone(uri: axum::http::Uri) -> impl IntoResponse {
+    let path = uri.path();
+    if path == API_V1_PREFIX || path.starts_with("/api/v1/") {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "ok": false,
+                "error": "not_found",
+                "message": format!("No such endpoint: {path}"),
+                "docs": API_MIGRATION_DOC_URL,
+            })),
+        );
+    }
+    (
+        StatusCode::GONE,
+        Json(json!({
+            "ok": false,
+            "error": "api_version_required",
+            "message": format!(
+                "{path} is not served: unversioned API paths were removed in MicroClaw 1.0. \
+                 Use the {API_V1_PREFIX} routes; the old-to-new route map is in the upgrade guide."
+            ),
+            "api_base": API_V1_PREFIX,
+            "docs": API_MIGRATION_DOC_URL,
+        })),
+    )
+}
+
+fn route_table() -> RouteTable {
+    use axum::routing::{any, delete, put};
+    RouteTable::new()
+        // --- Unversioned on purpose: UI shell, static assets, liveness probe,
+        // the A2A well-known card and the WebSocket gateway (same path as the
+        // UI shell; it negotiates its own protocol version in `connect`). ---
+        .get("/", get(index_or_ws))
+        .get("/health", get(api_health_root))
+        .get("/assets/*file", get(asset_file))
+        .get("/icon.png", get(icon_file))
+        .get("/favicon.ico", get(favicon_file))
+        .get("/.well-known/agent.json", get(a2a::api_a2a_agent_card))
+        // --- /api/v1 ---
+        .v1("GET", "/health", get(api_health))
+        .v1("GET", "/auth/status", get(auth::api_auth_status))
+        .v1("POST", "/auth/password", post(auth::api_auth_set_password))
+        .v1("POST", "/auth/login", post(auth::api_auth_login))
+        .v1("POST", "/auth/logout", post(auth::api_auth_logout))
+        .v1("GET", "/auth/api_keys", get(auth::api_auth_api_keys))
+        .v1(
+            "POST",
+            "/auth/api_keys",
+            post(auth::api_auth_create_api_key),
         )
-        .route(
-            "/api/auth/api_keys/:id",
-            axum::routing::delete(auth::api_auth_revoke_api_key),
+        .v1(
+            "DELETE",
+            "/auth/api_keys/:id",
+            delete(auth::api_auth_revoke_api_key),
         )
-        .route(
-            "/api/auth/api_keys/:id/rotate",
+        .v1(
+            "POST",
+            "/auth/api_keys/:id/rotate",
             post(auth::api_auth_rotate_api_key),
         )
-        .route("/api/pairing/codes", post(pairing::api_pairing_create_code))
-        .route("/api/pairing/claim", post(pairing::api_pairing_claim))
-        .route("/api/pairing/devices", get(pairing::api_pairing_devices))
-        .route(
-            "/api/pairing/devices/:id",
-            axum::routing::delete(pairing::api_pairing_revoke_device),
+        .v1(
+            "POST",
+            "/pairing/codes",
+            post(pairing::api_pairing_create_code),
         )
-        .route("/api/pairing/whoami", get(pairing::api_pairing_whoami))
-        .route(
-            "/api/config",
-            get(config::api_get_config).put(config::api_update_config),
+        .v1("POST", "/pairing/claim", post(pairing::api_pairing_claim))
+        .v1("GET", "/pairing/devices", get(pairing::api_pairing_devices))
+        .v1(
+            "DELETE",
+            "/pairing/devices/:id",
+            delete(pairing::api_pairing_revoke_device),
         )
-        .route("/api/config/self_check", get(config::api_config_self_check))
-        .route("/api/sessions", get(sessions::api_sessions))
-        .route("/api/sessions/tree", get(sessions::api_sessions_tree))
-        .route("/api/sessions/fork", post(sessions::api_sessions_fork))
-        .route("/api/audit", get(api_audit_logs))
-        .route("/api/history", get(sessions::api_history))
-        .route("/api/usage", get(api_usage))
-        .route(
-            "/api/learning_observability",
-            get(api_learning_observability),
+        .v1("GET", "/pairing/whoami", get(pairing::api_pairing_whoami))
+        .v1("GET", "/config", get(config::api_get_config))
+        .v1("PUT", "/config", put(config::api_update_config))
+        .v1(
+            "GET",
+            "/config/self_check",
+            get(config::api_config_self_check),
         )
-        .route("/api/learning/feedback", post(api_learning_feedback))
-        .route(
-            "/api/learning/recovery_trial",
-            post(api_learning_recovery_trial),
+        .v1("GET", "/sessions", get(sessions::api_sessions))
+        .v1("GET", "/sessions/tree", get(sessions::api_sessions_tree))
+        .v1("GET", "/sessions/history", get(sessions::api_history))
+        .v1("POST", "/sessions/fork", post(sessions::api_sessions_fork))
+        .v1("POST", "/sessions/reset", post(sessions::api_reset))
+        .v1(
+            "POST",
+            "/sessions/delete",
+            post(sessions::api_delete_session),
         )
-        .route(
-            "/api/learning/candidates",
-            post(api_learning_create_candidate),
+        .v1("POST", "/chat", post(api_send))
+        .v1("POST", "/chat/stream", post(stream::api_send_stream))
+        .v1("GET", "/runs/:run_id", get(stream::api_run_status))
+        .v1("GET", "/runs/:run_id/events", get(stream::api_stream))
+        .v1("POST", "/runs/:run_id/cancel", post(stream::api_run_cancel))
+        .v1("POST", "/hooks/agent", post(api_hook_agent))
+        .v1("POST", "/hooks/wake", post(api_hook_wake))
+        .v1("GET", "/a2a/agent-card", get(a2a::api_a2a_agent_card))
+        .v1("POST", "/a2a/message", post(a2a::api_a2a_message))
+        .v1("GET", "/tasks", get(tasks::api_list_tasks))
+        .v1("POST", "/tasks", post(tasks::api_create_task))
+        .v1("GET", "/tasks/:id/runs", get(tasks::api_task_runs))
+        .v1("POST", "/tasks/:id/:action", post(tasks::api_task_action))
+        .v1("GET", "/skills", get(skills::api_list_skills))
+        .v1(
+            "POST",
+            "/skills/:name/enable",
+            post(skills::api_enable_skill),
         )
-        .route(
-            "/api/learning/shadow_observations",
-            post(api_learning_shadow_observation),
+        .v1(
+            "POST",
+            "/skills/:name/disable",
+            post(skills::api_disable_skill),
         )
-        .route(
-            "/api/learning/candidates/promote",
-            post(api_learning_promote_candidate),
-        )
-        .route(
-            "/api/learning/tracks/candidates/promote",
-            post(api_learning_promote_track_candidate),
-        )
-        .route(
-            "/api/learning/tracks/candidates/evaluate",
-            post(api_learning_evaluate_track_candidate),
-        )
-        .route("/api/learning/archive", post(api_learning_archive_entity))
-        .route("/api/learning/rollback", post(api_learning_rollback_skill))
-        .route("/api/learning/experiences", get(api_learning_experiences))
-        .route(
-            "/api/learning/experiences/:run_id",
-            get(api_learning_run_detail),
-        )
-        .route(
-            "/api/learning/policy",
-            get(api_learning_policy).put(api_update_learning_policy),
-        )
-        .route("/api/memory_observability", get(api_memory_observability))
-        .route("/api/metrics", get(metrics::api_metrics))
-        .route("/api/metrics/summary", get(metrics::api_metrics_summary))
-        .route("/api/metrics/history", get(metrics::api_metrics_history))
-        .route(
-            "/api/subagents/observability",
+        .v1("GET", "/audit", get(api_audit_logs))
+        .v1("GET", "/usage", get(api_usage))
+        .v1("GET", "/governance", get(governance::api_governance))
+        .v1("GET", "/metrics", get(metrics::api_metrics))
+        .v1("GET", "/metrics/summary", get(metrics::api_metrics_summary))
+        .v1("GET", "/metrics/history", get(metrics::api_metrics_history))
+        .v1(
+            "GET",
+            "/subagents/observability",
             get(metrics::api_subagents_observability),
         )
-        .route("/api/send", post(api_send))
-        .route("/api/chat", post(api_send))
-        .route("/api/a2a/agent-card", get(a2a::api_a2a_agent_card))
-        .route("/api/a2a/message", post(a2a::api_a2a_message))
-        .route("/api/hooks/agent", post(api_hook_agent))
-        .route("/api/hooks/wake", post(api_hook_wake))
-        .route("/api/send_stream", post(stream::api_send_stream))
-        .route("/api/chat_stream", post(stream::api_send_stream))
-        .route("/hooks/agent", post(api_hook_agent))
-        .route("/hooks/wake", post(api_hook_wake))
-        .route("/api/stream", get(stream::api_stream))
-        .route("/api/run_status", get(stream::api_run_status))
-        .route("/api/runs/:run_id/cancel", post(stream::api_run_cancel))
-        .route("/api/reset", post(sessions::api_reset))
-        .route("/api/delete_session", post(sessions::api_delete_session))
-        .route("/api/skills", get(skills::api_list_skills))
-        .route("/api/skills/:name/enable", post(skills::api_enable_skill))
-        .route("/api/skills/:name/disable", post(skills::api_disable_skill))
-        .route("/api/governance", get(governance::api_governance))
-        .route("/api/tasks", get(tasks::api_list_tasks))
-        .route("/api/tasks/:id/runs", get(tasks::api_task_runs))
-        .route("/api/tasks/:id/:action", post(tasks::api_task_action))
-        .with_state(web_state)
+        .v1(
+            "GET",
+            "/memory/observability",
+            get(api_memory_observability),
+        )
+        .v1(
+            "GET",
+            "/learning/observability",
+            get(api_learning_observability),
+        )
+        .v1("POST", "/learning/feedback", post(api_learning_feedback))
+        .v1(
+            "POST",
+            "/learning/recovery_trial",
+            post(api_learning_recovery_trial),
+        )
+        .v1(
+            "POST",
+            "/learning/candidates",
+            post(api_learning_create_candidate),
+        )
+        .v1(
+            "POST",
+            "/learning/candidates/promote",
+            post(api_learning_promote_candidate),
+        )
+        .v1(
+            "POST",
+            "/learning/shadow_observations",
+            post(api_learning_shadow_observation),
+        )
+        .v1(
+            "POST",
+            "/learning/tracks/candidates/promote",
+            post(api_learning_promote_track_candidate),
+        )
+        .v1(
+            "POST",
+            "/learning/tracks/candidates/evaluate",
+            post(api_learning_evaluate_track_candidate),
+        )
+        .v1(
+            "POST",
+            "/learning/archive",
+            post(api_learning_archive_entity),
+        )
+        .v1(
+            "POST",
+            "/learning/rollback",
+            post(api_learning_rollback_skill),
+        )
+        .v1(
+            "GET",
+            "/learning/experiences",
+            get(api_learning_experiences),
+        )
+        .v1(
+            "GET",
+            "/learning/experiences/:run_id",
+            get(api_learning_run_detail),
+        )
+        .v1("GET", "/learning/policy", get(api_learning_policy))
+        .v1("PUT", "/learning/policy", put(api_update_learning_policy))
+        // --- Removed pre-1.0 paths: a JSON 410 that names /api/v1. ---
+        .add("ANY", "/api", any(api_unversioned_gone))
+        .add("ANY", "/api/*rest", any(api_unversioned_gone))
+        .add("ANY", "/hooks/agent", any(api_unversioned_gone))
+        .add("ANY", "/hooks/wake", any(api_unversioned_gone))
+}
+
+/// Every registered `(method, path)`, sorted: the `/api/v1` contract.
+#[cfg(test)]
+pub(crate) fn registered_routes() -> Vec<(&'static str, String)> {
+    let mut routes = route_table().routes;
+    routes.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(b.0)));
+    routes
+}
+
+pub(crate) fn build_router(web_state: WebState) -> Router {
+    route_table().router.with_state(web_state)
 }
 
 #[cfg(test)]
@@ -282,6 +431,78 @@ mod tests {
             assets_dir.unwrap().files().next().is_some(),
             "embedded web asset dir is empty: assets"
         );
+    }
+
+    #[test]
+    fn route_contract_matches_snapshot() {
+        // The checked-in list is the public HTTP contract. Changing a route
+        // must be a deliberate edit of the snapshot (and, for /api/v1, an
+        // additive one): regenerate with
+        // `MICROCLAW_UPDATE_ROUTE_SNAPSHOT=1 cargo test route_contract`.
+        let actual: String = registered_routes()
+            .iter()
+            .map(|(method, path)| format!("{method} {path}\n"))
+            .collect();
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/web/api_v1_routes.snapshot");
+        if std::env::var("MICROCLAW_UPDATE_ROUTE_SNAPSHOT").is_ok() {
+            std::fs::write(&path, &actual).unwrap();
+        }
+        let expected = std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
+        assert_eq!(
+            actual, expected,
+            "registered routes differ from src/web/api_v1_routes.snapshot; \
+             if the change is intended, update the snapshot and \
+             docs/operations/api-v1-route-map.md"
+        );
+    }
+
+    #[test]
+    fn every_api_route_is_versioned() {
+        for (method, path) in registered_routes() {
+            if path.starts_with("/api") && method != "ANY" {
+                assert!(
+                    path.starts_with("/api/v1/"),
+                    "{method} {path} must live under /api/v1"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn unversioned_api_paths_answer_410_with_pointer() {
+        let app = build_router(test_web_state(Box::new(DummyLlm), WebLimits::default()));
+        for (method, uri) in [
+            ("POST", "/api/chat"),
+            ("POST", "/api/send_stream"),
+            ("GET", "/api/sessions"),
+            ("POST", "/hooks/agent"),
+            ("GET", "/api"),
+        ] {
+            let req = Request::builder()
+                .method(method)
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::GONE, "{method} {uri}");
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(value["error"], "api_version_required");
+            assert_eq!(value["api_base"], "/api/v1");
+            assert!(value["docs"].as_str().unwrap().contains("upgrade-1.0"));
+        }
+        let req = Request::builder()
+            .method("GET")
+            .uri("/api/v1/nope")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
@@ -321,7 +542,7 @@ mod tests {
         let app = build_router(web_state);
         let observation = Request::builder()
             .method("GET")
-            .uri("/api/learning_observability?session_key=main")
+            .uri("/api/v1/learning/observability?session_key=main")
             .body(Body::empty())
             .unwrap();
         let response = app.clone().oneshot(observation).await.unwrap();
@@ -335,7 +556,7 @@ mod tests {
             .to_string();
         let create = Request::builder()
             .method("POST")
-            .uri("/api/learning/candidates")
+            .uri("/api/v1/learning/candidates")
             .header("content-type", "application/json")
             .body(Body::from(json!({"claim_id": claim_id}).to_string()))
             .unwrap();
@@ -356,7 +577,7 @@ mod tests {
             ] {
                 let request = Request::builder()
                     .method("POST")
-                    .uri("/api/learning/shadow_observations")
+                    .uri("/api/v1/learning/shadow_observations")
                     .header("content-type", "application/json")
                     .body(Body::from(
                         json!({
@@ -379,7 +600,7 @@ mod tests {
         }
         let promote = Request::builder()
             .method("POST")
-            .uri("/api/learning/candidates/promote")
+            .uri("/api/v1/learning/candidates/promote")
             .header("content-type", "application/json")
             .body(Body::from(
                 json!({"candidate_id": candidate_id}).to_string(),
@@ -405,7 +626,7 @@ mod tests {
         let app = build_router(web_state.clone());
         let req = Request::builder()
             .method("POST")
-            .uri("/api/send")
+            .uri("/api/v1/chat")
             .header("authorization", "Bearer ws-session-secret")
             .header("content-type", "application/json")
             .body(Body::from(
@@ -525,7 +746,7 @@ mod tests {
         // Seed a session that should NOT be returned
         let req1 = Request::builder()
             .method("POST")
-            .uri("/api/send")
+            .uri("/api/v1/chat")
             .header("authorization", "Bearer ws-list-secret")
             .header("content-type", "application/json")
             .body(Body::from(
@@ -537,7 +758,7 @@ mod tests {
         // Seed a session that SHOULD be returned
         let req2 = Request::builder()
             .method("POST")
-            .uri("/api/send")
+            .uri("/api/v1/chat")
             .header("authorization", "Bearer ws-list-secret")
             .header("content-type", "application/json")
             .body(Body::from(
@@ -702,7 +923,7 @@ mod tests {
 
         let plain_req = Request::builder()
             .method("POST")
-            .uri("/api/send")
+            .uri("/api/v1/chat")
             .header("authorization", "Bearer ws-settings-secret")
             .header("content-type", "application/json")
             .body(Body::from(
@@ -785,7 +1006,7 @@ mod tests {
 
         let send_req = Request::builder()
             .method("POST")
-            .uri("/api/send")
+            .uri("/api/v1/chat")
             .header("authorization", "Bearer ws-settings-secret")
             .header("content-type", "application/json")
             .body(Body::from(
@@ -805,7 +1026,7 @@ mod tests {
 
         let sessions_req = Request::builder()
             .method("GET")
-            .uri("/api/sessions")
+            .uri("/api/v1/sessions")
             .header("authorization", "Bearer ws-settings-secret")
             .body(Body::empty())
             .unwrap();
@@ -845,7 +1066,7 @@ mod tests {
 
         let send_req = Request::builder()
             .method("POST")
-            .uri("/api/send_stream")
+            .uri("/api/v1/chat/stream")
             .header("authorization", "Bearer ws-kill-secret")
             .header("content-type", "application/json")
             .body(Body::from(format!(

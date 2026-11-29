@@ -29,10 +29,10 @@ Last reviewed: 2026-03-05
 
 - [ ] Upgrade test from previous DB schema with real sample data.
 - [ ] Auth flows verified (session login/logout, API key scopes).
-- [ ] Session fork flows verified (`/api/sessions/fork`, `/api/sessions/tree`).
+- [ ] Session fork flows verified (`/api/v1/sessions/fork`, `/api/v1/sessions/tree`).
 - [ ] Hook runtime sanity verified (`hooks list/info/enable/disable`).
-- [ ] Metrics pipeline verified (`/api/metrics`, `/api/metrics/history`, OTLP export if enabled).
-- [ ] Config self-check reviewed (`/api/config/self_check`) with no unaccepted `high` warnings.
+- [ ] Metrics pipeline verified (`/api/v1/metrics`, `/api/v1/metrics/history`, OTLP export if enabled).
+- [ ] Config self-check reviewed (`/api/v1/config/self_check`) with no unaccepted `high` warnings.
 - [ ] macOS, Linux, and Windows release assets are present and checksummed.
 - [ ] Official container image tags are published and pull successfully (`ghcr.io/microclaw/microclaw`, Docker Hub mirror if enabled).
 - [ ] `nix build .#microclaw` passes (Linux required; Darwin strongly recommended).

@@ -38,13 +38,13 @@ The Web surface supports synchronous chat, asynchronous runs with SSE replay, an
 
 Common entry points include:
 
-- `POST /api/send` for a synchronous run
-- `POST /api/send_stream` for an asynchronous run
-- `GET /api/stream?run_id=<id>` for SSE replay
-- `POST /hooks/agent` for an authenticated agent hook
-- `POST /hooks/wake` for a system-event wake trigger
+- `POST /api/v1/chat` for a synchronous run
+- `POST /api/v1/chat/stream` for an asynchronous run
+- `GET /api/v1/runs/<id>/events` for SSE replay
+- `POST /api/v1/hooks/agent` for an authenticated agent hook
+- `POST /api/v1/hooks/wake` for a system-event wake trigger
 
-Web API calls that mutate state require an API key with the appropriate scope. `/hooks/*` uses the dedicated `channels.web.hooks_token` setting and rejects requests when no hook token is configured.
+Web API calls that mutate state require an API key with the appropriate scope. `/api/v1/hooks/*` uses the dedicated `channels.web.hooks_token` setting and rejects requests when no hook token is configured.
 
 ## WebSocket gateway
 

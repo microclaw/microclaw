@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use crate::engine::config::Config;
 
 pub const A2A_PROTOCOL_VERSION: &str = "microclaw-a2a/v1";
-pub const A2A_AGENT_CARD_PATH: &str = "/api/a2a/agent-card";
-pub const A2A_MESSAGE_PATH: &str = "/api/a2a/message";
+pub const A2A_AGENT_CARD_PATH: &str = "/api/v1/a2a/agent-card";
+pub const A2A_MESSAGE_PATH: &str = "/api/v1/a2a/message";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct A2AAgentCard {
@@ -171,7 +171,7 @@ mod tests {
         assert_eq!(card.agent_id, "planner");
         assert_eq!(
             card.endpoints.message,
-            "https://mc.example.com/api/a2a/message"
+            "https://mc.example.com/api/v1/a2a/message"
         );
     }
 }

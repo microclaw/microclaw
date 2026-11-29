@@ -6,10 +6,10 @@ sidebar_position: 22
 
 MicroClaw observability surfaces:
 
-- `/api/metrics`
-- `/api/metrics/history`
-- `/api/usage`
-- `/api/memory_observability`
+- `/api/v1/metrics`
+- `/api/v1/metrics/history`
+- `/api/v1/usage`
+- `/api/v1/memory/observability`
 
 Export:
 

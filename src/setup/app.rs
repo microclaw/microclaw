@@ -80,7 +80,7 @@ impl SetupApp {
                 },
                 Field {
                     key: web_hooks_token_key().into(),
-                    label: "Web hook token (optional, for /hooks/* auth)".into(),
+                    label: "Web hook token (optional, for /api/v1/hooks/* auth)".into(),
                     value: existing
                         .get(web_hooks_token_key())
                         .cloned()

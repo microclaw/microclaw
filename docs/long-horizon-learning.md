@@ -83,29 +83,29 @@ contraindication. A new version starts with fresh outcome attribution.
 - `/learning [run_id]` shows one run's objective/result, prior experiences
   injected into it, activated skills, and complete outcome evidence. With no
   id it displays the latest run in the current chat.
-- `GET /api/learning_observability?session_key=...` returns the active goal,
+- `GET /api/v1/learning/observability?session_key=...` returns the active goal,
   aggregate run counts, recent runs, skill lifecycle summaries, and structured
   failure patterns.
-- `POST /api/learning/feedback` accepts `session_key`, `run_id`, `verdict`,
+- `POST /api/v1/learning/feedback` accepts `session_key`, `run_id`, `verdict`,
   optional `evidence`, `confidence`, `scope`, `feedback_id`, and `valid_until`.
   The run must belong to the selected chat.
-- `GET /api/learning/experiences` searches strongly verified experience within
+- `GET /api/v1/learning/experiences` searches strongly verified experience within
   the selected chat by objective/result relevance and optional environment.
-- `GET /api/learning/experiences/:run_id?session_key=...` returns the complete
+- `GET /api/v1/learning/experiences/:run_id?session_key=...` returns the complete
   run detail, including versioned outcome envelopes, normalized feedback,
   activated skills, and retrieved-experience audit records.
-- `GET /api/learning/policy` exposes the current thresholds.
-- `PUT /api/learning/policy` is admin-scoped and updates validated promotion
+- `GET /api/v1/learning/policy` exposes the current thresholds.
+- `PUT /api/v1/learning/policy` is admin-scoped and updates validated promotion
   and degradation thresholds with an audit event.
-- `POST /api/learning/recovery_trial` starts a cooldown-complete recovery trial
+- `POST /api/v1/learning/recovery_trial` starts a cooldown-complete recovery trial
   for a named skill and emits an audit event.
-- `POST /api/learning/candidates` creates an isolated candidate from a claim.
-- `POST /api/learning/shadow_observations` records one baseline or candidate
+- `POST /api/v1/learning/candidates` creates an isolated candidate from a claim.
+- `POST /api/v1/learning/shadow_observations` records one baseline or candidate
   arm and recomputes the paired evaluation.
-- `POST /api/learning/candidates/promote` is admin-scoped and promotes only a
+- `POST /api/v1/learning/candidates/promote` is admin-scoped and promotes only a
   candidate whose persisted shadow verdict passed.
-- `POST /api/learning/archive` archives an untrusted claim or candidate.
-- `POST /api/learning/rollback` is admin-scoped and restores a recorded skill
+- `POST /api/v1/learning/archive` archives an untrusted claim or candidate.
+- `POST /api/v1/learning/rollback` is admin-scoped and restores a recorded skill
   version.
 - `skill_manage` registers new versions and supports `rollback` with an optional
   `target_version`.

@@ -102,7 +102,13 @@ pub(crate) async fn api_hook_agent(
         sender_name: body.sender_name.or(body.name),
         message: body.message,
     };
-    stream::start_stream_run_with_actor(state, send, "hook:token".to_string(), "/hooks/agent").await
+    stream::start_stream_run_with_actor(
+        state,
+        send,
+        "hook:token".to_string(),
+        "/api/v1/hooks/agent",
+    )
+    .await
 }
 
 pub(crate) async fn api_hook_wake(
@@ -153,5 +159,6 @@ pub(crate) async fn api_hook_wake(
         sender_name: Some(sender_name),
         message,
     };
-    stream::start_stream_run_with_actor(state, send, "hook:token".to_string(), "/hooks/wake").await
+    stream::start_stream_run_with_actor(state, send, "hook:token".to_string(), "/api/v1/hooks/wake")
+        .await
 }

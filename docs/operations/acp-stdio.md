@@ -40,7 +40,7 @@ Typical cases:
 ## Verification
 
 1. Run `microclaw doctor`.
-2. If Web is enabled, also inspect `GET /api/config/self_check` for ACP warnings.
+2. If Web is enabled, also inspect `GET /api/v1/config/self_check` for ACP warnings.
 3. Start `microclaw acp`.
 4. Connect with an ACP client.
 5. Send one prompt and confirm a normal response.

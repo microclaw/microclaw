@@ -97,7 +97,7 @@ Before testing ACP, make sure your config is valid:
 microclaw doctor
 ```
 
-If the Web control plane is enabled, also check `GET /api/config/self_check`. It reports ACP warnings such as:
+If the Web control plane is enabled, also check `GET /api/v1/config/self_check`. It reports ACP warnings such as:
 
 - invalid `subagents.acp.default_target`
 - missing ACP worker commands on the host

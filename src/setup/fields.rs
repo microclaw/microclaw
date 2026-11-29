@@ -590,7 +590,7 @@ impl SetupApp {
                 "Example: web,feishu,telegram",
             ),
             "WEB_HOOKS_TOKEN" => (
-                "Bearer token used to authenticate /hooks/* and /api/hooks/* requests.",
+                "Bearer token used to authenticate /hooks/* and /api/v1/hooks/* requests.",
                 "Example: my-hooks-secret",
             ),
             "WEB_HOOKS_DEFAULT_SESSION_KEY" => (
@@ -622,7 +622,7 @@ impl SetupApp {
                 "Example: Routes work to specialized agents",
             ),
             "A2A_SHARED_TOKENS" => (
-                "Inbound bearer tokens accepted by /api/a2a/message (csv/JSON array).",
+                "Inbound bearer tokens accepted by /api/v1/a2a/message (csv/JSON array).",
                 "Example: shared-a2a-token,backup-token",
             ),
             "A2A_PEERS_JSON" => (
