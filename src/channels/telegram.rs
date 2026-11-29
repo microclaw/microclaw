@@ -9,23 +9,24 @@ use teloxide::prelude::*;
 use teloxide::types::{
     BotCommand, ChatAction, InputFile, MessageId, ParseMode, ReplyParameters, ThreadId,
 };
-use tracing::{debug, error, info, warn};
+use tracing::{error, info, warn};
 
-use crate::agent_engine::{
-    maybe_rerun_for_pending, process_with_agent_with_events_guarded, should_suppress_user_error,
-    AgentEvent, AgentRequestContext,
+use crate::agent_engine::AgentEvent;
+use crate::channels::capabilities;
+use crate::channels::inbound::{
+    process_button_tap, process_inbound, ButtonTap, InboundAttachment, InboundDisposition,
+    InboundImage, InboundMessage, ReplyQuote,
 };
-use crate::channels::startup_guard::{
-    mark_channel_started, should_drop_pre_start_message, should_drop_recent_duplicate_message,
-};
+use crate::channels::registry::{ChannelDescriptor, ChannelRuntime};
+use crate::channels::startup_guard::mark_channel_started;
+use crate::chat_commands::is_slash_command;
+#[cfg(test)]
 use crate::chat_commands::maybe_handle_plugin_command;
-use crate::chat_commands::{handle_chat_command, is_slash_command, unknown_command_response};
-use crate::chat_turn_queue::PendingMessage;
 use crate::runtime::AppState;
-use crate::tools::ToolAuthContext;
 use microclaw::engine::channel::ConversationKind;
-use microclaw::engine::channel_adapter::ChannelAdapter;
-use microclaw::engine::storage::db::{call_blocking, StoredMessage};
+use microclaw::engine::channel_adapter::{
+    ButtonTapHandle, ChannelAdapter, ChannelButton, ChannelCapabilities, OutboundContext,
+};
 #[cfg(test)]
 use microclaw::protocol::llm_types::{ContentBlock, ImageSource, MessageContent};
 use microclaw::protocol::text::floor_char_boundary;
@@ -213,6 +214,35 @@ impl TelegramAdapter {
             .map_err(|_| format!("Invalid Telegram external_chat_id '{}'", external_chat_id))?;
         Ok((ChatId(parsed_chat), thread_id))
     }
+
+    /// Resolve where an outbound action goes: the chat, the thread (the
+    /// inbound message's thread wins over one encoded in the chat id) and
+    /// the message to reply to.
+    fn target(
+        external_chat_id: &str,
+        ctx: &OutboundContext,
+    ) -> Result<(ChatId, Option<ThreadId>, Option<MessageId>), String> {
+        let (chat, routed_thread) = Self::parse_telegram_external_chat_id(external_chat_id)?;
+        let thread = ctx
+            .thread
+            .as_deref()
+            .and_then(|t| t.parse::<i32>().ok())
+            .map(|t| ThreadId(MessageId(t)))
+            .or(routed_thread);
+        let reply_to = ctx
+            .reply_to_message_id
+            .as_deref()
+            .and_then(|m| m.parse::<i32>().ok())
+            .map(MessageId);
+        Ok((chat, thread, reply_to))
+    }
+
+    fn parse_message_id(message_id: &str) -> Result<MessageId, String> {
+        message_id
+            .parse::<i32>()
+            .map(MessageId)
+            .map_err(|_| format!("Invalid Telegram message id '{message_id}'"))
+    }
 }
 
 #[async_trait]
@@ -239,6 +269,175 @@ impl ChannelAdapter for TelegramAdapter {
             Self::parse_telegram_external_chat_id(external_chat_id)?;
         send_response(&self.bot, telegram_chat_id, text, thread_id, None).await;
         Ok(())
+    }
+
+    fn capabilities(&self) -> ChannelCapabilities {
+        capabilities::TELEGRAM.capabilities
+    }
+
+    async fn send_reply(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        ctx: &OutboundContext,
+    ) -> Result<(), String> {
+        let (chat, thread, reply_to) = Self::target(external_chat_id, ctx)?;
+        if send_response(&self.bot, chat, text, thread, reply_to).await {
+            Ok(())
+        } else {
+            Err("Telegram rejected at least one part of the reply".to_string())
+        }
+    }
+
+    async fn send_notice(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        ctx: &OutboundContext,
+    ) -> Result<Option<String>, String> {
+        let (chat, thread, reply_to) = Self::target(external_chat_id, ctx)?;
+        let mut req = self.bot.send_message(chat, text);
+        if let Some(tid) = thread {
+            req = req.message_thread_id(tid);
+        }
+        if let Some(reply_id) = reply_to {
+            req = req.reply_parameters(ReplyParameters::new(reply_id));
+        }
+        let sent = req
+            .await
+            .map_err(|e| format!("Telegram send failed: {e}"))?;
+        Ok(Some(sent.id.0.to_string()))
+    }
+
+    async fn edit_text(
+        &self,
+        external_chat_id: &str,
+        message_id: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        let (chat, _) = Self::parse_telegram_external_chat_id(external_chat_id)?;
+        self.bot
+            .edit_message_text(chat, Self::parse_message_id(message_id)?, text)
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("Telegram edit failed: {e}"))
+    }
+
+    async fn send_buttons(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        buttons: &[ChannelButton],
+        ctx: &OutboundContext,
+    ) -> Result<Option<String>, String> {
+        let (chat, thread, _) = Self::target(external_chat_id, ctx)?;
+        let mut req = self
+            .bot
+            .send_message(chat, text)
+            .reply_markup(inline_keyboard(buttons));
+        if let Some(tid) = thread {
+            req = req.message_thread_id(tid);
+        }
+        let sent = req
+            .await
+            .map_err(|e| format!("Telegram keyboard send failed: {e}"))?;
+        Ok(Some(sent.id.0.to_string()))
+    }
+
+    async fn answer_button(&self, tap: &ButtonTapHandle, ack_text: &str) -> Result<(), String> {
+        if let Some(query_id) = tap.callback_token.as_deref() {
+            let _ = self
+                .bot
+                .answer_callback_query(teloxide::types::CallbackQueryId(query_id.to_string()))
+                .await;
+        }
+        // Replace the button message with the chosen label so the choice is
+        // visible and cannot be tapped twice.
+        match tap.message_id.as_deref() {
+            Some(message_id) => {
+                self.edit_text(&tap.external_chat_id, message_id, ack_text)
+                    .await
+            }
+            None => Ok(()),
+        }
+    }
+
+    async fn send_typing(
+        &self,
+        external_chat_id: &str,
+        _ctx: &OutboundContext,
+    ) -> Result<(), String> {
+        let (chat, _) = Self::parse_telegram_external_chat_id(external_chat_id)?;
+        self.bot
+            .send_chat_action(chat, ChatAction::Typing)
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("Telegram typing failed: {e}"))
+    }
+
+    async fn pin(&self, external_chat_id: &str, message_id: &str) -> Result<(), String> {
+        let (chat, _) = Self::parse_telegram_external_chat_id(external_chat_id)?;
+        self.bot
+            .pin_chat_message(chat, Self::parse_message_id(message_id)?)
+            .disable_notification(true)
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("Telegram pin failed: {e}"))
+    }
+
+    async fn unpin(&self, external_chat_id: &str, message_id: &str) -> Result<(), String> {
+        let (chat, _) = Self::parse_telegram_external_chat_id(external_chat_id)?;
+        self.bot
+            .unpin_chat_message(chat)
+            .message_id(Self::parse_message_id(message_id)?)
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("Telegram unpin failed: {e}"))
+    }
+
+    async fn send_voice(
+        &self,
+        external_chat_id: &str,
+        audio_path: &Path,
+        ctx: &OutboundContext,
+    ) -> Result<(), String> {
+        let (chat, thread, _) = Self::target(external_chat_id, ctx)?;
+        let mut req = self.bot.send_voice(chat, InputFile::file(audio_path));
+        if let Some(tid) = thread {
+            req = req.message_thread_id(tid);
+        }
+        req.await
+            .map(|_| ())
+            .map_err(|e| format!("Telegram send_voice failed: {e}"))
+    }
+
+    async fn send_reply_streaming(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        ctx: &OutboundContext,
+        events: &mut tokio::sync::mpsc::UnboundedReceiver<AgentEvent>,
+    ) -> Option<Result<(), String>> {
+        if !self.config.streaming.enabled {
+            return None;
+        }
+        let (chat, thread, reply_to) = match Self::target(external_chat_id, ctx) {
+            Ok(target) => target,
+            Err(e) => return Some(Err(e)),
+        };
+        Some(
+            send_streaming_response(
+                &self.bot,
+                chat,
+                events,
+                text,
+                thread,
+                reply_to,
+                &self.config.streaming,
+            )
+            .await
+            .map_err(|e| e.to_string()),
+        )
     }
 
     async fn send_attachment(
@@ -289,6 +488,15 @@ impl ChannelAdapter for TelegramAdapter {
     }
 }
 
+/// One row of inline-keyboard buttons; the button id is the callback data.
+fn inline_keyboard(buttons: &[ChannelButton]) -> teloxide::types::InlineKeyboardMarkup {
+    use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
+    InlineKeyboardMarkup::new(vec![buttons
+        .iter()
+        .map(|b| InlineKeyboardButton::callback(b.label.clone(), b.id.clone()))
+        .collect::<Vec<_>>()])
+}
+
 /// Escape XML special characters in user-supplied content to prevent prompt injection.
 /// User messages are wrapped in XML tags; escaping ensures the content cannot break out.
 fn sanitize_xml(s: &str) -> String {
@@ -306,6 +514,48 @@ fn format_user_message(sender_name: &str, content: &str) -> String {
         sanitize_xml(sender_name),
         sanitize_xml(content)
     )
+}
+
+/// Registry entry: one runtime per configured bot account.
+pub struct TelegramChannel;
+
+pub static DESCRIPTOR: TelegramChannel = TelegramChannel;
+
+impl ChannelDescriptor for TelegramChannel {
+    fn declaration(&self) -> &'static capabilities::ChannelDeclaration {
+        &capabilities::TELEGRAM
+    }
+
+    fn build(&self, config: &crate::config::Config) -> Result<Vec<ChannelRuntime>, String> {
+        let Some(tg_cfg) = config.channel_config::<TelegramChannelConfig>("telegram") else {
+            return Ok(Vec::new());
+        };
+        Ok(build_telegram_runtime_contexts(config)
+            .into_iter()
+            .map(|(token, ctx)| {
+                let bot = Bot::new(&token);
+                let adapter = Arc::new(TelegramAdapter::new(
+                    ctx.channel_name.clone(),
+                    bot.clone(),
+                    tg_cfg.clone(),
+                ));
+                let summary = format!(
+                    "Telegram bot adapter '{}' as @{}",
+                    ctx.channel_name, ctx.bot_username
+                );
+                let model = ctx.model.clone();
+                ChannelRuntime::new(
+                    ctx.channel_name.clone(),
+                    adapter,
+                    summary,
+                    move |state| async move {
+                        let _ = start_telegram_bot(state, bot, ctx).await;
+                    },
+                )
+                .with_model(model)
+            })
+            .collect())
+    }
 }
 
 #[derive(Clone)]
@@ -438,6 +688,7 @@ pub fn build_telegram_runtime_contexts(
     runtimes
 }
 
+#[cfg(test)]
 async fn maybe_plugin_slash_response(
     config: &crate::config::Config,
     text: &str,
@@ -599,1070 +850,326 @@ async fn handle_message(
     state: Arc<AppState>,
     tg_ctx: TelegramRuntimeContext,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if let Some(inbound) = translate_message(&bot, &msg, &state, &tg_ctx).await {
+        process_inbound(state, inbound).await;
+    }
+    Ok(())
+}
+
+/// Translate a Telegram update into the channel-neutral inbound message:
+/// chat kind, allow-lists, mention detection and media download. Returns
+/// `None` when the message must be ignored (or was answered here with a
+/// notice such as "document too large").
+async fn translate_message(
+    bot: &Bot,
+    msg: &teloxide::types::Message,
+    state: &Arc<AppState>,
+    tg_ctx: &TelegramRuntimeContext,
+) -> Option<InboundMessage> {
     let raw_chat_id = msg.chat.id.0;
-    let (runtime_chat_type, db_chat_type) = match msg.chat.kind {
-        teloxide::types::ChatKind::Private(_) => ("private", "telegram_private"),
+    let (chat_kind, db_chat_type) = match msg.chat.kind {
+        teloxide::types::ChatKind::Private(_) => (ConversationKind::Private, "telegram_private"),
         teloxide::types::ChatKind::Public(teloxide::types::ChatPublic {
             kind: teloxide::types::PublicChatKind::Group,
             ..
-        }) => ("group", "telegram_group"),
+        }) => (ConversationKind::Group, "telegram_group"),
         teloxide::types::ChatKind::Public(teloxide::types::ChatPublic {
             kind: teloxide::types::PublicChatKind::Supergroup(_),
             ..
-        }) => ("group", "telegram_supergroup"),
+        }) => (ConversationKind::Group, "telegram_supergroup"),
         teloxide::types::ChatKind::Public(teloxide::types::ChatPublic {
             kind: teloxide::types::PublicChatKind::Channel(_),
             ..
-        }) => ("group", "telegram_channel"),
+        }) => (ConversationKind::Group, "telegram_channel"),
     };
-    let chat_title = msg.chat.title().map(|t| t.to_string());
-    let tg_channel_name = tg_ctx.channel_name.clone();
-    let tg_bot_username = tg_ctx.bot_username.clone();
-    let tg_bot_user_id = tg_ctx.bot_user_id;
-    let tg_allowed_groups = tg_ctx.allowed_groups.clone();
-    let tg_allowed_user_ids = tg_ctx.allowed_user_ids.clone();
-    let tg_topic_routing_enabled = tg_ctx.topic_routing_enabled;
     let sender_user_id = msg.from.as_ref().and_then(|u| i64::try_from(u.id.0).ok());
 
-    // Security Check: Enforce allowlist for private chats early
+    // Security check: enforce the allow-list for private chats first.
     if !check_private_chat_access(
         db_chat_type,
-        &tg_allowed_user_ids,
+        &tg_ctx.allowed_user_ids,
         sender_user_id,
         raw_chat_id,
     ) {
-        return Ok(());
+        return None;
     }
 
-    // Extract content: text, photo, or voice
     let mut text = msg.text().unwrap_or("").to_string();
-    let mut image_data: Option<(String, String)> = None; // (base64, media_type)
-    let mut document_saved_path: Option<String> = None;
-
-    let (mentioned, text_mentions_bot, replied_to_bot, should_respond) = match runtime_chat_type {
-        "private" => (false, false, false, true),
-        _ => {
-            let bot_mention = format!("@{}", tg_bot_username);
-            let mentioned = text
-                .to_ascii_lowercase()
-                .contains(&bot_mention.to_ascii_lowercase());
-            let text_mentions_bot = tg_bot_user_id
-                .map(|bot_id| {
-                    msg.entities().is_some_and(|entities| {
-                        entities.iter().any(|e| match &e.kind {
-                            teloxide::types::MessageEntityKind::TextMention { user } => {
-                                user.id.0 == bot_id
-                            }
-                            _ => false,
-                        })
-                    })
-                })
-                .unwrap_or(false);
-            let replied_to_bot = msg
-                .reply_to_message()
-                .and_then(|m| m.from.as_ref())
-                .map(|u| {
-                    u.is_bot
-                        && (Some(u.id.0) == tg_bot_user_id
-                            || u.username.as_deref() == Some(tg_bot_username.as_str()))
-                })
-                .unwrap_or(false);
-            (
-                mentioned,
-                text_mentions_bot,
-                replied_to_bot,
-                mentioned || text_mentions_bot || replied_to_bot,
-            )
-        }
-    };
-
-    debug!(
-        "Telegram inbound channel={} message_id={} chat_id={} chat_type={} should_respond={} text_preview={}",
-        tg_channel_name,
-        msg.id.0,
-        raw_chat_id,
-        runtime_chat_type,
-        should_respond,
-        text.chars().take(80).collect::<String>()
-    );
-
-    if is_slash_command(&text) {
-        let inbound_message_id = msg.id.0.to_string();
-        if should_drop_pre_start_message(
-            &tg_channel_name,
-            &inbound_message_id,
-            Some(msg.date.timestamp_millis()),
-        ) {
-            return Ok(());
-        }
-        if should_drop_recent_duplicate_message(&tg_channel_name, &inbound_message_id) {
-            return Ok(());
-        }
-        if !should_respond && !state.config.allow_group_slash_without_mention {
-            return Ok(());
-        }
-        let sender_id_text = sender_user_id.map(|v| v.to_string());
-        let external_chat_id =
-            telegram_external_chat_id(raw_chat_id, msg.thread_id, tg_topic_routing_enabled);
-        let chat_title_for_lookup = chat_title.clone();
-        let chat_type_for_lookup = db_chat_type.to_string();
-        let channel_name = tg_channel_name.clone();
-        let chat_id = call_blocking(state.db.clone(), move |db| {
-            db.resolve_or_create_chat_id(
-                &channel_name,
-                &external_chat_id,
-                chat_title_for_lookup.as_deref(),
-                &chat_type_for_lookup,
-            )
-        })
-        .await
-        .unwrap_or(raw_chat_id);
-        if let Some(reply) = handle_chat_command(
-            &state,
-            chat_id,
-            &tg_channel_name,
-            &text,
-            sender_id_text.as_deref(),
-        )
-        .await
-        {
-            let _ = bot.send_message(msg.chat.id, reply).await;
-            return Ok(());
-        }
-        if let Some(plugin_response) =
-            maybe_plugin_slash_response(&state.config, &text, chat_id, &tg_channel_name).await
-        {
-            let _ = bot.send_message(msg.chat.id, plugin_response).await;
-            return Ok(());
-        }
-        let _ = bot
-            .send_message(msg.chat.id, unknown_command_response())
-            .await;
-        return Ok(());
-    }
-
-    if let Some(photos) = msg.photo() {
-        // Pick the largest photo (last in the array)
-        if let Some(photo) = photos.last() {
-            match download_telegram_file(&bot, &photo.file.id.0).await {
-                Ok(bytes) => {
-                    let base64 = base64_encode(&bytes);
-                    let media_type = guess_image_media_type(&bytes);
-                    image_data = Some((base64, media_type));
-                }
-                Err(e) => {
-                    error!("Failed to download photo: {e}");
-                }
-            }
-        }
-        // Use caption as text if present
-        if text.is_empty() {
-            text = msg.caption().unwrap_or("").to_string();
-        }
-    }
-
-    // Handle document messages (text/code/file attachments)
-    if let Some(document) = msg.document() {
-        let max_bytes = state
-            .config
-            .max_document_size_mb
-            .saturating_mul(1024)
-            .saturating_mul(1024);
-        let doc_bytes = u64::from(document.file.size);
-        if doc_bytes > max_bytes {
-            let _ = bot
-                .send_message(
-                    msg.chat.id,
-                    format!(
-                        "Document is too large ({} bytes). Max allowed is {} MB.",
-                        doc_bytes, state.config.max_document_size_mb
-                    ),
-                )
-                .await;
-            return Ok(());
-        }
-
-        match download_telegram_file(&bot, &document.file.id.0).await {
-            Ok(bytes) => {
-                let original_name = document
-                    .file_name
-                    .as_deref()
-                    .unwrap_or("telegram-document.bin");
-                let safe_name = original_name
-                    .chars()
-                    .map(|c| match c {
-                        'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | '-' | '_' => c,
-                        _ => '_',
-                    })
-                    .collect::<String>();
-
-                let dir = Path::new(&state.config.working_dir)
-                    .join("uploads")
-                    .join(tg_channel_name.replace('/', "_"))
-                    .join(raw_chat_id.to_string());
-                if let Err(e) = std::fs::create_dir_all(&dir) {
-                    error!("Failed to create upload dir {}: {e}", dir.display());
-                } else {
-                    let ts = chrono::Utc::now().format("%Y%m%d-%H%M%S");
-                    let path = dir.join(format!("{}-{}", ts, safe_name));
-                    match tokio::fs::write(&path, &bytes).await {
-                        Ok(()) => {
-                            document_saved_path = Some(path.display().to_string());
-                        }
-                        Err(e) => {
-                            error!("Failed to save telegram document {}: {e}", path.display());
-                        }
-                    }
-                }
-
-                let file_note = format!(
-                    "[document] filename={} bytes={} mime={}{}",
-                    original_name,
-                    bytes.len(),
-                    document
-                        .mime_type
-                        .as_ref()
-                        .map(|m| m.to_string())
-                        .unwrap_or_else(|| "application/octet-stream".to_string()),
-                    document_saved_path
-                        .as_ref()
-                        .map(|p| format!(" saved_path={}", p))
-                        .unwrap_or_default(),
-                );
-
-                if text.trim().is_empty() {
-                    text = file_note;
-                } else {
-                    text = format!("{}\n\n{}", text.trim(), file_note);
-                }
-            }
-            Err(e) => {
-                error!("Failed to download document: {e}");
-                if text.trim().is_empty() {
-                    text = format!("[document] download failed: {e}");
-                }
-            }
-        }
-
-        if text.trim().is_empty() {
-            text = msg.caption().unwrap_or("").to_string();
-        }
-    }
-
-    // Handle voice messages
-    let mut voice_inbound = false;
-    if let Some(voice) = msg.voice() {
-        if crate::voice::can_transcribe(&state.config) {
-            match download_telegram_file(&bot, &voice.file.id.0).await {
-                Ok(bytes) => {
-                    let sender_name = msg
-                        .from
-                        .as_ref()
-                        .map(|u| u.username.clone().unwrap_or_else(|| u.first_name.clone()))
-                        .unwrap_or_else(|| "Unknown".into());
-                    match crate::voice::transcribe_audio(&state.config, &bytes).await {
-                        Ok(transcription) => {
-                            text = crate::voice::format_voice_inbound(
-                                &sanitize_xml(&sender_name),
-                                &sanitize_xml(&transcription),
-                            );
-                            voice_inbound = true;
-                        }
-                        Err(e) => {
-                            error!("Voice transcription failed: {e}");
-                            text = crate::voice::format_voice_inbound_error(
-                                &sanitize_xml(&sender_name),
-                                &e,
-                            );
-                        }
-                    }
-                }
-                Err(e) => {
-                    error!("Failed to download voice message: {e}");
-                }
-            }
-        } else {
-            let provider = &state.config.voice_provider;
-            let msg_text = if provider == "local" {
-                "Voice messages not supported (local transcription configured but voice_transcription_command not set)"
-            } else {
-                "Voice messages not supported (no Whisper API key configured)"
-            };
-            let _ = bot.send_message(msg.chat.id, msg_text).await;
-            return Ok(());
-        }
-    }
-
-    // If no text/image/document content, nothing to process
-    if text.trim().is_empty() && image_data.is_none() && document_saved_path.is_none() {
-        return Ok(());
-    }
-
-    // Reply-quote forwarding: when this message replies to an earlier one,
-    // prepend the referenced content so terse follow-ups keep their referent
-    // even after the original scrolled out of the session window.
-    if !voice_inbound {
-        if let Some((quoted_author, quoted_text)) = reply_quote_context(&msg) {
-            if let Some(prefix) = microclaw::protocol::text::quoted_context_prefix(
-                quoted_author.as_deref(),
-                &quoted_text,
-            ) {
-                text = format!("{prefix}{text}");
-            }
-        }
-    }
-
+    let addressed = chat_kind == ConversationKind::Private
+        || is_bot_addressed(msg, &text, &tg_ctx.bot_username, tg_ctx.bot_user_id);
     let sender_name = msg
         .from
         .as_ref()
         .map(|u| u.username.clone().unwrap_or_else(|| u.first_name.clone()))
         .unwrap_or_else(|| "Unknown".into());
-    let inbound_message_id = msg.id.0.to_string();
-    if should_drop_pre_start_message(
-        &tg_channel_name,
-        &inbound_message_id,
-        Some(msg.date.timestamp_millis()),
-    ) {
-        return Ok(());
-    }
-    if should_drop_recent_duplicate_message(&tg_channel_name, &inbound_message_id) {
-        return Ok(());
-    }
 
-    // Check group allowlist
-    if (db_chat_type == "telegram_group" || db_chat_type == "telegram_supergroup")
-        && !tg_allowed_groups.is_empty()
-        && !tg_allowed_groups.contains(&raw_chat_id)
-    {
-        let external_chat_id =
-            telegram_external_chat_id(raw_chat_id, msg.thread_id, tg_topic_routing_enabled);
-        let chat_title_for_lookup = chat_title.clone();
-        let chat_type_for_lookup = db_chat_type.to_string();
-        let channel_name = tg_channel_name.clone();
-        let chat_id = call_blocking(state.db.clone(), move |db| {
-            db.resolve_or_create_chat_id(
-                &channel_name,
-                &external_chat_id,
-                chat_title_for_lookup.as_deref(),
-                &chat_type_for_lookup,
-            )
-        })
-        .await
-        .unwrap_or(raw_chat_id);
-        // Store message but don't process
-        let chat_title_owned = chat_title.clone();
-        let chat_type_owned = db_chat_type.to_string();
-        let _ = call_blocking(state.db.clone(), move |db| {
-            db.upsert_chat(chat_id, chat_title_owned.as_deref(), &chat_type_owned)
-        })
-        .await;
-        let stored_content = if image_data.is_some() {
-            format!(
-                "[image]{}",
-                if text.trim().is_empty() {
-                    String::new()
-                } else {
-                    format!(" {text}")
-                }
-            )
-        } else if let Some(path) = &document_saved_path {
-            if text.trim().is_empty() {
-                format!("[document] saved_path={path}")
-            } else {
-                format!("[document] saved_path={path} {text}")
-            }
-        } else {
-            text
-        };
-        let stored = StoredMessage {
-            id: inbound_message_id,
-            chat_id,
-            sender_name,
-            content: stored_content,
-            is_from_bot: false,
-            timestamp: chrono::Utc::now().to_rfc3339(),
-        };
-        let _ = call_blocking(state.db.clone(), move |db| db.store_message_if_new(&stored)).await;
-        return Ok(());
-    }
+    let mut images = Vec::new();
+    let mut attachments = Vec::new();
+    let mut voice_inbound = false;
 
-    let external_chat_id =
-        telegram_external_chat_id(raw_chat_id, msg.thread_id, tg_topic_routing_enabled);
-
-    let chat_title_for_lookup = chat_title.clone();
-    let chat_type_for_lookup = db_chat_type.to_string();
-    let channel_name = tg_channel_name.clone();
-    let chat_id = call_blocking(state.db.clone(), move |db| {
-        db.resolve_or_create_chat_id(
-            &channel_name,
-            &external_chat_id,
-            chat_title_for_lookup.as_deref(),
-            &chat_type_for_lookup,
-        )
-    })
-    .await
-    .unwrap_or(raw_chat_id);
-
-    // Store the chat and message
-    let chat_title_owned = chat_title.clone();
-    let chat_type_owned = db_chat_type.to_string();
-    let _ = call_blocking(state.db.clone(), move |db| {
-        db.upsert_chat(chat_id, chat_title_owned.as_deref(), &chat_type_owned)
-    })
-    .await;
-
-    let stored_content = if image_data.is_some() {
-        format!(
-            "[image]{}",
-            if text.trim().is_empty() {
-                String::new()
-            } else {
-                format!(" {text}")
-            }
-        )
-    } else if let Some(path) = &document_saved_path {
-        if text.trim().is_empty() {
-            format!("[document] saved_path={path}")
-        } else {
-            format!("[document] saved_path={path} {text}")
-        }
-    } else {
-        text.clone()
-    };
-    let stored = StoredMessage {
-        id: inbound_message_id.clone(),
-        chat_id,
-        sender_name: sender_name.clone(),
-        content: stored_content.clone(),
-        is_from_bot: false,
-        timestamp: chrono::Utc::now().to_rfc3339(),
-    };
-    let inserted = call_blocking(state.db.clone(), move |db| db.store_message_if_new(&stored))
-        .await
-        .unwrap_or(false);
-    if !inserted {
-        info!(
-            "Skipping duplicate Telegram message: chat_id={}, message_id={}",
-            chat_id, inbound_message_id
-        );
-        return Ok(());
-    }
-
-    // Determine if we should respond
-    if !should_respond {
-        debug!(
-            "Telegram skip channel={} message_id={} reason=not_addressed mention={} text_mention={} reply_to_bot={} bot_username={} bot_user_id={:?}",
-            tg_channel_name,
-            msg.id.0,
-            mentioned,
-            text_mentions_bot,
-            replied_to_bot,
-            tg_bot_username,
-            tg_bot_user_id
-        );
-        return Ok(());
-    }
-
-    if state.config.subagents.thread_bound_routing_enabled {
-        let focused =
-            match call_blocking(state.db.clone(), move |db| db.get_subagent_focus(chat_id)).await {
-                Ok(v) => v,
-                Err(e) => {
-                    warn!(
-                        "Telegram focused-run lookup failed for chat {}: {}",
-                        chat_id, e
-                    );
-                    None
-                }
-            };
-        if focused.is_some() {
-            let auth = ToolAuthContext {
-                caller_channel: tg_channel_name.clone(),
-                caller_chat_id: chat_id,
-                principal: "channel:telegram".to_string(),
-                control_chat_ids: state.config.control_chat_ids.clone(),
-                env_files: Vec::new(),
-            };
-            let routed = state
-                .tools
-                .execute_with_auth(
-                    "subagents_send",
-                    serde_json::json!({
-                        "message": stored_content,
-                        "chat_id": chat_id
+    // A slash command is plain text; media handling only applies otherwise.
+    if !is_slash_command(&text) {
+        if let Some(photos) = msg.photo() {
+            // Pick the largest photo (last in the array).
+            if let Some(photo) = photos.last() {
+                match download_telegram_file(bot, &photo.file.id.0).await {
+                    Ok(bytes) => images.push(InboundImage {
+                        base64: base64_encode(&bytes),
+                        media_type: guess_image_media_type(&bytes),
                     }),
-                    &auth,
-                )
-                .await;
-            if !routed.is_error {
-                let route_ack = serde_json::from_str::<serde_json::Value>(&routed.content)
-                    .ok()
-                    .and_then(|v| {
-                        v.get("run_id")
-                            .and_then(|id| id.as_str())
-                            .map(|id| format!("Routed to focused subagent run `{id}`."))
-                    })
-                    .unwrap_or_else(|| "Routed to focused subagent continuation run.".to_string());
-                send_response(&bot, msg.chat.id, &route_ack, msg.thread_id, Some(msg.id)).await;
-                let bot_msg = StoredMessage {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    chat_id,
-                    sender_name: tg_bot_username.clone(),
-                    content: route_ack,
-                    is_from_bot: true,
-                    timestamp: chrono::Utc::now().to_rfc3339(),
-                };
-                let _ = call_blocking(state.db.clone(), move |db| db.store_message(&bot_msg)).await;
-                return Ok(());
-            }
-            warn!(
-                "Telegram focused subagent routing failed for chat {}: {}",
-                chat_id, routed.content
-            );
-        }
-    }
-
-    // Atomically try to start a turn or queue the message if a turn is active.
-    let turn_guard = match state
-        .chat_turn_queue
-        .try_start_or_enqueue(
-            &tg_channel_name,
-            chat_id,
-            PendingMessage {
-                sender_name: sender_name.clone(),
-                content: stored_content.clone(),
-                message_id: inbound_message_id.clone(),
-                timestamp: chrono::Utc::now().to_rfc3339(),
-            },
-        )
-        .await
-    {
-        Some(guard) => guard,
-        None => {
-            info!(
-                "Telegram message queued (chat busy): chat_id={}, message_id={}",
-                chat_id, inbound_message_id
-            );
-            return Ok(());
-        }
-    };
-
-    info!(
-        "Processing message from {} in chat {}: {}",
-        sender_name,
-        chat_id,
-        text.chars().take(100).collect::<String>()
-    );
-
-    // Start continuous typing indicator
-    let typing_chat_id = msg.chat.id;
-    let typing_bot = bot.clone();
-    let typing_handle = tokio::spawn(async move {
-        loop {
-            let _ = typing_bot
-                .send_chat_action(typing_chat_id, ChatAction::Typing)
-                .await;
-            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
-        }
-    });
-
-    // Check if streaming is enabled for this chat
-    let streaming_config = tg_ctx.streaming.clone();
-    let use_streaming = streaming_config.enabled;
-
-    // Process through platform-agnostic agent engine.
-    let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
-    // Live event tap: echo MidTurnInjection acks back to the user concurrently
-    // with the running agent loop, and detect `send_message` tool usage
-    // without waiting for the turn to finish.
-    let injection_ack: Option<crate::channels::event_tap::InjectionAck> =
-        if state.config.mid_turn_injection_echo {
-            let bot_for_tap = bot.clone();
-            let chat_for_tap = msg.chat.id;
-            let thread_for_tap = msg.thread_id;
-            Some(Box::new(move |count| {
-                let bot = bot_for_tap.clone();
-                let chat = chat_for_tap;
-                let tid = thread_for_tap;
-                Box::pin(async move {
-                    let text = crate::channels::event_tap::mid_turn_injection_ack_text(count);
-                    let mut req = bot.send_message(chat, text);
-                    if let Some(tid) = tid {
-                        req = req.message_thread_id(tid);
-                    }
-                    if let Err(e) = req.await {
-                        warn!("Telegram: failed to send mid-turn injection ack: {e}");
-                    }
-                })
-            }))
-        } else {
-            None
-        };
-    // Phase-3 progress heartbeat (opt-in via channels.telegram.progress_updates):
-    // first emission sends a "working…" message, later emissions edit it in
-    // place, and the terminal emission finalizes it when the turn ends.
-    let progress_settings =
-        crate::channels::event_tap::progress_updates_settings(&state.config, "telegram");
-    let is_private_chat = matches!(msg.chat.kind, teloxide::types::ChatKind::Private(_));
-    let progress: Option<(
-        crate::channels::event_tap::ProgressConfig,
-        crate::channels::event_tap::ProgressEmit,
-    )> = if progress_settings.enabled && (is_private_chat || progress_settings.groups) {
-        let bot_for_progress = bot.clone();
-        let chat_for_progress = msg.chat.id;
-        let thread_for_progress = msg.thread_id;
-        let pin_progress = progress_settings.pin;
-        let progress_msg: std::sync::Arc<tokio::sync::Mutex<Option<MessageId>>> =
-            std::sync::Arc::new(tokio::sync::Mutex::new(None));
-        let emit: crate::channels::event_tap::ProgressEmit = Box::new(move |text, terminal| {
-            let bot = bot_for_progress.clone();
-            let chat = chat_for_progress;
-            let tid = thread_for_progress;
-            let progress_msg = progress_msg.clone();
-            Box::pin(async move {
-                let mut slot = progress_msg.lock().await;
-                match *slot {
-                    Some(message_id) => {
-                        if let Err(e) = bot.edit_message_text(chat, message_id, text).await {
-                            warn!("Telegram: progress edit failed: {e}");
-                        }
-                        // Auto-clear the pin once the turn is done so the
-                        // status panel doesn't linger at the top of the chat.
-                        if terminal && pin_progress {
-                            if let Err(e) =
-                                bot.unpin_chat_message(chat).message_id(message_id).await
-                            {
-                                warn!("Telegram: progress unpin failed: {e}");
-                            }
-                        }
-                    }
-                    None => {
-                        let mut req = bot.send_message(chat, text);
-                        if let Some(tid) = tid {
-                            req = req.message_thread_id(tid);
-                        }
-                        match req.await {
-                            Ok(sent) => {
-                                *slot = Some(sent.id);
-                                if pin_progress && !terminal {
-                                    if let Err(e) = bot
-                                        .pin_chat_message(chat, sent.id)
-                                        .disable_notification(true)
-                                        .await
-                                    {
-                                        warn!("Telegram: progress pin failed: {e}");
-                                    }
-                                }
-                            }
-                            Err(e) => warn!("Telegram: progress send failed: {e}"),
-                        }
-                    }
-                }
-            })
-        });
-        Some((progress_settings.config, emit))
-    } else {
-        None
-    };
-    // File-edit diffs ride the same opt-in as the progress heartbeat so a
-    // channel that wants a quiet chat stays quiet.
-    let on_diff: Option<crate::channels::event_tap::DiffEmit> = if state.config.file_diffs_in_chat
-        && progress_settings.enabled
-        && (is_private_chat || progress_settings.groups)
-    {
-        let bot_for_diff = bot.clone();
-        let chat_for_diff = msg.chat.id;
-        let thread_for_diff = msg.thread_id;
-        Some(Box::new(move |text| {
-            let bot = bot_for_diff.clone();
-            let chat = chat_for_diff;
-            let tid = thread_for_diff;
-            Box::pin(async move {
-                let mut req = bot.send_message(chat, text);
-                if let Some(tid) = tid {
-                    req = req.message_thread_id(tid);
-                }
-                if let Err(e) = req.await {
-                    warn!("Telegram: file diff send failed: {e}");
-                }
-            })
-        }))
-    } else {
-        None
-    };
-    let mut tap = crate::channels::event_tap::EventTap::spawn_with_options(
-        event_rx,
-        crate::channels::event_tap::TapOptions {
-            on_inject: injection_ack,
-            progress,
-            on_diff,
-            max_iterations: state.config.max_tool_iterations,
-        },
-    );
-    match process_with_agent_with_events_guarded(
-        &state,
-        AgentRequestContext {
-            caller_channel: &tg_channel_name,
-            chat_id,
-            chat_type: runtime_chat_type,
-        },
-        None,
-        image_data,
-        Some(&event_tx),
-        Some(turn_guard),
-    )
-    .await
-    {
-        Ok(response) => {
-            typing_handle.abort();
-            // Important: close local sender before reading all events to avoid hanging recv loop.
-            drop(event_tx);
-            // Captured up front so the voice-round-trip block at the bottom
-            // can still see the reply text after `response` has been moved
-            // into a StoredMessage on the regular send path.
-            let response_for_voice = response.clone();
-            // Try streaming if enabled
-            let mut used_streaming = false;
-            if use_streaming && !response.is_empty() {
-                match send_streaming_response(
-                    &bot,
-                    msg.chat.id,
-                    &mut tap.replay_rx,
-                    &response,
-                    msg.thread_id,
-                    Some(msg.id),
-                    &streaming_config,
-                )
-                .await
-                {
-                    Ok(_) => {
-                        used_streaming = true;
-                        // Store bot response
-                        let bot_msg = StoredMessage {
-                            id: uuid::Uuid::new_v4().to_string(),
-                            chat_id,
-                            sender_name: tg_bot_username.clone(),
-                            content: response.clone(),
-                            is_from_bot: true,
-                            timestamp: chrono::Utc::now().to_rfc3339(),
-                        };
-                        let _ =
-                            call_blocking(state.db.clone(), move |db| db.store_message(&bot_msg))
-                                .await;
-                    }
-                    Err(e) => {
-                        warn!("Streaming failed, falling back to regular send: {}", e);
-                        // Fall through to regular send
-                    }
+                    Err(e) => error!("Failed to download photo: {e}"),
                 }
             }
+            if text.is_empty() {
+                text = msg.caption().unwrap_or("").to_string();
+            }
+        }
 
-            // Drain whatever events the tap forwarded (both delivery paths);
-            // `used_send_message_tool` / `approval_requested` are detected by
-            // the tap concurrently with the agent loop.
-            while tap.replay_rx.recv().await.is_some() {}
-            let tap_result = tap.join.await.unwrap_or_default();
+        // Document messages (text/code/file attachments).
+        if let Some(document) = msg.document() {
+            let max_bytes = state
+                .config
+                .max_document_size_mb
+                .saturating_mul(1024)
+                .saturating_mul(1024);
+            let doc_bytes = u64::from(document.file.size);
+            if doc_bytes > max_bytes {
+                let _ = bot
+                    .send_message(
+                        msg.chat.id,
+                        format!(
+                            "Document is too large ({} bytes). Max allowed is {} MB.",
+                            doc_bytes, state.config.max_document_size_mb
+                        ),
+                    )
+                    .await;
+                return None;
+            }
 
-            if !used_streaming {
-                let used_send_message_tool = tap_result.used_send_message_tool;
-
-                if used_send_message_tool {
-                    if !response.is_empty() {
-                        info!(
-                            "Suppressing final response for chat {} because send_message already delivered output",
-                            chat_id
-                        );
-                    } else {
-                        info!(
-                            "Agent returned empty final response for chat {}; likely delivered via send_message tool",
-                            chat_id
-                        );
-                    }
-                } else if !response.is_empty() {
-                    let delivered =
-                        send_response(&bot, msg.chat.id, &response, msg.thread_id, Some(msg.id))
-                            .await;
-
-                    if delivered {
-                        // Store bot response
-                        let bot_msg = StoredMessage {
-                            id: uuid::Uuid::new_v4().to_string(),
-                            chat_id,
-                            sender_name: tg_bot_username.clone(),
-                            content: response,
-                            is_from_bot: true,
-                            timestamp: chrono::Utc::now().to_rfc3339(),
-                        };
-                        let _ =
-                            call_blocking(state.db.clone(), move |db| db.store_message(&bot_msg))
-                                .await;
-                    } else {
-                        // Delivery outbox: don't drop a finished answer on a
-                        // channel hiccup — queue it for background redelivery
-                        // (which also stores it in history on success).
-                        warn!(
-                            "Telegram: final reply delivery failed for chat {chat_id}; queued to outbox"
-                        );
-                        let channel_name = tg_channel_name.clone();
-                        let _ = call_blocking(state.db.clone(), move |db| {
-                            db.enqueue_outbox_message(chat_id, &channel_name, &response)
+            match download_telegram_file(bot, &document.file.id.0).await {
+                Ok(bytes) => {
+                    let original_name = document
+                        .file_name
+                        .as_deref()
+                        .unwrap_or("telegram-document.bin");
+                    let safe_name = original_name
+                        .chars()
+                        .map(|c| match c {
+                            'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | '-' | '_' => c,
+                            _ => '_',
                         })
-                        .await;
+                        .collect::<String>();
+
+                    let mut saved_path: Option<String> = None;
+                    let dir = Path::new(&state.config.working_dir)
+                        .join("uploads")
+                        .join(tg_ctx.channel_name.replace('/', "_"))
+                        .join(raw_chat_id.to_string());
+                    if let Err(e) = std::fs::create_dir_all(&dir) {
+                        error!("Failed to create upload dir {}: {e}", dir.display());
+                    } else {
+                        let ts = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+                        let path = dir.join(format!("{}-{}", ts, safe_name));
+                        match tokio::fs::write(&path, &bytes).await {
+                            Ok(()) => saved_path = Some(path.display().to_string()),
+                            Err(e) => {
+                                error!("Failed to save telegram document {}: {e}", path.display());
+                            }
+                        }
                     }
+
+                    let mime = document
+                        .mime_type
+                        .as_ref()
+                        .map(|m| m.to_string())
+                        .unwrap_or_else(|| "application/octet-stream".to_string());
+                    let file_note = format!(
+                        "[document] filename={} bytes={} mime={}{}",
+                        original_name,
+                        bytes.len(),
+                        mime,
+                        saved_path
+                            .as_ref()
+                            .map(|p| format!(" saved_path={}", p))
+                            .unwrap_or_default(),
+                    );
+                    attachments.push(InboundAttachment {
+                        file_name: original_name.to_string(),
+                        mime_type: Some(mime),
+                        size_bytes: bytes.len() as u64,
+                        saved_path,
+                    });
+
+                    if text.trim().is_empty() {
+                        text = file_note;
+                    } else {
+                        text = format!("{}\n\n{}", text.trim(), file_note);
+                    }
+                }
+                Err(e) => {
+                    error!("Failed to download document: {e}");
+                    if text.trim().is_empty() {
+                        text = format!("[document] download failed: {e}");
+                    }
+                }
+            }
+
+            if text.trim().is_empty() {
+                text = msg.caption().unwrap_or("").to_string();
+            }
+        }
+
+        // Voice messages.
+        if let Some(voice) = msg.voice() {
+            if crate::voice::can_transcribe(&state.config) {
+                match download_telegram_file(bot, &voice.file.id.0).await {
+                    Ok(bytes) => {
+                        match crate::voice::transcribe_audio(&state.config, &bytes).await {
+                            Ok(transcription) => {
+                                text = crate::voice::format_voice_inbound(
+                                    &sanitize_xml(&sender_name),
+                                    &sanitize_xml(&transcription),
+                                );
+                                voice_inbound = true;
+                            }
+                            Err(e) => {
+                                error!("Voice transcription failed: {e}");
+                                text = crate::voice::format_voice_inbound_error(
+                                    &sanitize_xml(&sender_name),
+                                    &e,
+                                );
+                            }
+                        }
+                    }
+                    Err(e) => error!("Failed to download voice message: {e}"),
+                }
+            } else {
+                let provider = &state.config.voice_provider;
+                let msg_text = if provider == "local" {
+                    "Voice messages not supported (local transcription configured but voice_transcription_command not set)"
                 } else {
-                    let fallback = "I couldn't produce a visible reply after an automatic retry. Please try again.".to_string();
-                    send_response(&bot, msg.chat.id, &fallback, msg.thread_id, Some(msg.id)).await;
-                    let bot_msg = StoredMessage {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        chat_id,
-                        sender_name: tg_bot_username.clone(),
-                        content: fallback,
-                        is_from_bot: true,
-                        timestamp: chrono::Utc::now().to_rfc3339(),
-                    };
-                    let _ =
-                        call_blocking(state.db.clone(), move |db| db.store_message(&bot_msg)).await;
-                }
-            }
-
-            // Interactive approval: when the turn paused on a high-risk tool,
-            // follow the text card with Approve/Always/Deny buttons. A tap
-            // feeds the same reply-parsing path as a typed "1"/"2"/"3".
-            if tap_result.approval_requested {
-                send_approval_keyboard(
-                    &bot,
-                    msg.chat.id,
-                    msg.thread_id,
-                    chat_id,
-                    runtime_chat_type,
-                    state.config.user_message_language,
-                )
-                .await;
-            }
-
-            // Voice round-trip: when the inbound was a voice message and the
-            // operator opted in, synthesize the reply as audio and send it
-            // back so the user can listen to the response on the same surface
-            // they spoke into.
-            if voice_inbound
-                && crate::voice::round_trip_enabled(&state.config)
-                && !response_for_voice.trim().is_empty()
-            {
-                match crate::voice::synth_speech_to_temp(&state.config, &response_for_voice).await {
-                    Ok(audio_path) => {
-                        let mut req = bot
-                            .send_voice(msg.chat.id, teloxide::types::InputFile::file(&audio_path));
-                        if let Some(tid) = msg.thread_id {
-                            req = req.message_thread_id(tid);
-                        }
-                        if let Err(e) = req.await {
-                            warn!("voice round-trip: send_voice failed: {e}");
-                        }
-                        let _ = tokio::fs::remove_file(&audio_path).await;
-                    }
-                    Err(e) => warn!("voice round-trip: synth failed: {e}"),
-                }
-            }
-        }
-        Err(e) => {
-            typing_handle.abort();
-            error!("Error processing message: {}", e);
-            if !should_suppress_user_error(&e) {
-                let mut req = bot.send_message(msg.chat.id, format!("Error: {e}"));
-                if let Some(tid) = msg.thread_id {
-                    req = req.message_thread_id(tid);
-                }
-                req = req.reply_parameters(ReplyParameters::new(msg.id));
-                let _ = req.await;
+                    "Voice messages not supported (no Whisper API key configured)"
+                };
+                let _ = bot.send_message(msg.chat.id, msg_text).await;
+                return None;
             }
         }
     }
 
-    // If messages were queued during this run, re-dispatch to process them.
-    maybe_rerun_for_pending(state, &tg_channel_name, chat_id, runtime_chat_type);
-
-    Ok(())
-}
-
-/// Send the interactive Approve/Always/Deny keyboard that follows a
-/// high-risk approval prompt. Callback data embeds the option number plus
-/// the internal chat id and chat type so the callback handler can rebuild
-/// the processing context without a message to anchor on.
-async fn send_approval_keyboard(
-    bot: &Bot,
-    chat: ChatId,
-    thread_id: Option<ThreadId>,
-    internal_chat_id: i64,
-    runtime_chat_type: &str,
-    lang: crate::config::UserMessageLanguage,
-) {
-    use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
-    let chat_type_code = if runtime_chat_type == "private" {
-        "p"
+    // Groups outside the allow-list are stored for context, never answered.
+    let disposition = if (db_chat_type == "telegram_group" || db_chat_type == "telegram_supergroup")
+        && !tg_ctx.allowed_groups.is_empty()
+        && !tg_ctx.allowed_groups.contains(&raw_chat_id)
+    {
+        InboundDisposition::StoreOnly
     } else {
-        "g"
+        InboundDisposition::Process
     };
-    let labels = crate::messages::approval_button_labels(lang);
-    let buttons: Vec<Vec<InlineKeyboardButton>> = vec![labels
-        .iter()
-        .enumerate()
-        .map(|(i, label)| {
-            InlineKeyboardButton::callback(
-                label.clone(),
-                format!("apv:{}:{internal_chat_id}:{chat_type_code}", i + 1),
-            )
-        })
-        .collect()];
-    let mut req = bot
-        .send_message(chat, crate::messages::approval_buttons_hint(lang))
-        .reply_markup(InlineKeyboardMarkup::new(buttons));
-    if let Some(tid) = thread_id {
-        req = req.message_thread_id(tid);
-    }
-    if let Err(e) = req.await {
-        warn!("Telegram: approval keyboard send failed: {e}");
-    }
+
+    Some(InboundMessage {
+        channel: tg_ctx.channel_name.clone(),
+        external_chat_id: telegram_external_chat_id(
+            raw_chat_id,
+            msg.thread_id,
+            tg_ctx.topic_routing_enabled,
+        ),
+        chat_kind,
+        db_chat_type: db_chat_type.to_string(),
+        chat_title: msg.chat.title().map(|t| t.to_string()),
+        sender_id: sender_user_id.map(|v| v.to_string()),
+        sender_name,
+        message_id: msg.id.0.to_string(),
+        timestamp_ms: Some(msg.date.timestamp_millis()),
+        text,
+        images,
+        attachments,
+        reply_quote: reply_quote_context(msg).map(|(author, text)| ReplyQuote { author, text }),
+        addressed,
+        thread: msg.thread_id.map(thread_id_to_string),
+        voice: voice_inbound,
+        disposition,
+        fallback_chat_id: Some(raw_chat_id),
+        bot_username: tg_ctx.bot_username.clone(),
+    })
 }
 
-/// Handle a tap on one of the approval buttons: acknowledge, replace the
-/// keyboard with the chosen label, store the choice as a synthetic user
-/// reply ("1"/"2"/"3"), and run a turn so the existing pending-approval
-/// parsing decides — identical semantics to typing the number.
+/// Whether a group message addresses the bot: an `@username` mention, a
+/// text-mention entity for the bot's user id, or a reply to one of the
+/// bot's messages.
+fn is_bot_addressed(
+    msg: &teloxide::types::Message,
+    text: &str,
+    bot_username: &str,
+    bot_user_id: Option<u64>,
+) -> bool {
+    let bot_mention = format!("@{bot_username}");
+    let mentioned = text
+        .to_ascii_lowercase()
+        .contains(&bot_mention.to_ascii_lowercase());
+    let text_mentions_bot = bot_user_id
+        .map(|bot_id| {
+            msg.entities().is_some_and(|entities| {
+                entities.iter().any(|e| match &e.kind {
+                    teloxide::types::MessageEntityKind::TextMention { user } => user.id.0 == bot_id,
+                    _ => false,
+                })
+            })
+        })
+        .unwrap_or(false);
+    let replied_to_bot = msg
+        .reply_to_message()
+        .and_then(|m| m.from.as_ref())
+        .map(|u| {
+            u.is_bot && (Some(u.id.0) == bot_user_id || u.username.as_deref() == Some(bot_username))
+        })
+        .unwrap_or(false);
+    mentioned || text_mentions_bot || replied_to_bot
+}
+
+fn thread_id_to_string(thread_id: ThreadId) -> String {
+    let ThreadId(MessageId(id)) = thread_id;
+    id.to_string()
+}
+
+/// A tap on an inline-keyboard button: hand it to the pipeline, which
+/// acknowledges it, stores the choice as a synthetic reply and runs a turn.
 async fn handle_callback_query(
-    bot: Bot,
+    _bot: Bot,
     q: teloxide::types::CallbackQuery,
     state: Arc<AppState>,
     ctx: TelegramRuntimeContext,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let Some(data) = q.data.clone() else {
+    let Some(button_id) = q.data.clone() else {
         return Ok(());
     };
-    let Some(rest) = data.strip_prefix("apv:") else {
+    let Some(m) = q.message.as_ref() else {
         return Ok(());
     };
-    let mut parts = rest.splitn(3, ':');
-    let (Some(choice), Some(chat_id_str)) = (parts.next(), parts.next()) else {
-        return Ok(());
-    };
-    let chat_type_code = parts.next().unwrap_or("p");
-    if !matches!(choice, "1" | "2" | "3") {
-        return Ok(());
-    }
-    let Ok(internal_chat_id) = chat_id_str.parse::<i64>() else {
-        return Ok(());
-    };
-    let runtime_chat_type = if chat_type_code == "p" {
-        "private"
-    } else {
-        "group"
-    };
-
-    let _ = bot.answer_callback_query(q.id.clone()).await;
-
-    let lang = state.config.user_message_language;
-    let labels = crate::messages::approval_button_labels(lang);
-    let chosen_label = labels[choice.parse::<usize>().unwrap_or(1) - 1].clone();
-
-    // Replace the button message with the chosen label so the choice is
-    // visible and can't be tapped twice.
-    let (tg_chat, thread_id) = match q.message.as_ref() {
-        Some(m) => {
-            let chat_id = m.chat().id;
-            let thread_id = match m.regular_message() {
-                Some(regular) => regular.thread_id,
-                None => None,
-            };
-            let _ = bot
-                .edit_message_text(
-                    chat_id,
-                    m.id(),
-                    crate::messages::approval_choice_ack(lang, &chosen_label),
-                )
-                .await;
-            (chat_id, thread_id)
-        }
-        None => return Ok(()),
-    };
-
-    let clicker = q
+    let thread = m
+        .regular_message()
+        .and_then(|regular| regular.thread_id)
+        .map(thread_id_to_string);
+    let clicker_name = q
         .from
         .username
         .clone()
         .unwrap_or_else(|| q.from.first_name.clone());
-    let stored = StoredMessage {
-        id: uuid::Uuid::new_v4().to_string(),
-        chat_id: internal_chat_id,
-        sender_name: clicker,
-        content: choice.to_string(),
-        is_from_bot: false,
-        timestamp: chrono::Utc::now().to_rfc3339(),
-    };
-    let _ = call_blocking(state.db.clone(), move |db| db.store_message(&stored)).await;
-
-    // Run the follow-up turn: the engine consumes the pending-approval
-    // marker and interprets the stored "1"/"2"/"3" reply.
-    let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
-    let mut tap = crate::channels::event_tap::EventTap::spawn(event_rx, None);
-    let result = process_with_agent_with_events_guarded(
-        &state,
-        AgentRequestContext {
-            caller_channel: &ctx.channel_name,
-            chat_id: internal_chat_id,
-            chat_type: runtime_chat_type,
+    process_button_tap(
+        state,
+        ButtonTap {
+            channel: ctx.channel_name.clone(),
+            button_id,
+            clicker_name,
+            handle: ButtonTapHandle {
+                external_chat_id: m.chat().id.0.to_string(),
+                message_id: Some(m.id().0.to_string()),
+                callback_token: Some(q.id.to_string()),
+            },
+            thread,
+            bot_username: ctx.bot_username.clone(),
         },
-        None,
-        None,
-        Some(&event_tx),
-        None,
     )
     .await;
-    drop(event_tx);
-    while tap.replay_rx.recv().await.is_some() {}
-    let tap_result = tap.join.await.unwrap_or_default();
-
-    match result {
-        Ok(response) => {
-            if !tap_result.used_send_message_tool && !response.is_empty() {
-                let delivered = send_response(&bot, tg_chat, &response, thread_id, None).await;
-                if delivered {
-                    let bot_msg = StoredMessage {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        chat_id: internal_chat_id,
-                        sender_name: ctx.bot_username.clone(),
-                        content: response,
-                        is_from_bot: true,
-                        timestamp: chrono::Utc::now().to_rfc3339(),
-                    };
-                    let _ =
-                        call_blocking(state.db.clone(), move |db| db.store_message(&bot_msg)).await;
-                } else {
-                    let channel_name = ctx.channel_name.clone();
-                    let _ = call_blocking(state.db.clone(), move |db| {
-                        db.enqueue_outbox_message(internal_chat_id, &channel_name, &response)
-                    })
-                    .await;
-                }
-            }
-            // A denied approval can pause the turn again — re-offer buttons.
-            if tap_result.approval_requested {
-                send_approval_keyboard(
-                    &bot,
-                    tg_chat,
-                    thread_id,
-                    internal_chat_id,
-                    runtime_chat_type,
-                    lang,
-                )
-                .await;
-            }
-        }
-        Err(e) => {
-            error!("Telegram: approval callback turn failed: {e}");
-            if !should_suppress_user_error(&e) {
-                let _ = bot.send_message(tg_chat, format!("Error: {e}")).await;
-            }
-        }
-    }
     Ok(())
 }
 
@@ -2181,6 +1688,46 @@ pub async fn send_response(
         }
     }
     all_ok
+}
+
+/// Contract-test fixture: a sample platform event run through this channel's
+/// own translation (see `channels/contract_tests.rs`).
+#[cfg(test)]
+pub(crate) async fn contract_inbound(
+    state: &Arc<AppState>,
+    sample: &crate::channels::contract_tests::ContractSample,
+) -> Option<InboundMessage> {
+    use crate::channels::contract_tests::BOT_NAME;
+    let chat = if sample.group {
+        serde_json::json!({"id": -1001234567890i64, "type": "supergroup", "title": "Team"})
+    } else {
+        serde_json::json!({"id": 4242, "type": "private", "first_name": "Alice"})
+    };
+    let text = if sample.group && sample.mention {
+        format!("@{BOT_NAME} {}", sample.text)
+    } else {
+        sample.text.clone()
+    };
+    let message: teloxide::types::Message = serde_json::from_value(serde_json::json!({
+        "message_id": sample.seq,
+        "date": sample.timestamp_ms / 1000,
+        "chat": chat,
+        "from": {"id": 4242, "is_bot": false, "first_name": "Alice", "username": "alice"},
+        "text": text,
+    }))
+    .expect("telegram message json");
+    let ctx = TelegramRuntimeContext {
+        channel_name: "telegram".into(),
+        bot_username: BOT_NAME.into(),
+        bot_user_id: Some(999),
+        allowed_groups: Vec::new(),
+        allowed_user_ids: Vec::new(),
+        model: None,
+        streaming: TelegramStreamingConfig::default(),
+        topic_routing_enabled: false,
+    };
+    // A text message needs no download, so the bot is never contacted.
+    translate_message(&Bot::new("0:contract"), &message, state, &ctx).await
 }
 
 #[cfg(test)]

@@ -16,6 +16,7 @@ pub mod channel {
 
 pub mod channel_adapter {
     pub use crate::engine::internal::channels::channel_adapter::*;
+    pub use crate::engine::internal::channels::removed::*;
 }
 
 pub mod observability {

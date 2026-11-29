@@ -3,6 +3,16 @@ id: channel-setup-irc
 title: Channel Setup - IRC
 ---
 
+:::caution Experimental
+IRC is an experimental channel. It is not covered by the 1.x compatibility
+promise and may change or be removed in a minor release. It has to be opted
+into: set `experimental: true` under `channels.irc`, otherwise MicroClaw
+refuses to start with a message saying so. IRC has no message edit, buttons,
+files, threads or typing indicator (see the
+[capability matrix](./generated-channel-capabilities)): there is no progress
+heartbeat and approval prompts are plain text.
+:::
+
 ## Official Links
 
 - [IRC protocol RFC 1459](https://www.rfc-editor.org/rfc/rfc1459)
@@ -23,6 +33,7 @@ IRC currently does not use API tokens.
 channels:
   irc:
     enabled: true
+    experimental: true   # required: IRC is an experimental channel
     server: "irc.example.com"
     port: "6667"
     nick: "microclaw"

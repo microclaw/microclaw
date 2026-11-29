@@ -7,25 +7,20 @@ use serde::Deserialize;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tracing::{error, info, warn};
 
-use crate::agent_engine::maybe_rerun_for_pending;
-use crate::agent_engine::process_with_agent_with_events_guarded;
-use crate::agent_engine::should_suppress_user_error;
-use crate::agent_engine::AgentEvent;
-use crate::agent_engine::AgentRequestContext;
-use crate::channels::startup_guard::{
-    mark_channel_started, parse_epoch_ms_from_seconds_fraction, should_drop_pre_start_message,
-    should_drop_recent_duplicate_message,
+use crate::channels::capabilities;
+use crate::channels::inbound::{
+    process_button_tap, process_inbound, ButtonTap, InboundImage, InboundMessage,
 };
-use crate::chat_commands::maybe_handle_plugin_command;
-use crate::chat_commands::{handle_chat_command, is_slash_command, unknown_command_response};
-use crate::chat_turn_queue::PendingMessage;
+use crate::channels::registry::{ChannelDescriptor, ChannelRuntime};
+use crate::channels::startup_guard::{mark_channel_started, parse_epoch_ms_from_seconds_fraction};
+use crate::chat_commands::is_slash_command;
 use crate::runtime::AppState;
 use crate::setup_def::{ChannelFieldDef, DynamicChannelDef};
-use crate::tools::ToolAuthContext;
 use microclaw::engine::channel::ConversationKind;
-use microclaw::engine::channel_adapter::ChannelAdapter;
-use microclaw::engine::storage::db::call_blocking;
-use microclaw::engine::storage::db::StoredMessage;
+use microclaw::engine::channel_adapter::{
+    ButtonStyle, ButtonTapHandle, ChannelAdapter, ChannelButton, ChannelCapabilities,
+    OutboundContext,
+};
 use microclaw::protocol::text::split_text;
 
 pub const SETUP_DEF: DynamicChannelDef = DynamicChannelDef {
@@ -271,15 +266,6 @@ pub struct SlackAdapter {
     http_client: reqwest::Client,
 }
 
-async fn maybe_plugin_slash_response(
-    config: &crate::config::Config,
-    text: &str,
-    chat_id: i64,
-    channel_name: &str,
-) -> Option<String> {
-    maybe_handle_plugin_command(config, text, chat_id, channel_name).await
-}
-
 static SLACK_ASSISTANT_THREADS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 
 fn slack_assistant_key(channel: &str, user: &str) -> String {
@@ -395,6 +381,89 @@ fn should_skip_slack_message_subtype(subtype: Option<&str>) -> bool {
     }
 }
 
+/// Longest message text sent in one `chat.postMessage`.
+const SLACK_MAX_LEN: usize = 4000;
+
+/// `chat.postMessage` body; a blank `thread_ts` posts to the channel.
+fn message_body(channel: &str, thread_ts: Option<&str>, text: &str) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "channel": channel,
+        "text": text,
+    });
+    if let Some(thread_ts) = normalize_slack_thread_ts(thread_ts) {
+        body["thread_ts"] = serde_json::Value::String(thread_ts.to_string());
+    }
+    body
+}
+
+/// `chat.update` body replacing the text of a plain message.
+fn update_body(channel: &str, ts: &str, text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "channel": channel,
+        "ts": ts,
+        "text": text,
+    })
+}
+
+/// `chat.update` body that turns a button message into the acknowledgement:
+/// `chat.update` keeps a message's blocks unless they are replaced, so the
+/// blocks are emptied to remove the buttons.
+fn button_ack_body(channel: &str, ts: &str, ack_text: &str) -> serde_json::Value {
+    let mut body = update_body(channel, ts, ack_text);
+    body["blocks"] = serde_json::json!([]);
+    body
+}
+
+/// `chat.postMessage` body with the text and one Block Kit row of buttons.
+/// Each button carries its id as both `action_id` and `value`; the
+/// `block_actions` payload hands them back.
+fn buttons_body(
+    channel: &str,
+    thread_ts: Option<&str>,
+    text: &str,
+    buttons: &[ChannelButton],
+) -> serde_json::Value {
+    let elements: Vec<serde_json::Value> = buttons
+        .iter()
+        .map(|b| {
+            let mut button = serde_json::json!({
+                "type": "button",
+                "text": {"type": "plain_text", "text": b.label},
+                "action_id": b.id,
+                "value": b.id,
+            });
+            // Block Kit has two accents; a button without one is neutral.
+            match b.style {
+                ButtonStyle::Success => button["style"] = "primary".into(),
+                ButtonStyle::Danger => button["style"] = "danger".into(),
+                ButtonStyle::Primary => {}
+            }
+            button
+        })
+        .collect();
+    let mut body = message_body(channel, thread_ts, text);
+    body["blocks"] = serde_json::json!([
+        {"type": "section", "text": {"type": "mrkdwn", "text": text}},
+        {"type": "actions", "elements": elements},
+    ]);
+    body
+}
+
+/// The Slack channel and thread an outbound action addresses. The thread
+/// the inbound message arrived in wins over one encoded in the chat id
+/// (`channel:thread_ts`).
+fn slack_target<'a>(
+    external_chat_id: &'a str,
+    ctx: &'a OutboundContext,
+) -> Result<(&'a str, Option<&'a str>), String> {
+    let (channel, encoded_thread) = split_slack_external_chat_id(external_chat_id);
+    if channel.is_empty() {
+        return Err("Invalid Slack external_chat_id: empty channel".to_string());
+    }
+    let thread = normalize_slack_thread_ts(ctx.thread.as_deref()).or(encoded_thread);
+    Ok((channel, thread))
+}
+
 impl SlackAdapter {
     pub fn new(name: String, bot_token: String) -> Self {
         SlackAdapter {
@@ -403,97 +472,100 @@ impl SlackAdapter {
             http_client: reqwest::Client::new(),
         }
     }
-}
 
-#[async_trait::async_trait]
-impl ChannelAdapter for SlackAdapter {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn chat_type_routes(&self) -> Vec<(&str, ConversationKind)> {
-        vec![
-            ("slack", ConversationKind::Group),
-            ("slack_dm", ConversationKind::Private),
-        ]
-    }
-
-    async fn send_text(&self, external_chat_id: &str, text: &str) -> Result<(), String> {
-        let (channel, thread_ts) = split_slack_external_chat_id(external_chat_id);
-        if channel.is_empty() {
-            return Err("Invalid Slack external_chat_id: empty channel".to_string());
+    /// The parsed response of a Web API call; `ok: false` is an error.
+    async fn api_result(
+        method: &str,
+        resp: reqwest::Response,
+    ) -> Result<serde_json::Value, String> {
+        let status = resp.status();
+        let json: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("Failed to parse Slack {method} response (HTTP {status}): {e}"))?;
+        if json.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+            let err = json
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown");
+            return Err(format!("Slack {method} error: {err}"));
         }
-        for chunk in split_text(text, 4000) {
-            let mut body = serde_json::json!({
-                "channel": channel,
-                "text": chunk,
-            });
-            if let Some(ts) = thread_ts {
-                body["thread_ts"] = serde_json::Value::String(ts.to_string());
-            }
-            let resp = self
-                .http_client
-                .post("https://slack.com/api/chat.postMessage")
-                .header(
-                    reqwest::header::AUTHORIZATION,
-                    format!("Bearer {}", self.bot_token),
-                )
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .json(&body)
-                .send()
-                .await
-                .map_err(|e| format!("Failed to send Slack message: {e}"))?;
-
-            if !resp.status().is_success() {
-                let status = resp.status();
-                let body = resp.text().await.unwrap_or_default();
-                return Err(format!(
-                    "Failed to send Slack message: HTTP {status} {}",
-                    body.chars().take(300).collect::<String>()
-                ));
-            }
-
-            let resp_json: serde_json::Value = resp
-                .json()
-                .await
-                .map_err(|e| format!("Failed to parse Slack response: {e}"))?;
-            if resp_json.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-                let err = resp_json
-                    .get("error")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("unknown");
-                return Err(format!("Slack API error: {err}"));
-            }
-        }
-        Ok(())
+        Ok(json)
     }
 
-    async fn send_attachment(
+    /// Call a Web API method with a JSON body and the bot token.
+    async fn call(
         &self,
-        external_chat_id: &str,
-        file_path: &Path,
-        caption: Option<&str>,
-    ) -> Result<String, String> {
-        let (channel, thread_ts) = split_slack_external_chat_id(external_chat_id);
-        if channel.is_empty() {
-            return Err("Invalid Slack external_chat_id: empty channel".to_string());
+        method: &str,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let resp = self
+            .http_client
+            .post(format!("https://slack.com/api/{method}"))
+            .header(
+                reqwest::header::AUTHORIZATION,
+                format!("Bearer {}", self.bot_token),
+            )
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| format!("Slack {method} request failed: {e}"))?;
+        Self::api_result(method, resp).await
+    }
+
+    /// Post text, split at [`SLACK_MAX_LEN`]. Returns the message `ts` when
+    /// the text went out as one message (so it can be edited later).
+    async fn post_text(
+        &self,
+        channel: &str,
+        thread_ts: Option<&str>,
+        text: &str,
+    ) -> Result<Option<String>, String> {
+        let chunks = split_text(text, SLACK_MAX_LEN);
+        let single = chunks.len() == 1;
+        let mut ts = None;
+        for chunk in chunks {
+            let posted = self
+                .call(
+                    "chat.postMessage",
+                    &message_body(channel, thread_ts, &chunk),
+                )
+                .await?;
+            ts = posted
+                .get("ts")
+                .and_then(|v| v.as_str())
+                .map(ToOwned::to_owned);
         }
+        Ok(ts.filter(|_| single))
+    }
+
+    /// Upload a file to a channel or thread with `files.upload`.
+    async fn upload_file(
+        &self,
+        channel: &str,
+        thread_ts: Option<&str>,
+        file_path: &Path,
+        initial_comment: Option<&str>,
+        fallback_name: &str,
+    ) -> Result<(), String> {
         let filename = file_path
             .file_name()
             .and_then(|v| v.to_str())
-            .unwrap_or("attachment.bin")
+            .unwrap_or(fallback_name)
             .to_string();
         let bytes = tokio::fs::read(file_path)
             .await
-            .map_err(|e| format!("Failed to read attachment file: {e}"))?;
+            .map_err(|e| format!("Failed to read file to upload: {e}"))?;
 
         let mut form = reqwest::multipart::Form::new()
             .text("channels", channel.to_string())
-            .text("initial_comment", caption.unwrap_or_default().to_string())
             .part(
                 "file",
                 reqwest::multipart::Part::bytes(bytes).file_name(filename),
             );
+        if let Some(comment) = initial_comment {
+            form = form.text("initial_comment", comment.to_string());
+        }
         if let Some(ts) = thread_ts {
             form = form.text("thread_ts", ts.to_string());
         }
@@ -509,19 +581,127 @@ impl ChannelAdapter for SlackAdapter {
             .send()
             .await
             .map_err(|e| format!("Failed to upload Slack file: {e}"))?;
+        Self::api_result("files.upload", resp).await.map(|_| ())
+    }
+}
 
-        let resp_json: serde_json::Value = resp
-            .json()
+#[async_trait::async_trait]
+impl ChannelAdapter for SlackAdapter {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn capabilities(&self) -> ChannelCapabilities {
+        capabilities::SLACK.capabilities
+    }
+
+    fn chat_type_routes(&self) -> Vec<(&str, ConversationKind)> {
+        vec![
+            ("slack", ConversationKind::Group),
+            ("slack_dm", ConversationKind::Private),
+        ]
+    }
+
+    async fn send_text(&self, external_chat_id: &str, text: &str) -> Result<(), String> {
+        let ctx = OutboundContext::default();
+        let (channel, thread_ts) = slack_target(external_chat_id, &ctx)?;
+        self.post_text(channel, thread_ts, text).await.map(|_| ())
+    }
+
+    async fn send_reply(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        ctx: &OutboundContext,
+    ) -> Result<(), String> {
+        let (channel, thread_ts) = slack_target(external_chat_id, ctx)?;
+        self.post_text(channel, thread_ts, text).await.map(|_| ())
+    }
+
+    async fn send_notice(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        ctx: &OutboundContext,
+    ) -> Result<Option<String>, String> {
+        let (channel, thread_ts) = slack_target(external_chat_id, ctx)?;
+        self.post_text(channel, thread_ts, text).await
+    }
+
+    async fn edit_text(
+        &self,
+        external_chat_id: &str,
+        message_id: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        let (channel, _) = split_slack_external_chat_id(external_chat_id);
+        self.call("chat.update", &update_body(channel, message_id, text))
             .await
-            .map_err(|e| format!("Failed to parse Slack upload response: {e}"))?;
+            .map(|_| ())
+    }
 
-        if resp_json.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-            let err = resp_json
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown");
-            return Err(format!("Slack files.upload error: {err}"));
-        }
+    async fn send_buttons(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        buttons: &[ChannelButton],
+        ctx: &OutboundContext,
+    ) -> Result<Option<String>, String> {
+        let (channel, thread_ts) = slack_target(external_chat_id, ctx)?;
+        let posted = self
+            .call(
+                "chat.postMessage",
+                &buttons_body(channel, thread_ts, text, buttons),
+            )
+            .await?;
+        Ok(posted
+            .get("ts")
+            .and_then(|v| v.as_str())
+            .map(ToOwned::to_owned))
+    }
+
+    /// The Socket Mode envelope is acknowledged when it is received; this
+    /// replaces the button message with the chosen label.
+    async fn answer_button(&self, tap: &ButtonTapHandle, ack_text: &str) -> Result<(), String> {
+        let Some(message_ts) = normalize_non_empty(tap.message_id.as_deref()) else {
+            return Ok(());
+        };
+        let (channel, _) = split_slack_external_chat_id(&tap.external_chat_id);
+        self.call(
+            "chat.update",
+            &button_ack_body(channel, message_ts, ack_text),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn send_voice(
+        &self,
+        external_chat_id: &str,
+        audio_path: &Path,
+        ctx: &OutboundContext,
+    ) -> Result<(), String> {
+        let (channel, thread_ts) = slack_target(external_chat_id, ctx)?;
+        self.upload_file(channel, thread_ts, audio_path, None, "reply.mp3")
+            .await
+    }
+
+    async fn send_attachment(
+        &self,
+        external_chat_id: &str,
+        file_path: &Path,
+        caption: Option<&str>,
+    ) -> Result<String, String> {
+        let ctx = OutboundContext::default();
+        let (channel, thread_ts) = slack_target(external_chat_id, &ctx)?;
+        self.upload_file(
+            channel,
+            thread_ts,
+            file_path,
+            Some(caption.unwrap_or_default()),
+            "attachment.bin",
+        )
+        .await?;
 
         Ok(match caption {
             Some(c) => format!("[attachment:{}] {}", file_path.display(), c),
@@ -530,57 +710,39 @@ impl ChannelAdapter for SlackAdapter {
     }
 }
 
-/// Upload a synthesized voice reply via the same files.upload endpoint the
-/// SlackAdapter uses for generic attachments. Standalone helper because the
-/// inbound message handler doesn't have a SlackAdapter in scope.
-async fn upload_slack_voice_reply(
-    bot_token: &str,
-    channel: &str,
-    thread_ts: Option<&str>,
-    file_path: &std::path::Path,
-) -> Result<(), String> {
-    let filename = file_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("reply.mp3")
-        .to_string();
-    let bytes = tokio::fs::read(file_path)
-        .await
-        .map_err(|e| format!("Failed to read voice reply file: {e}"))?;
+/// Registry entry: one runtime per configured bot account.
+pub struct SlackChannel;
 
-    let mut form = reqwest::multipart::Form::new()
-        .text("channels", channel.to_string())
-        .part(
-            "file",
-            reqwest::multipart::Part::bytes(bytes).file_name(filename),
-        );
-    if let Some(ts) = thread_ts {
-        form = form.text("thread_ts", ts.to_string());
+pub static DESCRIPTOR: SlackChannel = SlackChannel;
+
+impl ChannelDescriptor for SlackChannel {
+    fn declaration(&self) -> &'static capabilities::ChannelDeclaration {
+        &capabilities::SLACK
     }
 
-    let client = reqwest::Client::new();
-    let resp = client
-        .post("https://slack.com/api/files.upload")
-        .header(
-            reqwest::header::AUTHORIZATION,
-            format!("Bearer {bot_token}"),
-        )
-        .multipart(form)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to upload voice reply: {e}"))?;
-    let resp_json: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Failed to parse Slack upload response: {e}"))?;
-    if resp_json.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-        let err = resp_json
-            .get("error")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown");
-        return Err(format!("Slack files.upload error: {err}"));
+    fn build(&self, config: &crate::config::Config) -> Result<Vec<ChannelRuntime>, String> {
+        Ok(build_slack_runtime_contexts(config)
+            .into_iter()
+            .map(|ctx| {
+                let adapter = Arc::new(SlackAdapter::new(
+                    ctx.channel_name.clone(),
+                    ctx.bot_token.clone(),
+                ));
+                let summary = format!(
+                    "Slack bot adapter '{}' as @{} (Socket Mode)",
+                    ctx.channel_name, ctx.bot_username
+                );
+                let model = ctx.model.clone();
+                ChannelRuntime::new(
+                    ctx.channel_name.clone(),
+                    adapter,
+                    summary,
+                    move |state| async move { start_slack_bot(state, ctx).await },
+                )
+                .with_model(model)
+            })
+            .collect())
     }
-    Ok(())
 }
 
 /// Request a WebSocket URL from Slack's apps.connections.open endpoint.
@@ -656,7 +818,6 @@ async fn resolve_bot_user_id(bot_token: &str) -> Result<String, String> {
         .ok_or_else(|| "auth.test response missing user_id".to_string())
 }
 
-/// Send a text response to a Slack channel, splitting at 4000 chars.
 /// Download all audio attachments from a Slack `files` array, transcribe them
 /// via the configured STT provider, and return inbound-formatted text. Returns
 /// `None` if no audio attachments are present (so the caller keeps the original
@@ -837,372 +998,6 @@ fn guess_slack_image_media_type(data: &[u8], mimetype: &str) -> String {
     }
 }
 
-async fn send_slack_response(
-    bot_token: &str,
-    channel: &str,
-    thread_ts: Option<&str>,
-    text: &str,
-) -> Result<(), String> {
-    let client = reqwest::Client::new();
-    const MAX_LEN: usize = 4000;
-
-    let chunks = split_text(text, MAX_LEN);
-    for chunk in chunks {
-        let mut body = serde_json::json!({
-            "channel": channel,
-            "text": chunk,
-        });
-        if let Some(thread_ts) = thread_ts {
-            if !thread_ts.trim().is_empty() {
-                body["thread_ts"] = serde_json::Value::String(thread_ts.to_string());
-            }
-        }
-        let resp = client
-            .post("https://slack.com/api/chat.postMessage")
-            .header(
-                reqwest::header::AUTHORIZATION,
-                format!("Bearer {bot_token}"),
-            )
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| format!("Failed to send Slack message: {e}"))?;
-
-        let resp_json: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("Failed to parse Slack chat.postMessage response: {e}"))?;
-
-        if resp_json.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-            let err = resp_json
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown");
-            return Err(format!("Slack chat.postMessage error: {err}"));
-        }
-    }
-    Ok(())
-}
-
-/// Post a single (short) Slack message and return its `ts`, so the caller can
-/// later edit it in place with `update_slack_message`. Unlike
-/// `send_slack_response` this never chunks — progress heartbeats are short.
-async fn post_slack_message_ts(
-    bot_token: &str,
-    channel: &str,
-    thread_ts: Option<&str>,
-    text: &str,
-) -> Result<String, String> {
-    let client = reqwest::Client::new();
-    let mut body = serde_json::json!({
-        "channel": channel,
-        "text": text,
-    });
-    if let Some(thread_ts) = thread_ts {
-        if !thread_ts.trim().is_empty() {
-            body["thread_ts"] = serde_json::Value::String(thread_ts.to_string());
-        }
-    }
-    let resp = client
-        .post("https://slack.com/api/chat.postMessage")
-        .header(
-            reqwest::header::AUTHORIZATION,
-            format!("Bearer {bot_token}"),
-        )
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to send Slack message: {e}"))?;
-    let resp_json: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Failed to parse Slack chat.postMessage response: {e}"))?;
-    if resp_json.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-        let err = resp_json
-            .get("error")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown");
-        return Err(format!("Slack chat.postMessage error: {err}"));
-    }
-    resp_json
-        .get("ts")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-        .ok_or_else(|| "Slack chat.postMessage response missing ts".to_string())
-}
-
-/// Post the Approve/Always/Deny Block Kit button row that follows a
-/// high-risk approval prompt. Button values embed the option number plus
-/// the internal chat id and chat type so the block_actions handler can
-/// rebuild the processing context.
-async fn post_slack_approval_buttons(
-    bot_token: &str,
-    channel: &str,
-    thread_ts: Option<&str>,
-    internal_chat_id: i64,
-    chat_type: &str,
-    lang: crate::config::UserMessageLanguage,
-) -> Result<(), String> {
-    let chat_type_code = if chat_type == "private" { "p" } else { "g" };
-    let labels = crate::messages::approval_button_labels(lang);
-    let elements: Vec<serde_json::Value> = labels
-        .iter()
-        .enumerate()
-        .map(|(i, label)| {
-            let mut button = serde_json::json!({
-                "type": "button",
-                "text": {"type": "plain_text", "text": label},
-                "action_id": format!("apv_{}", i + 1),
-                "value": format!("apv:{}:{internal_chat_id}:{chat_type_code}", i + 1),
-            });
-            if i == 0 {
-                button["style"] = serde_json::Value::String("primary".into());
-            } else if i == 2 {
-                button["style"] = serde_json::Value::String("danger".into());
-            }
-            button
-        })
-        .collect();
-    let hint = crate::messages::approval_buttons_hint(lang);
-    let client = reqwest::Client::new();
-    let mut body = serde_json::json!({
-        "channel": channel,
-        "text": hint,
-        "blocks": [
-            {"type": "section", "text": {"type": "mrkdwn", "text": hint}},
-            {"type": "actions", "elements": elements},
-        ],
-    });
-    if let Some(thread_ts) = thread_ts {
-        if !thread_ts.trim().is_empty() {
-            body["thread_ts"] = serde_json::Value::String(thread_ts.to_string());
-        }
-    }
-    let resp = client
-        .post("https://slack.com/api/chat.postMessage")
-        .header(
-            reqwest::header::AUTHORIZATION,
-            format!("Bearer {bot_token}"),
-        )
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to post Slack approval buttons: {e}"))?;
-    let resp_json: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Failed to parse Slack chat.postMessage response: {e}"))?;
-    if resp_json.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-        let err = resp_json
-            .get("error")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown");
-        return Err(format!("Slack chat.postMessage error: {err}"));
-    }
-    Ok(())
-}
-
-/// Handle a tap on one of the Slack approval buttons (block_actions
-/// payload): replace the buttons with the chosen label, store the choice
-/// as a synthetic "1"/"2"/"3" reply, and run a turn so the existing
-/// pending-approval parsing decides.
-async fn handle_slack_approval_action(
-    app_state: Arc<AppState>,
-    runtime: SlackRuntimeContext,
-    bot_token: String,
-    payload: serde_json::Value,
-) {
-    let action_value = payload
-        .pointer("/actions/0/value")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let Some(rest) = action_value.strip_prefix("apv:") else {
-        return;
-    };
-    let mut parts = rest.splitn(3, ':');
-    let (Some(choice), Some(chat_id_str)) = (parts.next(), parts.next()) else {
-        return;
-    };
-    let chat_type = if parts.next().unwrap_or("p") == "p" {
-        "private"
-    } else {
-        "group"
-    };
-    if !matches!(choice, "1" | "2" | "3") {
-        return;
-    }
-    let Ok(internal_chat_id) = chat_id_str.parse::<i64>() else {
-        return;
-    };
-    let slack_channel = payload
-        .pointer("/channel/id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let message_ts = payload
-        .pointer("/message/ts")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let message_thread_ts = payload
-        .pointer("/message/thread_ts")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let clicker = payload
-        .pointer("/user/username")
-        .or_else(|| payload.pointer("/user/name"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("slack-user")
-        .to_string();
-
-    let lang = app_state.config.user_message_language;
-    let labels = crate::messages::approval_button_labels(lang);
-    let chosen_label = labels[choice.parse::<usize>().unwrap_or(1) - 1].clone();
-    if !slack_channel.is_empty() && !message_ts.is_empty() {
-        let ack = crate::messages::approval_choice_ack(lang, &chosen_label);
-        if let Err(e) = update_slack_message(&bot_token, &slack_channel, &message_ts, &ack).await {
-            warn!("Slack: approval ack edit failed: {e}");
-        }
-    }
-
-    let stored = StoredMessage {
-        id: uuid::Uuid::new_v4().to_string(),
-        chat_id: internal_chat_id,
-        sender_name: clicker,
-        content: choice.to_string(),
-        is_from_bot: false,
-        timestamp: chrono::Utc::now().to_rfc3339(),
-    };
-    let _ = call_blocking(app_state.db.clone(), move |db| db.store_message(&stored)).await;
-
-    let (event_tx, event_rx) =
-        tokio::sync::mpsc::unbounded_channel::<crate::agent_engine::AgentEvent>();
-    let mut tap = crate::channels::event_tap::EventTap::spawn(event_rx, None);
-    let result = process_with_agent_with_events_guarded(
-        &app_state,
-        AgentRequestContext {
-            caller_channel: &runtime.channel_name,
-            chat_id: internal_chat_id,
-            chat_type,
-        },
-        None,
-        None,
-        Some(&event_tx),
-        None,
-    )
-    .await;
-    drop(event_tx);
-    while tap.replay_rx.recv().await.is_some() {}
-    let tap_result = tap.join.await.unwrap_or_default();
-
-    match result {
-        Ok(response) => {
-            if !tap_result.used_send_message_tool && !response.is_empty() {
-                match send_slack_response(
-                    &bot_token,
-                    &slack_channel,
-                    message_thread_ts.as_deref(),
-                    &response,
-                )
-                .await
-                {
-                    Ok(()) => {
-                        let bot_msg = StoredMessage {
-                            id: uuid::Uuid::new_v4().to_string(),
-                            chat_id: internal_chat_id,
-                            sender_name: runtime.bot_username.clone(),
-                            content: response,
-                            is_from_bot: true,
-                            timestamp: chrono::Utc::now().to_rfc3339(),
-                        };
-                        let _ = call_blocking(app_state.db.clone(), move |db| {
-                            db.store_message(&bot_msg)
-                        })
-                        .await;
-                    }
-                    Err(e) => {
-                        error!("Slack: approval follow-up send failed; queued to outbox: {e}");
-                        let channel_name = runtime.channel_name.clone();
-                        let _ = call_blocking(app_state.db.clone(), move |db| {
-                            db.enqueue_outbox_message(internal_chat_id, &channel_name, &response)
-                        })
-                        .await;
-                    }
-                }
-            }
-            if tap_result.approval_requested {
-                if let Err(e) = post_slack_approval_buttons(
-                    &bot_token,
-                    &slack_channel,
-                    message_thread_ts.as_deref(),
-                    internal_chat_id,
-                    chat_type,
-                    lang,
-                )
-                .await
-                {
-                    warn!("Slack: approval buttons send failed: {e}");
-                }
-            }
-        }
-        Err(e) => {
-            error!("Slack: approval callback turn failed: {e}");
-            if !should_suppress_user_error(&e) {
-                let _ = send_slack_response(
-                    &bot_token,
-                    &slack_channel,
-                    message_thread_ts.as_deref(),
-                    &format!("Error: {e}"),
-                )
-                .await;
-            }
-        }
-    }
-}
-
-/// Edit an existing Slack message in place via chat.update.
-async fn update_slack_message(
-    bot_token: &str,
-    channel: &str,
-    ts: &str,
-    text: &str,
-) -> Result<(), String> {
-    let client = reqwest::Client::new();
-    let body = serde_json::json!({
-        "channel": channel,
-        "ts": ts,
-        "text": text,
-    });
-    let resp = client
-        .post("https://slack.com/api/chat.update")
-        .header(
-            reqwest::header::AUTHORIZATION,
-            format!("Bearer {bot_token}"),
-        )
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to update Slack message: {e}"))?;
-    let resp_json: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Failed to parse Slack chat.update response: {e}"))?;
-    if resp_json.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-        let err = resp_json
-            .get("error")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown");
-        return Err(format!("Slack chat.update error: {err}"));
-    }
-    Ok(())
-}
-
-/// Start the Slack bot using Socket Mode.
 #[derive(Clone)]
 pub struct SlackRuntimeContext {
     pub channel_name: String,
@@ -1215,12 +1010,11 @@ pub struct SlackRuntimeContext {
     pub inbound_image_max_bytes: u64,
 }
 
+/// Start the Slack bot using Socket Mode.
 pub async fn start_slack_bot(app_state: Arc<AppState>, runtime: SlackRuntimeContext) {
     mark_channel_started(&runtime.channel_name);
-    let app_token = runtime.app_token.clone();
-    let bot_token = runtime.bot_token.clone();
 
-    let bot_user_id = match resolve_bot_user_id(&bot_token).await {
+    let bot_user_id = match resolve_bot_user_id(&runtime.bot_token).await {
         Ok(id) => {
             info!("Slack bot user ID: {id}");
             id
@@ -1235,15 +1029,7 @@ pub async fn start_slack_bot(app_state: Arc<AppState>, runtime: SlackRuntimeCont
     };
 
     loop {
-        if let Err(e) = run_socket_mode(
-            app_state.clone(),
-            runtime.clone(),
-            &app_token,
-            &bot_token,
-            &bot_user_id,
-        )
-        .await
-        {
+        if let Err(e) = run_socket_mode(app_state.clone(), runtime.clone(), &bot_user_id).await {
             warn!("Slack Socket Mode disconnected: {e}");
         }
         info!("Slack: reconnecting in 5 seconds...");
@@ -1254,11 +1040,9 @@ pub async fn start_slack_bot(app_state: Arc<AppState>, runtime: SlackRuntimeCont
 async fn run_socket_mode(
     app_state: Arc<AppState>,
     runtime: SlackRuntimeContext,
-    app_token: &str,
-    bot_token: &str,
     bot_user_id: &str,
 ) -> Result<(), String> {
-    let ws_url = open_socket_mode_connection(app_token).await?;
+    let ws_url = open_socket_mode_connection(&runtime.app_token).await?;
     info!("Slack Socket Mode: connecting to WebSocket...");
 
     crate::tls::ensure_rustls_crypto_provider()
@@ -1300,37 +1084,26 @@ async fn run_socket_mode(
 
                 let envelope_type = envelope.get("type").and_then(|v| v.as_str()).unwrap_or("");
 
-                // Block Kit button taps (approval buttons) arrive as
-                // `interactive` envelopes in Socket Mode.
+                // Block Kit button taps arrive as `interactive` envelopes in
+                // Socket Mode.
                 if envelope_type == "interactive" {
-                    let payload = envelope.get("payload").cloned().unwrap_or_default();
-                    if payload.get("type").and_then(|v| v.as_str()) == Some("block_actions") {
-                        let is_approval = payload
-                            .pointer("/actions/0/value")
-                            .and_then(|v| v.as_str())
-                            .map(|v| v.starts_with("apv:"))
-                            .unwrap_or(false);
-                        if is_approval {
-                            tokio::spawn(handle_slack_approval_action(
-                                app_state.clone(),
-                                runtime.clone(),
-                                bot_token.to_string(),
-                                payload,
-                            ));
-                        }
+                    if let Some(tap) = envelope
+                        .get("payload")
+                        .and_then(|payload| parse_slack_button_tap(&runtime, payload))
+                    {
+                        let state = app_state.clone();
+                        tokio::spawn(async move {
+                            process_button_tap(state, tap).await;
+                        });
                     }
                     continue;
                 }
 
                 if envelope_type == "events_api" {
-                    let event_type = envelope
-                        .pointer("/payload/event/type")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
+                    let event = &envelope["payload"]["event"];
+                    let event_type = event.get("type").and_then(|v| v.as_str()).unwrap_or("");
 
-                    if should_handle_assistant_event(&event_type) {
-                        let event = &envelope["payload"]["event"];
+                    if should_handle_assistant_event(event_type) {
                         let assistant_thread_ts = extract_slack_thread_ts(event);
                         if let Some((assistant_channel, assistant_user)) =
                             extract_assistant_event_channel_user(event)
@@ -1347,93 +1120,25 @@ async fn run_socket_mode(
                     }
 
                     if event_type == "message" || event_type == "app_mention" {
-                        let event = &envelope["payload"]["event"];
-
-                        // Skip system/edit variants, but keep user-visible thread broadcasts.
-                        let subtype = event.get("subtype").and_then(|v| v.as_str());
-                        if should_skip_slack_message_subtype(subtype) {
+                        let Some(mut event) =
+                            parse_slack_message_event(event_type, event, bot_user_id)
+                        else {
                             continue;
-                        }
-                        // Skip messages from ourselves
-                        let user = event
-                            .get("user")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        if user == bot_user_id || user.is_empty() {
-                            continue;
-                        }
-
-                        let channel = event
-                            .get("channel")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let text_content = event
-                            .get("text")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let channel_type = event
-                            .get("channel_type")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let is_dm = channel_type == "im";
-                        let is_app_mention = event_type == "app_mention";
-                        let mut thread_ts = extract_slack_thread_ts(event);
-                        let ts = event
-                            .get("ts")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
-
-                        // Extract inbound file attachments (images)
-                        let files: Vec<serde_json::Value> = event
-                            .get("files")
-                            .and_then(|f| f.as_array())
-                            .cloned()
-                            .unwrap_or_default();
-
+                        };
                         info!(
-                            "Slack event: channel={} text={:?} files={} subtype={:?} event_type={}",
-                            channel,
-                            text_content,
-                            files.len(),
-                            subtype,
+                            "Slack event: channel={} text={:?} files={} event_type={}",
+                            event.channel,
+                            event.text,
+                            event.files.len(),
                             event_type
                         );
-
-                        if channel.is_empty() || (text_content.is_empty() && files.is_empty()) {
-                            continue;
-                        }
-                        if thread_ts.is_none() && is_dm {
-                            thread_ts = resolve_assistant_thread(&channel, &user);
-                        } else if let Some(thread_ts) = thread_ts.as_deref() {
-                            remember_assistant_thread(&channel, &user, thread_ts);
-                        }
-
-                        let state = app_state.clone();
-                        let bot_token = bot_token.to_string();
-                        let bot_user_id = bot_user_id.to_string();
-                        let runtime_ctx = runtime.clone();
-                        tokio::spawn(async move {
-                            handle_slack_message(
-                                state,
-                                runtime_ctx,
-                                &bot_token,
-                                &bot_user_id,
-                                &channel,
-                                &user,
-                                &text_content,
-                                is_dm,
-                                is_app_mention,
-                                thread_ts.as_deref(),
-                                &ts,
-                                files,
-                            )
-                            .await;
-                        });
+                        apply_assistant_thread(&mut event);
+                        tokio::spawn(handle_slack_event(
+                            app_state.clone(),
+                            runtime.clone(),
+                            bot_user_id.to_string(),
+                            event,
+                        ));
                     }
                 }
             }
@@ -1452,522 +1157,586 @@ async fn run_socket_mode(
     Err("WebSocket stream ended".to_string())
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn handle_slack_message(
-    app_state: Arc<AppState>,
-    runtime: SlackRuntimeContext,
-    bot_token: &str,
-    bot_user_id: &str,
-    channel: &str,
-    user: &str,
-    text: &str,
+/// The fields of a Slack `message` / `app_mention` event the translation
+/// needs.
+#[derive(Debug, Clone, PartialEq)]
+struct SlackEvent {
+    channel: String,
+    user: String,
+    text: String,
     is_dm: bool,
     is_app_mention: bool,
-    thread_ts: Option<&str>,
-    ts: &str,
+    thread_ts: Option<String>,
+    ts: String,
     files: Vec<serde_json::Value>,
-) {
-    let normalized_thread_ts = normalize_slack_thread_ts(thread_ts);
-    let external_chat_id = slack_external_chat_id(channel, normalized_thread_ts);
-    let chat_type = if is_dm { "slack_dm" } else { "slack" };
-    let title = slack_chat_title(channel, normalized_thread_ts);
+}
 
-    let chat_id = call_blocking(app_state.db.clone(), {
-        let external_chat_id = external_chat_id.clone();
-        let title = title.clone();
-        let chat_type = chat_type.to_string();
-        let channel_name = runtime.channel_name.clone();
-        move |db| {
-            db.resolve_or_create_chat_id(&channel_name, &external_chat_id, Some(&title), &chat_type)
-        }
+/// Read a `message` / `app_mention` event. Returns `None` for what is never
+/// a user message: system and edit subtypes, the bot's own messages, events
+/// without a user or channel, and events with neither text nor files.
+fn parse_slack_message_event(
+    event_type: &str,
+    event: &serde_json::Value,
+    bot_user_id: &str,
+) -> Option<SlackEvent> {
+    let field = |key: &str| event.get(key).and_then(|v| v.as_str()).unwrap_or("");
+
+    // Skip system/edit variants, but keep user-visible thread broadcasts.
+    if should_skip_slack_message_subtype(event.get("subtype").and_then(|v| v.as_str())) {
+        return None;
+    }
+    let user = field("user");
+    if user.is_empty() || user == bot_user_id {
+        return None;
+    }
+    let channel = field("channel");
+    let text = field("text");
+    let files: Vec<serde_json::Value> = event
+        .get("files")
+        .and_then(|f| f.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if channel.is_empty() || (text.is_empty() && files.is_empty()) {
+        return None;
+    }
+    Some(SlackEvent {
+        channel: channel.to_string(),
+        user: user.to_string(),
+        text: text.to_string(),
+        is_dm: field("channel_type") == "im",
+        is_app_mention: event_type == "app_mention",
+        thread_ts: extract_slack_thread_ts(event),
+        ts: field("ts").to_string(),
+        files,
     })
-    .await
-    .unwrap_or(0);
+}
 
-    if chat_id == 0 {
-        error!("Slack: failed to resolve chat ID for channel {channel}");
-        return;
+/// A direct message without a thread continues the assistant thread Slack
+/// last announced for that user; a threaded message becomes that thread.
+fn apply_assistant_thread(event: &mut SlackEvent) {
+    match event.thread_ts.as_deref() {
+        Some(thread_ts) => remember_assistant_thread(&event.channel, &event.user, thread_ts),
+        None if event.is_dm => {
+            event.thread_ts = resolve_assistant_thread(&event.channel, &event.user);
+        }
+        None => {}
+    }
+}
+
+/// Translate a Slack event into the channel-neutral inbound message.
+///
+/// Returns `None` for a channel outside the allow-list and for channel
+/// chatter that does not address the bot: unlike other channels, Slack keeps
+/// unaddressed messages out of the chat history. The exception is
+/// `capture_unmentioned_images`, which lets an unmentioned channel message
+/// with files through as if it were addressed.
+fn translate_slack_event(
+    runtime: &SlackRuntimeContext,
+    bot_user_id: &str,
+    event: &SlackEvent,
+) -> Option<InboundMessage> {
+    if !runtime.allowed_channels.is_empty() && !runtime.allowed_channels.contains(&event.channel) {
+        return None;
     }
 
-    // Check allowed channels filter
-    if !runtime.allowed_channels.is_empty()
-        && !runtime.allowed_channels.iter().any(|c| c == channel)
-    {
-        return;
+    let mentioned =
+        event.is_dm || event.is_app_mention || event.text.contains(&format!("<@{bot_user_id}>"));
+    let is_slash = is_slash_command(&event.text);
+    let captured = runtime.capture_unmentioned_images && !event.files.is_empty() && !event.is_dm;
+    if !mentioned && !is_slash && !captured {
+        return None;
     }
 
-    let inbound_message_id = if ts.is_empty() {
-        uuid::Uuid::new_v4().to_string()
-    } else {
-        ts.to_string()
-    };
-    if should_drop_pre_start_message(
-        &runtime.channel_name,
-        &inbound_message_id,
-        parse_epoch_ms_from_seconds_fraction(ts),
-    ) {
-        return;
-    }
-    if should_drop_recent_duplicate_message(&runtime.channel_name, &inbound_message_id) {
-        return;
-    }
+    let thread_ts = event.thread_ts.as_deref();
+    Some(InboundMessage {
+        chat_kind: if event.is_dm {
+            ConversationKind::Private
+        } else {
+            ConversationKind::Group
+        },
+        chat_title: Some(slack_chat_title(&event.channel, thread_ts)),
+        sender_id: Some(event.user.clone()),
+        timestamp_ms: parse_epoch_ms_from_seconds_fraction(&event.ts),
+        // An unmentioned slash command is left to the pipeline's
+        // `allow_group_slash_without_mention` rule.
+        addressed: mentioned || (captured && !is_slash),
+        thread: normalize_slack_thread_ts(thread_ts).map(ToOwned::to_owned),
+        bot_username: runtime.bot_username.clone(),
+        ..InboundMessage::text_message(
+            runtime.channel_name.clone(),
+            slack_external_chat_id(&event.channel, thread_ts),
+            if event.is_dm { "slack_dm" } else { "slack" },
+            event.user.clone(),
+            event.ts.clone(),
+            event.text.clone(),
+        )
+    })
+}
 
-    // Inject voice/audio transcription into the inbound text so the agent sees
-    // the transcribed message instead of an empty file-only event.
-    let injected = maybe_inject_slack_audio_transcripts(
-        &app_state,
-        bot_token,
-        &files,
-        user,
-        text,
+/// Download what the message's files contribute: audio is transcribed into
+/// the text (a voice message), the first image is attached for vision.
+/// A slash command is plain text, so its files are left alone.
+async fn attach_slack_media(
+    app_state: &AppState,
+    runtime: &SlackRuntimeContext,
+    event: &SlackEvent,
+    inbound: &mut InboundMessage,
+) {
+    if event.files.is_empty() || is_slash_command(&inbound.text) {
+        return;
+    }
+    if let Some(text) = maybe_inject_slack_audio_transcripts(
+        app_state,
+        &runtime.bot_token,
+        &event.files,
+        &event.user,
+        &inbound.text,
         runtime.inbound_image_max_bytes,
     )
-    .await;
-    let voice_inbound = injected.is_some();
-    let text_owned = injected.unwrap_or_else(|| text.to_string());
-    let text: &str = &text_owned;
-
-    let trimmed = text.trim();
-    let mention_tag = format!("<@{bot_user_id}>");
-    let should_respond = is_dm || is_app_mention || text.contains(&mention_tag);
-
-    let is_slash = is_slash_command(trimmed);
-
-    // In group chats, only addressed messages should enter session history.
-    // Otherwise old non-mention chatter leaks into context once a later mention arrives.
-    if !should_respond && !is_slash {
-        let allow_unmentioned_image_capture =
-            runtime.capture_unmentioned_images && !files.is_empty() && !is_dm;
-        if !allow_unmentioned_image_capture {
-            return;
-        }
-    }
-
-    if is_slash {
-        if !should_respond && !app_state.config.allow_group_slash_without_mention {
-            return;
-        }
-        if let Some(reply) = handle_chat_command(
-            &app_state,
-            chat_id,
-            &runtime.channel_name,
-            trimmed,
-            Some(user),
-        )
-        .await
-        {
-            let _ = send_slack_response(bot_token, channel, normalized_thread_ts, &reply).await;
-            return;
-        }
-        if let Some(plugin_response) =
-            maybe_plugin_slash_response(&app_state.config, trimmed, chat_id, &runtime.channel_name)
-                .await
-        {
-            let _ = send_slack_response(bot_token, channel, normalized_thread_ts, &plugin_response)
-                .await;
-            return;
-        }
-        let _ = send_slack_response(
-            bot_token,
-            channel,
-            normalized_thread_ts,
-            &unknown_command_response(),
-        )
-        .await;
-        return;
-    }
-
-    // Download the first image attachment (if any) for vision input.
-    // For group messages without mention, this is gated by `capture_unmentioned_images`.
-    let should_download_image =
-        !files.is_empty() && (should_respond || is_dm || runtime.capture_unmentioned_images);
-    let image_data = if should_download_image {
-        download_first_slack_image(bot_token, &files, runtime.inbound_image_max_bytes).await
-    } else {
-        None
-    };
-
-    // Store incoming message
-    let stored = StoredMessage {
-        id: inbound_message_id.clone(),
-        chat_id,
-        sender_name: user.to_string(),
-        content: text.to_string(),
-        is_from_bot: false,
-        timestamp: chrono::Utc::now().to_rfc3339(),
-    };
-    let inserted = call_blocking(app_state.db.clone(), move |db| {
-        db.store_message_if_new(&stored)
-    })
     .await
-    .unwrap_or(false);
-    if !inserted {
-        info!(
-            "Slack: skipping duplicate message chat_id={} message_id={}",
-            chat_id, inbound_message_id
-        );
-        return;
-    }
-
-    info!(
-        "Slack message from {} in {}: {}",
-        user,
-        channel,
-        text.chars().take(100).collect::<String>()
-    );
-
-    if app_state.config.subagents.thread_bound_routing_enabled {
-        let focused = match call_blocking(app_state.db.clone(), move |db| {
-            db.get_subagent_focus(chat_id)
-        })
-        .await
-        {
-            Ok(v) => v,
-            Err(e) => {
-                warn!(
-                    "Slack focused-run lookup failed for chat {}: {}",
-                    chat_id, e
-                );
-                None
-            }
-        };
-        if focused.is_some() {
-            let auth = ToolAuthContext {
-                caller_channel: runtime.channel_name.clone(),
-                caller_chat_id: chat_id,
-                principal: "channel:slack".to_string(),
-                control_chat_ids: app_state.config.control_chat_ids.clone(),
-                env_files: Vec::new(),
-            };
-            let routed = app_state
-                .tools
-                .execute_with_auth(
-                    "subagents_send",
-                    serde_json::json!({
-                        "message": text,
-                        "chat_id": chat_id
-                    }),
-                    &auth,
-                )
-                .await;
-            if !routed.is_error {
-                let route_ack = serde_json::from_str::<serde_json::Value>(&routed.content)
-                    .ok()
-                    .and_then(|v| {
-                        v.get("run_id")
-                            .and_then(|id| id.as_str())
-                            .map(|id| format!("Routed to focused subagent run `{id}`."))
-                    })
-                    .unwrap_or_else(|| "Routed to focused subagent continuation run.".to_string());
-                let _ =
-                    send_slack_response(bot_token, channel, normalized_thread_ts, &route_ack).await;
-                let bot_msg = StoredMessage {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    chat_id,
-                    sender_name: runtime.bot_username.clone(),
-                    content: route_ack,
-                    is_from_bot: true,
-                    timestamp: chrono::Utc::now().to_rfc3339(),
-                };
-                let _ =
-                    call_blocking(app_state.db.clone(), move |db| db.store_message(&bot_msg)).await;
-                return;
-            }
-            warn!(
-                "Slack focused subagent routing failed for chat {}: {}",
-                chat_id, routed.content
-            );
-        }
-    }
-
-    let slack_chat_type = if is_dm { "private" } else { "group" };
-    let turn_guard = match app_state
-        .chat_turn_queue
-        .try_start_or_enqueue(
-            &runtime.channel_name,
-            chat_id,
-            PendingMessage {
-                sender_name: user.to_string(),
-                content: text.to_string(),
-                message_id: inbound_message_id.clone(),
-                timestamp: chrono::Utc::now().to_rfc3339(),
-            },
-        )
-        .await
     {
-        Some(guard) => guard,
-        None => {
-            info!(
-                "Slack: message queued (chat busy): chat_id={}, message_id={}",
-                chat_id, inbound_message_id
-            );
-            return;
-        }
-    };
-
-    let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
-    // Live event tap: echo MidTurnInjection acks and detect send_message tool
-    // usage concurrently with the running agent loop.
-    let injection_ack: Option<crate::channels::event_tap::InjectionAck> =
-        if app_state.config.mid_turn_injection_echo {
-            let token_for_tap = bot_token.to_string();
-            let channel_for_tap = channel.to_string();
-            let thread_for_tap = normalized_thread_ts.map(|s| s.to_string());
-            Some(Box::new(move |count| {
-                let token = token_for_tap.clone();
-                let channel = channel_for_tap.clone();
-                let thread = thread_for_tap.clone();
-                Box::pin(async move {
-                    let text = crate::channels::event_tap::mid_turn_injection_ack_text(count);
-                    if let Err(e) =
-                        send_slack_response(&token, &channel, thread.as_deref(), &text).await
-                    {
-                        warn!("Slack: failed to send mid-turn injection ack: {e}");
-                    }
-                })
-            }))
-        } else {
-            None
-        };
-    // Phase-3 progress heartbeat (opt-in via channels.slack.progress_updates):
-    // first emission posts a "working…" message and remembers its ts, later
-    // emissions edit it in place via chat.update.
-    let progress_settings =
-        crate::channels::event_tap::progress_updates_settings(&app_state.config, "slack");
-    let progress: Option<(
-        crate::channels::event_tap::ProgressConfig,
-        crate::channels::event_tap::ProgressEmit,
-    )> = if progress_settings.enabled && (is_dm || progress_settings.groups) {
-        let token_for_progress = bot_token.to_string();
-        let channel_for_progress = channel.to_string();
-        let thread_for_progress = normalized_thread_ts.map(|s| s.to_string());
-        let progress_ts: Arc<tokio::sync::Mutex<Option<String>>> =
-            Arc::new(tokio::sync::Mutex::new(None));
-        let emit: crate::channels::event_tap::ProgressEmit = Box::new(move |text, _terminal| {
-            let token = token_for_progress.clone();
-            let channel = channel_for_progress.clone();
-            let thread = thread_for_progress.clone();
-            let progress_ts = progress_ts.clone();
-            Box::pin(async move {
-                let mut slot = progress_ts.lock().await;
-                match slot.as_deref() {
-                    Some(ts) => {
-                        if let Err(e) = update_slack_message(&token, &channel, ts, &text).await {
-                            warn!("Slack: progress edit failed: {e}");
-                        }
-                    }
-                    None => {
-                        match post_slack_message_ts(&token, &channel, thread.as_deref(), &text)
-                            .await
-                        {
-                            Ok(ts) => *slot = Some(ts),
-                            Err(e) => warn!("Slack: progress send failed: {e}"),
-                        }
-                    }
-                }
-            })
-        });
-        Some((progress_settings.config, emit))
-    } else {
-        None
-    };
-    // File-edit diffs ride the same opt-in as the progress heartbeat.
-    let on_diff: Option<crate::channels::event_tap::DiffEmit> =
-        if app_state.config.file_diffs_in_chat
-            && progress_settings.enabled
-            && (is_dm || progress_settings.groups)
-        {
-            let token_for_diff = bot_token.to_string();
-            let channel_for_diff = channel.to_string();
-            let thread_for_diff = normalized_thread_ts.map(|s| s.to_string());
-            Some(Box::new(move |text| {
-                let token = token_for_diff.clone();
-                let channel = channel_for_diff.clone();
-                let thread = thread_for_diff.clone();
-                Box::pin(async move {
-                    if let Err(e) =
-                        post_slack_message_ts(&token, &channel, thread.as_deref(), &text).await
-                    {
-                        warn!("Slack: file diff send failed: {e}");
-                    }
-                })
-            }))
-        } else {
-            None
-        };
-    let mut tap = crate::channels::event_tap::EventTap::spawn_with_options(
-        event_rx,
-        crate::channels::event_tap::TapOptions {
-            on_inject: injection_ack,
-            progress,
-            on_diff,
-            max_iterations: app_state.config.max_tool_iterations,
-        },
-    );
-
-    match process_with_agent_with_events_guarded(
-        &app_state,
-        AgentRequestContext {
-            caller_channel: &runtime.channel_name,
-            chat_id,
-            chat_type: slack_chat_type,
-        },
-        None,
-        image_data,
-        Some(&event_tx),
-        Some(turn_guard),
+        inbound.text = text;
+        inbound.voice = true;
+    }
+    if let Some((base64, media_type)) = download_first_slack_image(
+        &runtime.bot_token,
+        &event.files,
+        runtime.inbound_image_max_bytes,
     )
     .await
     {
-        Ok(response) => {
-            drop(event_tx);
-            let response_for_voice = response.clone();
-            while tap.replay_rx.recv().await.is_some() {}
-            let tap_result = tap.join.await.unwrap_or_default();
-            let used_send_message_tool = tap_result.used_send_message_tool;
-
-            if used_send_message_tool {
-                if !response.is_empty() {
-                    info!(
-                        "Slack: suppressing final response for chat {} because send_message already delivered output",
-                        chat_id
-                    );
-                }
-            } else if !response.is_empty() {
-                match send_slack_response(bot_token, channel, normalized_thread_ts, &response).await
-                {
-                    Ok(()) => {
-                        let bot_msg = StoredMessage {
-                            id: uuid::Uuid::new_v4().to_string(),
-                            chat_id,
-                            sender_name: runtime.bot_username.clone(),
-                            content: response,
-                            is_from_bot: true,
-                            timestamp: chrono::Utc::now().to_rfc3339(),
-                        };
-                        let _ = call_blocking(app_state.db.clone(), move |db| {
-                            db.store_message(&bot_msg)
-                        })
-                        .await;
-                    }
-                    Err(e) => {
-                        // Delivery outbox: queue the finished answer for
-                        // background redelivery instead of dropping it.
-                        error!(
-                            "Slack: failed to send response for chat {chat_id}; queued to outbox: {e}"
-                        );
-                        let channel_name = runtime.channel_name.clone();
-                        let _ = call_blocking(app_state.db.clone(), move |db| {
-                            db.enqueue_outbox_message(chat_id, &channel_name, &response)
-                        })
-                        .await;
-                    }
-                }
-            } else {
-                let fallback = "I couldn't produce a visible reply after an automatic retry. Please try again.";
-                let _ =
-                    send_slack_response(bot_token, channel, normalized_thread_ts, fallback).await;
-
-                let bot_msg = StoredMessage {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    chat_id,
-                    sender_name: runtime.bot_username.clone(),
-                    content: fallback.to_string(),
-                    is_from_bot: true,
-                    timestamp: chrono::Utc::now().to_rfc3339(),
-                };
-                let _ =
-                    call_blocking(app_state.db.clone(), move |db| db.store_message(&bot_msg)).await;
-            }
-
-            // Interactive approval: follow the text card with
-            // Approve/Always/Deny buttons (see telegram.rs counterpart).
-            if tap_result.approval_requested {
-                if let Err(e) = post_slack_approval_buttons(
-                    bot_token,
-                    channel,
-                    normalized_thread_ts,
-                    chat_id,
-                    slack_chat_type,
-                    app_state.config.user_message_language,
-                )
-                .await
-                {
-                    warn!("Slack: approval buttons send failed: {e}");
-                }
-            }
-
-            // Voice round-trip: synthesize the reply as audio and upload via
-            // files.upload so Slack renders it as an inline audio file.
-            if voice_inbound
-                && crate::voice::round_trip_enabled(&app_state.config)
-                && !response_for_voice.trim().is_empty()
-            {
-                match crate::voice::synth_speech_to_temp(&app_state.config, &response_for_voice)
-                    .await
-                {
-                    Ok(audio_path) => {
-                        if let Err(e) = upload_slack_voice_reply(
-                            bot_token,
-                            channel,
-                            normalized_thread_ts,
-                            &audio_path,
-                        )
-                        .await
-                        {
-                            warn!("Slack voice round-trip: upload failed: {e}");
-                        }
-                        let _ = tokio::fs::remove_file(&audio_path).await;
-                    }
-                    Err(e) => warn!("Slack voice round-trip: synth failed: {e}"),
-                }
-            }
-        }
-        Err(e) => {
-            error!("Error processing Slack message: {e}");
-            if !should_suppress_user_error(&e) {
-                let _ = send_slack_response(
-                    bot_token,
-                    channel,
-                    normalized_thread_ts,
-                    &format!("Error: {e}"),
-                )
-                .await;
-            }
-        }
+        inbound.images.push(InboundImage { base64, media_type });
     }
+}
 
-    // If messages were queued during this run, re-dispatch to process them.
-    maybe_rerun_for_pending(app_state, &runtime.channel_name, chat_id, slack_chat_type);
+async fn handle_slack_event(
+    app_state: Arc<AppState>,
+    runtime: SlackRuntimeContext,
+    bot_user_id: String,
+    event: SlackEvent,
+) {
+    let Some(mut inbound) = translate_slack_event(&runtime, &bot_user_id, &event) else {
+        return;
+    };
+    attach_slack_media(&app_state, &runtime, &event, &mut inbound).await;
+    process_inbound(app_state, inbound).await;
+}
+
+/// Translate a Socket Mode `interactive` payload (a Block Kit button tap)
+/// into the pipeline's button tap. The button id travels in the action's
+/// `value`; the message that carried the buttons is edited to acknowledge.
+fn parse_slack_button_tap(
+    runtime: &SlackRuntimeContext,
+    payload: &serde_json::Value,
+) -> Option<ButtonTap> {
+    if payload.get("type").and_then(|v| v.as_str()) != Some("block_actions") {
+        return None;
+    }
+    let first = |pointers: &[&str]| {
+        pointers.iter().find_map(|p| {
+            normalize_non_empty(payload.pointer(p).and_then(|v| v.as_str())).map(ToOwned::to_owned)
+        })
+    };
+    let button_id = first(&["/actions/0/value", "/actions/0/action_id"])?;
+    let channel = first(&["/channel/id", "/container/channel_id"])?;
+    Some(ButtonTap {
+        channel: runtime.channel_name.clone(),
+        button_id,
+        clicker_name: first(&["/user/username", "/user/name"])
+            .unwrap_or_else(|| "slack-user".to_string()),
+        handle: ButtonTapHandle {
+            external_chat_id: channel,
+            message_id: first(&["/message/ts", "/container/message_ts"]),
+            callback_token: None,
+        },
+        thread: first(&["/message/thread_ts", "/container/thread_ts"]),
+        bot_username: runtime.bot_username.clone(),
+    })
+}
+
+/// Contract-test fixture: a sample platform event run through this channel's
+/// own translation (see `channels/contract_tests.rs`).
+#[cfg(test)]
+pub(crate) fn contract_inbound(
+    sample: &crate::channels::contract_tests::ContractSample,
+) -> Option<InboundMessage> {
+    let runtime = SlackRuntimeContext {
+        channel_name: "slack".into(),
+        app_token: String::new(),
+        bot_token: String::new(),
+        allowed_channels: Vec::new(),
+        bot_username: crate::channels::contract_tests::BOT_NAME.into(),
+        model: None,
+        capture_unmentioned_images: false,
+        inbound_image_max_bytes: 0,
+    };
+    let text = if sample.group && sample.mention {
+        format!("<@UBOT> {}", sample.text)
+    } else {
+        sample.text.clone()
+    };
+    let event = serde_json::json!({
+        "type": "message",
+        "channel": if sample.group { "C0TEAM" } else { "D0ALICE" },
+        "channel_type": if sample.group { "channel" } else { "im" },
+        "user": "U0ALICE",
+        "text": text,
+        "ts": format!("{}.{:06}", sample.timestamp_ms / 1000, sample.seq % 1_000_000),
+    });
+    let parsed = parse_slack_message_event("message", &event, "UBOT")?;
+    translate_slack_event(&runtime, "UBOT", &parsed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::channels::inbound::{approval_buttons, parse_approval_button_id};
 
-    #[tokio::test]
-    async fn test_slack_plugin_slash_dispatch_helper() {
-        let root = std::env::temp_dir().join(format!("mc_slack_plugin_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(
-            root.join("plugin.yaml"),
-            r#"
-name: slackplug
-enabled: true
-commands:
-  - command: /slackplug
-    response: "slack-ok"
-"#,
-        )
-        .unwrap();
+    fn runtime() -> SlackRuntimeContext {
+        SlackRuntimeContext {
+            channel_name: "slack.ops".to_string(),
+            app_token: "xapp-test".to_string(),
+            bot_token: "xoxb-test".to_string(),
+            allowed_channels: Vec::new(),
+            bot_username: "clawbot".to_string(),
+            model: None,
+            capture_unmentioned_images: false,
+            inbound_image_max_bytes: 1024,
+        }
+    }
 
+    fn channel_event(text: &str) -> serde_json::Value {
+        serde_json::json!({
+            "type": "message",
+            "channel": "C111",
+            "channel_type": "channel",
+            "user": "U222",
+            "text": text,
+            "ts": "1740659112.001200",
+        })
+    }
+
+    fn parsed(event: &serde_json::Value) -> SlackEvent {
+        let event_type = event["type"].as_str().unwrap();
+        parse_slack_message_event(event_type, event, "UBOT").expect("event")
+    }
+
+    #[test]
+    fn adapter_declares_the_table_capabilities() {
+        let adapter = SlackAdapter::new("slack".into(), "xoxb-test".into());
+        assert_eq!(adapter.capabilities(), capabilities::SLACK.capabilities);
+        assert_eq!(
+            capabilities::SLACK.capabilities.max_text_len,
+            Some(SLACK_MAX_LEN)
+        );
+    }
+
+    #[test]
+    fn parse_event_reads_the_message_fields() {
+        let mut event = channel_event("<@UBOT> hi");
+        event["thread_ts"] = "1740650000.000100".into();
+        event["files"] = serde_json::json!([{"mimetype": "image/png"}]);
+        let parsed = parsed(&event);
+        assert_eq!(parsed.channel, "C111");
+        assert_eq!(parsed.user, "U222");
+        assert_eq!(parsed.text, "<@UBOT> hi");
+        assert!(!parsed.is_dm);
+        assert!(!parsed.is_app_mention);
+        assert_eq!(parsed.thread_ts.as_deref(), Some("1740650000.000100"));
+        assert_eq!(parsed.ts, "1740659112.001200");
+        assert_eq!(parsed.files.len(), 1);
+    }
+
+    #[test]
+    fn parse_event_skips_what_is_not_a_user_message() {
+        let parse = |event: &serde_json::Value| parse_slack_message_event("message", event, "UBOT");
+
+        let mut edited = channel_event("hi");
+        edited["subtype"] = "message_changed".into();
+        assert_eq!(parse(&edited), None);
+
+        let mut own = channel_event("hi");
+        own["user"] = "UBOT".into();
+        assert_eq!(parse(&own), None);
+
+        let mut no_user = channel_event("hi");
+        no_user.as_object_mut().unwrap().remove("user");
+        assert_eq!(parse(&no_user), None);
+
+        let mut no_channel = channel_event("hi");
+        no_channel["channel"] = "".into();
+        assert_eq!(parse(&no_channel), None);
+
+        assert_eq!(parse(&channel_event("")), None);
+
+        // A file-only message has no text but is still a message.
+        let mut file_only = channel_event("");
+        file_only["subtype"] = "file_share".into();
+        file_only["files"] = serde_json::json!([{"mimetype": "image/png"}]);
+        assert!(parse(&file_only).is_some());
+    }
+
+    #[test]
+    fn translate_channel_mention_in_a_thread() {
+        let mut event = channel_event("<@UBOT> deploy status?");
+        event["thread_ts"] = "1740650000.000100".into();
+        let msg = translate_slack_event(&runtime(), "UBOT", &parsed(&event)).expect("inbound");
+        assert_eq!(msg.channel, "slack.ops");
+        assert_eq!(msg.external_chat_id, "C111:1740650000.000100");
+        assert_eq!(msg.chat_kind, ConversationKind::Group);
+        assert_eq!(msg.db_chat_type, "slack");
+        assert_eq!(
+            msg.chat_title.as_deref(),
+            Some("slack-C111-thread-1740650000.000100")
+        );
+        assert_eq!(msg.sender_id.as_deref(), Some("U222"));
+        assert_eq!(msg.sender_name, "U222");
+        assert_eq!(msg.message_id, "1740659112.001200");
+        assert_eq!(msg.timestamp_ms, Some(1_740_659_112_001));
+        // The mention is kept in the text, as it always was.
+        assert_eq!(msg.text, "<@UBOT> deploy status?");
+        assert!(msg.images.is_empty() && msg.attachments.is_empty());
+        assert_eq!(msg.reply_quote, None);
+        assert!(msg.addressed);
+        assert_eq!(msg.thread.as_deref(), Some("1740650000.000100"));
+        assert!(!msg.voice);
+        assert_eq!(msg.fallback_chat_id, None);
+        assert_eq!(msg.bot_username, "clawbot");
+    }
+
+    #[test]
+    fn translate_direct_message_and_app_mention() {
+        let mut dm = channel_event("hello");
+        dm["channel"] = "D999".into();
+        dm["channel_type"] = "im".into();
+        let msg = translate_slack_event(&runtime(), "UBOT", &parsed(&dm)).expect("inbound");
+        assert_eq!(msg.external_chat_id, "D999");
+        assert_eq!(msg.chat_kind, ConversationKind::Private);
+        assert_eq!(msg.db_chat_type, "slack_dm");
+        assert_eq!(msg.chat_title.as_deref(), Some("slack-D999"));
+        assert!(msg.addressed);
+        assert_eq!(msg.thread, None);
+
+        let mut mention = channel_event("hello");
+        mention["type"] = "app_mention".into();
+        let msg = translate_slack_event(&runtime(), "UBOT", &parsed(&mention)).expect("inbound");
+        assert!(msg.addressed);
+    }
+
+    #[test]
+    fn translate_drops_unaddressed_channel_chatter() {
+        let event = parsed(&channel_event("lunch?"));
+        assert!(translate_slack_event(&runtime(), "UBOT", &event).is_none());
+
+        // An unmentioned slash command goes to the pipeline unaddressed, so
+        // `allow_group_slash_without_mention` decides.
+        let slash = parsed(&channel_event("/status"));
+        let msg = translate_slack_event(&runtime(), "UBOT", &slash).expect("inbound");
+        assert!(!msg.addressed);
+    }
+
+    #[test]
+    fn translate_captures_unmentioned_files_when_configured() {
+        let mut event = channel_event("look at this");
+        event["files"] = serde_json::json!([{"mimetype": "image/png"}]);
+        let event = parsed(&event);
+        assert!(translate_slack_event(&runtime(), "UBOT", &event).is_none());
+
+        let mut capturing = runtime();
+        capturing.capture_unmentioned_images = true;
+        let msg = translate_slack_event(&capturing, "UBOT", &event).expect("inbound");
+        assert!(msg.addressed);
+        // Without files there is nothing to capture.
+        let plain = parsed(&channel_event("lunch?"));
+        assert!(translate_slack_event(&capturing, "UBOT", &plain).is_none());
+    }
+
+    #[test]
+    fn translate_honours_the_channel_allow_list() {
+        let event = parsed(&channel_event("<@UBOT> hi"));
+        let mut limited = runtime();
+        limited.allowed_channels = vec!["C999".to_string()];
+        assert!(translate_slack_event(&limited, "UBOT", &event).is_none());
+        limited.allowed_channels.push("C111".to_string());
+        assert!(translate_slack_event(&limited, "UBOT", &event).is_some());
+    }
+
+    #[test]
+    fn message_body_adds_the_thread_only_when_present() {
+        assert_eq!(
+            message_body("C111", None, "hi"),
+            serde_json::json!({"channel": "C111", "text": "hi"})
+        );
+        assert_eq!(
+            message_body("C111", Some("  "), "hi"),
+            serde_json::json!({"channel": "C111", "text": "hi"})
+        );
+        assert_eq!(
+            message_body("C111", Some("1.2"), "hi"),
+            serde_json::json!({"channel": "C111", "text": "hi", "thread_ts": "1.2"})
+        );
+    }
+
+    #[test]
+    fn update_bodies_edit_text_and_clear_buttons() {
+        assert_eq!(
+            update_body("C111", "1.2", "50%"),
+            serde_json::json!({"channel": "C111", "ts": "1.2", "text": "50%"})
+        );
+        assert_eq!(
+            button_ack_body("C111", "1.2", "Approved"),
+            serde_json::json!({"channel": "C111", "ts": "1.2", "text": "Approved", "blocks": []})
+        );
+    }
+
+    #[test]
+    fn buttons_body_carries_the_button_ids() {
+        let buttons = approval_buttons(
+            crate::config::UserMessageLanguage::default(),
+            77,
+            ConversationKind::Private,
+        );
+        let body = buttons_body("C111", Some("1.2"), "Choose", &buttons);
+        assert_eq!(body["channel"], "C111");
+        assert_eq!(body["thread_ts"], "1.2");
+        assert_eq!(body["text"], "Choose");
+        assert_eq!(body["blocks"][0]["type"], "section");
+        assert_eq!(body["blocks"][0]["text"]["text"], "Choose");
+        assert_eq!(body["blocks"][1]["type"], "actions");
+        let elements = body["blocks"][1]["elements"].as_array().unwrap();
+        assert_eq!(elements.len(), 3);
+        for (element, button) in elements.iter().zip(&buttons) {
+            assert_eq!(element["type"], "button");
+            assert_eq!(element["text"]["text"], button.label.as_str());
+            assert_eq!(element["action_id"], button.id.as_str());
+            assert_eq!(element["value"], button.id.as_str());
+        }
+        assert_eq!(elements[0]["value"], "apv:1:77:p");
+        assert_eq!(elements[0]["style"], "primary");
+        assert!(elements[1].get("style").is_none());
+        assert_eq!(elements[2]["style"], "danger");
+    }
+
+    #[test]
+    fn button_tap_is_parsed_from_a_block_actions_payload() {
+        let payload = serde_json::json!({
+            "type": "block_actions",
+            "user": {"id": "U222", "username": "alice", "name": "alice.s"},
+            "channel": {"id": "C111", "name": "ops"},
+            "container": {
+                "type": "message",
+                "message_ts": "1740659200.000300",
+                "channel_id": "C111"
+            },
+            "message": {
+                "ts": "1740659200.000300",
+                "thread_ts": "1740650000.000100",
+                "text": "Choose"
+            },
+            "response_url": "https://hooks.slack.invalid/actions/T1/2/3",
+            "actions": [{
+                "type": "button",
+                "action_id": "apv:2:77:g",
+                "block_id": "b1",
+                "value": "apv:2:77:g",
+                "action_ts": "1740659201.000000"
+            }]
+        });
+        let tap = parse_slack_button_tap(&runtime(), &payload).expect("tap");
+        assert_eq!(tap.channel, "slack.ops");
+        assert_eq!(tap.button_id, "apv:2:77:g");
+        assert_eq!(
+            parse_approval_button_id(&tap.button_id),
+            Some((2, 77, ConversationKind::Group))
+        );
+        assert_eq!(tap.clicker_name, "alice");
+        assert_eq!(tap.handle.external_chat_id, "C111");
+        assert_eq!(tap.handle.message_id.as_deref(), Some("1740659200.000300"));
+        assert_eq!(tap.handle.callback_token, None);
+        assert_eq!(tap.thread.as_deref(), Some("1740650000.000100"));
+        assert_eq!(tap.bot_username, "clawbot");
+    }
+
+    #[test]
+    fn button_tap_ignores_other_interactive_payloads() {
+        let view = serde_json::json!({"type": "view_submission", "user": {"id": "U1"}});
+        assert!(parse_slack_button_tap(&runtime(), &view).is_none());
+        let no_action = serde_json::json!({
+            "type": "block_actions",
+            "channel": {"id": "C111"},
+            "actions": []
+        });
+        assert!(parse_slack_button_tap(&runtime(), &no_action).is_none());
+        // Without a user name the stored reply still has a sender.
+        let anonymous = serde_json::json!({
+            "type": "block_actions",
+            "container": {"channel_id": "C111", "message_ts": "1.2"},
+            "actions": [{"action_id": "apv:1:5:p"}]
+        });
+        let tap = parse_slack_button_tap(&runtime(), &anonymous).expect("tap");
+        assert_eq!(tap.button_id, "apv:1:5:p");
+        assert_eq!(tap.clicker_name, "slack-user");
+        assert_eq!(tap.handle.external_chat_id, "C111");
+        assert_eq!(tap.handle.message_id.as_deref(), Some("1.2"));
+        assert_eq!(tap.thread, None);
+    }
+
+    #[test]
+    fn target_prefers_the_inbound_thread_over_the_encoded_one() {
+        let none = OutboundContext::default();
+        assert_eq!(slack_target("C111", &none), Ok(("C111", None)));
+        assert_eq!(slack_target("C111:1.2", &none), Ok(("C111", Some("1.2"))));
+        let threaded = OutboundContext {
+            thread: Some("3.4".to_string()),
+            reply_to_message_id: Some("9.9".to_string()),
+        };
+        assert_eq!(slack_target("C111", &threaded), Ok(("C111", Some("3.4"))));
+        assert_eq!(
+            slack_target("C111:1.2", &threaded),
+            Ok(("C111", Some("3.4")))
+        );
+        let blank = OutboundContext {
+            thread: Some(" ".to_string()),
+            reply_to_message_id: None,
+        };
+        assert_eq!(slack_target("C111:1.2", &blank), Ok(("C111", Some("1.2"))));
+        assert!(slack_target("  ", &none).is_err());
+    }
+
+    #[test]
+    fn descriptor_builds_one_runtime_per_account() {
         let mut cfg = crate::config::Config::test_defaults();
-        cfg.plugins.enabled = true;
-        cfg.plugins.dir = Some(root.to_string_lossy().to_string());
-
-        let out = maybe_plugin_slash_response(&cfg, "/slackplug", 1, "slack").await;
-        assert_eq!(out.as_deref(), Some("slack-ok"));
-        let _ = std::fs::remove_dir_all(root);
+        cfg.channels.insert(
+            "slack".to_string(),
+            serde_yaml::from_str(
+                r#"
+default_account: main
+accounts:
+  main:
+    bot_token: xoxb-main
+    app_token: xapp-main
+    model: "  gpt-test  "
+  ops:
+    bot_token: xoxb-ops
+    app_token: xapp-ops
+    bot_username: opsbot
+  half:
+    bot_token: xoxb-half
+    app_token: ""
+"#,
+            )
+            .unwrap(),
+        );
+        let runtimes = DESCRIPTOR.build(&cfg).expect("build");
+        let names: Vec<&str> = runtimes.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["slack", "slack.ops"]);
+        assert_eq!(runtimes[0].adapter.name(), "slack");
+        assert_eq!(runtimes[0].model.as_deref(), Some("gpt-test"));
+        assert_eq!(runtimes[1].model, None);
+        assert_eq!(
+            runtimes[1].summary,
+            "Slack bot adapter 'slack.ops' as @opsbot (Socket Mode)"
+        );
     }
 
     #[test]

@@ -159,7 +159,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### 渠道与模型提供商
 
-运行时包含 Telegram、Discord、Slack、飞书/Lark、微信、钉钉、QQ、WhatsApp、Signal、IRC、Nostr、iMessage、电子邮件和 Web 等适配器。不同平台的可用性和设置要求有所不同。
+受支持的渠道：Telegram、Discord、Slack、飞书/Lark、微信、Web，以及一个通用 webhook 渠道（通过一个自己运行的小桥接程序接入其他任何平台）。IRC 为实验性渠道。各渠道的能力见[渠道能力矩阵](docs/generated/channel-capabilities.md)。
 
 Anthropic 使用原生 provider 通路。OpenAI、OpenAI Codex、OpenRouter、Ollama、Google、DeepSeek、本地推理服务等通过统一的 OpenAI-compatible 通路接入。当前 provider ID、协议、默认地址和模型请以[自动生成的 provider 矩阵](docs/generated/provider-matrix.md)为准。
 

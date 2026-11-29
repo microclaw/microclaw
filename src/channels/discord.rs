@@ -8,27 +8,21 @@ use serde_json::json;
 use serenity::async_trait;
 use serenity::model::channel::Message as DiscordMessage;
 use serenity::model::gateway::Ready;
-use serenity::model::id::ChannelId;
 use serenity::prelude::*;
 use tracing::{error, info, warn};
 
-use crate::agent_engine::maybe_rerun_for_pending;
-use crate::agent_engine::process_with_agent_with_events_guarded;
-use crate::agent_engine::should_suppress_user_error;
-use crate::agent_engine::AgentEvent;
-use crate::agent_engine::AgentRequestContext;
-use crate::channels::startup_guard::{
-    mark_channel_started, should_drop_pre_start_message, should_drop_recent_duplicate_message,
+use crate::channels::capabilities;
+use crate::channels::inbound::{
+    process_button_tap, process_inbound, ButtonTap, InboundMessage, ReplyQuote,
 };
-use crate::chat_commands::maybe_handle_plugin_command;
-use crate::chat_commands::{handle_chat_command, is_slash_command, unknown_command_response};
-use crate::chat_turn_queue::PendingMessage;
+use crate::channels::registry::{ChannelDescriptor, ChannelRuntime};
+use crate::channels::startup_guard::mark_channel_started;
 use crate::runtime::AppState;
-use crate::tools::ToolAuthContext;
 use microclaw::engine::channel::ConversationKind;
-use microclaw::engine::channel_adapter::ChannelAdapter;
-use microclaw::engine::storage::db::call_blocking;
-use microclaw::engine::storage::db::StoredMessage;
+use microclaw::engine::channel_adapter::{
+    ButtonStyle, ButtonTapHandle, ChannelAdapter, ChannelButton, ChannelCapabilities,
+    OutboundContext,
+};
 use microclaw::protocol::text::{floor_char_boundary, split_text};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -159,19 +153,18 @@ pub fn build_discord_runtime_contexts(
     runtimes
 }
 
+const DISCORD_API: &str = "https://discord.com/api/v10";
+
+/// Longest message content Discord accepts.
+const DISCORD_MAX_LEN: usize = 2000;
+
+/// Largest audio attachment that is downloaded for transcription.
+const MAX_AUDIO_BYTES: u32 = 25 * 1024 * 1024;
+
 pub struct DiscordAdapter {
     name: String,
     token: String,
     http_client: reqwest::Client,
-}
-
-async fn maybe_plugin_slash_response(
-    config: &crate::config::Config,
-    text: &str,
-    chat_id: i64,
-    channel_name: &str,
-) -> Option<String> {
-    maybe_handle_plugin_command(config, text, chat_id, channel_name).await
 }
 
 fn format_reqwest_error(prefix: &str, err: &reqwest::Error) -> String {
@@ -221,6 +214,83 @@ fn format_reqwest_error(prefix: &str, err: &reqwest::Error) -> String {
     }
 }
 
+/// Split a reply into parts of at most [`DISCORD_MAX_LEN`] bytes, breaking
+/// at the last newline of a part when it has one. Parts are never empty.
+fn split_discord_text(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut remaining = text;
+    while !remaining.is_empty() {
+        let len = if remaining.len() <= DISCORD_MAX_LEN {
+            remaining.len()
+        } else {
+            let boundary = floor_char_boundary(remaining, DISCORD_MAX_LEN);
+            remaining[..boundary].rfind('\n').unwrap_or(boundary)
+        };
+        if len > 0 {
+            parts.push(&remaining[..len]);
+        }
+        remaining = &remaining[len..];
+        if let Some(rest) = remaining.strip_prefix('\n') {
+            remaining = rest;
+        }
+    }
+    parts
+}
+
+fn message_body(content: &str) -> serde_json::Value {
+    json!({ "content": content })
+}
+
+/// Discord button style codes (1 primary, 3 success, 4 danger).
+fn button_style_code(style: ButtonStyle) -> u8 {
+    match style {
+        ButtonStyle::Primary => 1,
+        ButtonStyle::Success => 3,
+        ButtonStyle::Danger => 4,
+    }
+}
+
+/// A message with one action row; each button's `custom_id` is the button
+/// id, which Discord hands back in the component interaction.
+fn buttons_body(text: &str, buttons: &[ChannelButton]) -> serde_json::Value {
+    let row: Vec<serde_json::Value> = buttons
+        .iter()
+        .map(|b| {
+            json!({
+                "type": 2,
+                "style": button_style_code(b.style),
+                "label": b.label,
+                "custom_id": b.id,
+            })
+        })
+        .collect();
+    json!({
+        "content": text,
+        "components": [{ "type": 1, "components": row }],
+    })
+}
+
+/// Interaction response type 7 (update message): replace the button message
+/// with the acknowledgement and drop its buttons.
+fn interaction_ack_body(ack_text: &str) -> serde_json::Value {
+    json!({
+        "type": 7,
+        "data": { "content": ack_text, "components": [] },
+    })
+}
+
+/// `ButtonTapHandle::callback_token` of a component interaction.
+fn interaction_callback_token(interaction_id: u64, interaction_token: &str) -> String {
+    format!("{interaction_id}:{interaction_token}")
+}
+
+/// Split a callback token back into `(interaction id, interaction token)`.
+fn parse_interaction_callback_token(raw: &str) -> Option<(&str, &str)> {
+    let (id, token) = raw.split_once(':')?;
+    let valid = !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) && !token.is_empty();
+    valid.then_some((id, token))
+}
+
 impl DiscordAdapter {
     pub fn new(name: String, token: String) -> Self {
         DiscordAdapter {
@@ -228,6 +298,63 @@ impl DiscordAdapter {
             token,
             http_client: reqwest::Client::new(),
         }
+    }
+
+    fn channel_id(external_chat_id: &str) -> Result<u64, String> {
+        external_chat_id
+            .parse::<u64>()
+            .map_err(|_| format!("Invalid Discord external_chat_id '{}'", external_chat_id))
+    }
+
+    fn messages_url(channel_id: u64) -> String {
+        format!("{DISCORD_API}/channels/{channel_id}/messages")
+    }
+
+    /// Send one authorized request; a non-2xx status is an error. `action`
+    /// completes the sentence "Failed to …".
+    async fn request(
+        &self,
+        req: reqwest::RequestBuilder,
+        action: &str,
+    ) -> Result<reqwest::Response, String> {
+        let resp = req
+            .header(
+                reqwest::header::AUTHORIZATION,
+                format!("Bot {}", self.token),
+            )
+            .send()
+            .await
+            .map_err(|e| format_reqwest_error(&format!("Failed to {action}"), &e))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(format!(
+                "Failed to {action}: HTTP {status} {}",
+                body.chars().take(300).collect::<String>()
+            ));
+        }
+        Ok(resp)
+    }
+
+    /// Create a message and return its id.
+    async fn post_message(
+        &self,
+        channel_id: u64,
+        body: &serde_json::Value,
+    ) -> Result<Option<String>, String> {
+        let resp = self
+            .request(
+                self.http_client
+                    .post(Self::messages_url(channel_id))
+                    .json(body),
+                "send Discord message",
+            )
+            .await?;
+        let created: serde_json::Value = resp.json().await.unwrap_or_default();
+        Ok(created
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(ToOwned::to_owned))
     }
 }
 
@@ -237,43 +364,126 @@ impl ChannelAdapter for DiscordAdapter {
         &self.name
     }
 
+    fn capabilities(&self) -> ChannelCapabilities {
+        capabilities::DISCORD.capabilities
+    }
+
     fn chat_type_routes(&self) -> Vec<(&str, ConversationKind)> {
         vec![("discord", ConversationKind::Private)]
     }
 
     async fn send_text(&self, external_chat_id: &str, text: &str) -> Result<(), String> {
-        let discord_chat_id = external_chat_id
-            .parse::<u64>()
-            .map_err(|_| format!("Invalid Discord external_chat_id '{}'", external_chat_id))?;
+        let channel_id = Self::channel_id(external_chat_id)?;
+        for chunk in split_text(text, DISCORD_MAX_LEN) {
+            self.post_message(channel_id, &message_body(&chunk)).await?;
+        }
+        Ok(())
+    }
 
-        let url = format!("https://discord.com/api/v10/channels/{discord_chat_id}/messages");
-
-        for chunk in split_text(text, 2000) {
-            let body = json!({ "content": chunk });
-            let resp = self
-                .http_client
-                .post(&url)
-                .header(
-                    reqwest::header::AUTHORIZATION,
-                    format!("Bot {}", self.token),
-                )
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .json(&body)
-                .send()
-                .await
-                .map_err(|e| format_reqwest_error("Failed to send Discord message", &e))?;
-
-            if !resp.status().is_success() {
-                let status = resp.status();
-                let body = resp.text().await.unwrap_or_default();
-                return Err(format!(
-                    "Failed to send Discord message: HTTP {status} {}",
-                    body.chars().take(300).collect::<String>()
-                ));
+    /// Every part is attempted even after one fails, so a transient error in
+    /// the middle does not drop the rest; any failure makes the reply `Err`.
+    async fn send_reply(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        _ctx: &OutboundContext,
+    ) -> Result<(), String> {
+        let channel_id = Self::channel_id(external_chat_id)?;
+        let mut first_error = None;
+        for part in split_discord_text(text) {
+            if let Err(e) = self.post_message(channel_id, &message_body(part)).await {
+                warn!("Discord: send failed: {e}");
+                first_error.get_or_insert(e);
             }
         }
+        first_error.map_or(Ok(()), Err)
+    }
 
-        Ok(())
+    /// The message id is returned only for a notice that fits one message;
+    /// a longer one is split and cannot be edited as a whole.
+    async fn send_notice(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        _ctx: &OutboundContext,
+    ) -> Result<Option<String>, String> {
+        let channel_id = Self::channel_id(external_chat_id)?;
+        let parts = split_discord_text(text);
+        if let [only] = parts.as_slice() {
+            return self.post_message(channel_id, &message_body(only)).await;
+        }
+        for part in parts {
+            self.post_message(channel_id, &message_body(part)).await?;
+        }
+        Ok(None)
+    }
+
+    async fn edit_text(
+        &self,
+        external_chat_id: &str,
+        message_id: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        let channel_id = Self::channel_id(external_chat_id)?;
+        let message_id = message_id
+            .parse::<u64>()
+            .map_err(|_| format!("Invalid Discord message id '{message_id}'"))?;
+        let url = format!("{}/{message_id}", Self::messages_url(channel_id));
+        self.request(
+            self.http_client.patch(url).json(&message_body(text)),
+            "edit Discord message",
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn send_buttons(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        buttons: &[ChannelButton],
+        _ctx: &OutboundContext,
+    ) -> Result<Option<String>, String> {
+        let channel_id = Self::channel_id(external_chat_id)?;
+        self.post_message(channel_id, &buttons_body(text, buttons))
+            .await
+    }
+
+    /// Answers the interaction itself (Discord shows "interaction failed"
+    /// unless it is answered within three seconds) by updating the message.
+    async fn answer_button(&self, tap: &ButtonTapHandle, ack_text: &str) -> Result<(), String> {
+        let (interaction_id, interaction_token) = tap
+            .callback_token
+            .as_deref()
+            .and_then(parse_interaction_callback_token)
+            .ok_or_else(|| "Discord button tap has no interaction token".to_string())?;
+        let url =
+            format!("{DISCORD_API}/interactions/{interaction_id}/{interaction_token}/callback");
+        self.request(
+            self.http_client
+                .post(url)
+                .json(&interaction_ack_body(ack_text)),
+            "answer Discord interaction",
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn send_typing(
+        &self,
+        external_chat_id: &str,
+        _ctx: &OutboundContext,
+    ) -> Result<(), String> {
+        let channel_id = Self::channel_id(external_chat_id)?;
+        let url = format!("{DISCORD_API}/channels/{channel_id}/typing");
+        self.request(
+            self.http_client
+                .post(url)
+                .header(reqwest::header::CONTENT_LENGTH, 0),
+            "send Discord typing indicator",
+        )
+        .await
+        .map(|_| ())
     }
 
     async fn send_attachment(
@@ -282,9 +492,7 @@ impl ChannelAdapter for DiscordAdapter {
         file_path: &Path,
         caption: Option<&str>,
     ) -> Result<String, String> {
-        let discord_chat_id = external_chat_id
-            .parse::<u64>()
-            .map_err(|_| format!("Invalid Discord external_chat_id '{}'", external_chat_id))?;
+        let channel_id = Self::channel_id(external_chat_id)?;
 
         let filename = file_path
             .file_name()
@@ -295,39 +503,61 @@ impl ChannelAdapter for DiscordAdapter {
             .await
             .map_err(|e| format!("Failed to read attachment file: {e}"))?;
 
-        let payload = json!({ "content": caption.unwrap_or_default() });
         let form = reqwest::multipart::Form::new()
-            .text("payload_json", payload.to_string())
+            .text(
+                "payload_json",
+                message_body(caption.unwrap_or_default()).to_string(),
+            )
             .part(
                 "files[0]",
                 reqwest::multipart::Part::bytes(bytes).file_name(filename),
             );
 
-        let url = format!("https://discord.com/api/v10/channels/{discord_chat_id}/messages");
-        let resp = self
-            .http_client
-            .post(url)
-            .header(
-                reqwest::header::AUTHORIZATION,
-                format!("Bot {}", self.token),
-            )
-            .multipart(form)
-            .send()
-            .await
-            .map_err(|e| format_reqwest_error("Failed to send Discord attachment", &e))?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            return Err(format!(
-                "Failed to send Discord attachment: HTTP {status} {}",
-                body.chars().take(300).collect::<String>()
-            ));
-        }
+        self.request(
+            self.http_client
+                .post(Self::messages_url(channel_id))
+                .multipart(form),
+            "send Discord attachment",
+        )
+        .await?;
 
         Ok(match caption {
             Some(c) => format!("[attachment:{}] {}", file_path.display(), c),
             None => format!("[attachment:{}]", file_path.display()),
         })
+    }
+}
+
+/// Registry entry: one runtime per configured bot account.
+pub struct DiscordChannel;
+
+pub static DESCRIPTOR: DiscordChannel = DiscordChannel;
+
+impl ChannelDescriptor for DiscordChannel {
+    fn declaration(&self) -> &'static capabilities::ChannelDeclaration {
+        &capabilities::DISCORD
+    }
+
+    fn build(&self, config: &crate::config::Config) -> Result<Vec<ChannelRuntime>, String> {
+        Ok(build_discord_runtime_contexts(config)
+            .into_iter()
+            .map(|(token, ctx)| {
+                let adapter =
+                    Arc::new(DiscordAdapter::new(ctx.channel_name.clone(), token.clone()));
+                let summary = format!(
+                    "Discord bot adapter '{}' as @{}",
+                    ctx.channel_name, ctx.bot_username
+                );
+                let model = ctx.model.clone();
+                ChannelRuntime::new(
+                    ctx.channel_name.clone(),
+                    adapter,
+                    summary,
+                    move |state| async move { start_discord_bot(state, ctx, &token).await },
+                )
+                .with_model(model)
+            })
+            .collect())
     }
 }
 
@@ -345,6 +575,155 @@ pub struct DiscordRuntimeContext {
     pub model: Option<String>,
 }
 
+/// The fields of a Discord message the translation needs.
+struct DiscordInbound {
+    channel_id: u64,
+    message_id: u64,
+    author_id: u64,
+    author_name: String,
+    /// Message content, with audio transcriptions appended when `voice`.
+    text: String,
+    /// Sent in a server channel (not a direct message).
+    in_guild: bool,
+    mentions_bot: bool,
+    timestamp_ms: i64,
+    reply_quote: Option<ReplyQuote>,
+    voice: bool,
+}
+
+/// An empty allow-list admits every channel.
+fn channel_allowed(allowed_channels: &[u64], channel_id: u64) -> bool {
+    allowed_channels.is_empty() || allowed_channels.contains(&channel_id)
+}
+
+/// Translate a Discord message into the channel-neutral inbound message. A
+/// direct message is always addressed to the bot; a server message only
+/// when it mentions the bot or the account sets `no_mention`.
+fn translate_discord_message(
+    runtime: &DiscordRuntimeContext,
+    event: DiscordInbound,
+) -> InboundMessage {
+    InboundMessage {
+        chat_kind: if event.in_guild {
+            ConversationKind::Group
+        } else {
+            ConversationKind::Private
+        },
+        chat_title: Some(format!("discord-{}", event.channel_id)),
+        sender_id: Some(event.author_id.to_string()),
+        timestamp_ms: Some(event.timestamp_ms),
+        reply_quote: event.reply_quote,
+        addressed: !event.in_guild || runtime.no_mention || event.mentions_bot,
+        voice: event.voice,
+        fallback_chat_id: Some(event.channel_id as i64),
+        bot_username: runtime.bot_username.clone(),
+        ..InboundMessage::text_message(
+            runtime.channel_name.clone(),
+            event.channel_id.to_string(),
+            "discord",
+            event.author_name,
+            event.message_id.to_string(),
+            event.text,
+        )
+    }
+}
+
+/// Translate a tap on a message button into the pipeline's button tap.
+fn discord_button_tap(
+    runtime: &DiscordRuntimeContext,
+    custom_id: &str,
+    clicker_name: &str,
+    channel_id: u64,
+    message_id: u64,
+    interaction_id: u64,
+    interaction_token: &str,
+) -> ButtonTap {
+    ButtonTap {
+        channel: runtime.channel_name.clone(),
+        button_id: custom_id.to_string(),
+        clicker_name: clicker_name.to_string(),
+        handle: ButtonTapHandle {
+            external_chat_id: channel_id.to_string(),
+            message_id: Some(message_id.to_string()),
+            callback_token: Some(interaction_callback_token(
+                interaction_id,
+                interaction_token,
+            )),
+        },
+        thread: None,
+        bot_username: runtime.bot_username.clone(),
+    }
+}
+
+/// Download and transcribe the audio attachments of a message (voice
+/// messages arrive as attachments with an `audio/*` content type). Returns
+/// one formatted line per attachment; empty when there is no audio or no
+/// transcription provider.
+async fn transcribe_audio_attachments(
+    config: &crate::config::Config,
+    sender_name: &str,
+    attachments: &[serenity::model::channel::Attachment],
+) -> Vec<String> {
+    let audio: Vec<&serenity::model::channel::Attachment> = attachments
+        .iter()
+        .filter(|a| {
+            a.content_type
+                .as_deref()
+                .is_some_and(|c| c.starts_with("audio/"))
+        })
+        .collect();
+    if audio.is_empty() || !crate::voice::can_transcribe(config) {
+        return Vec::new();
+    }
+
+    let client = reqwest::Client::new();
+    let mut transcripts = Vec::new();
+    for att in audio {
+        if att.size > MAX_AUDIO_BYTES {
+            warn!(
+                "Discord: skipping audio attachment {}; size={} exceeds 25MB",
+                att.filename, att.size
+            );
+            continue;
+        }
+        let bytes = match client.get(&att.url).send().await {
+            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                Ok(b) => b.to_vec(),
+                Err(e) => {
+                    warn!("Discord: failed to read audio bytes: {e}");
+                    continue;
+                }
+            },
+            Ok(resp) => {
+                warn!("Discord: audio download HTTP {}", resp.status());
+                continue;
+            }
+            Err(e) => {
+                warn!("Discord: failed to download audio: {e}");
+                continue;
+            }
+        };
+        match crate::voice::transcribe_audio(config, &bytes).await {
+            Ok(t) => transcripts.push(crate::voice::format_voice_inbound(sender_name, &t)),
+            Err(e) => {
+                warn!("Discord: voice transcription failed: {e}");
+                transcripts.push(crate::voice::format_voice_inbound_error(sender_name, &e));
+            }
+        }
+    }
+    transcripts
+}
+
+/// The message text followed by its audio transcriptions.
+fn text_with_transcripts(text: &str, transcripts: &[String]) -> String {
+    let joined = transcripts.join("\n");
+    if text.trim().is_empty() {
+        joined
+    } else {
+        format!("{}\n\n{}", text.trim(), joined)
+    }
+}
+
 #[async_trait]
 impl EventHandler for Handler {
     async fn message(&self, ctx: Context, msg: DiscordMessage) {
@@ -352,164 +731,26 @@ impl EventHandler for Handler {
         if msg.author.bot {
             return;
         }
-
-        let mut text = msg.content.clone();
-        let external_channel_id = msg.channel_id.get();
-        let channel_id = {
-            let external_chat_id = external_channel_id.to_string();
-            let chat_type = "discord".to_string();
-            let title = format!("discord-{external_channel_id}");
-            let channel_name = self.runtime.channel_name.clone();
-            call_blocking(self.app_state.db.clone(), move |db| {
-                db.resolve_or_create_chat_id(
-                    &channel_name,
-                    &external_chat_id,
-                    Some(&title),
-                    &chat_type,
-                )
-            })
-            .await
-            .unwrap_or(external_channel_id as i64)
-        };
-        let sender_name = msg.author.name.clone();
-        let mut voice_inbound = false;
-
-        // Discord voice messages and audio attachments arrive as Attachment
-        // entries with `content_type` starting with "audio/". Download them
-        // and substitute the transcription so the agent sees the message.
-        if !msg.attachments.is_empty() {
-            let audio_attachments: Vec<&serenity::model::channel::Attachment> = msg
-                .attachments
-                .iter()
-                .filter(|a| {
-                    a.content_type
-                        .as_deref()
-                        .map(|c| c.starts_with("audio/"))
-                        .unwrap_or(false)
-                })
-                .collect();
-            if !audio_attachments.is_empty() && crate::voice::can_transcribe(&self.app_state.config)
-            {
-                let max_bytes: u32 = 25 * 1024 * 1024;
-                let client = reqwest::Client::new();
-                let mut transcripts: Vec<String> = Vec::new();
-                for att in audio_attachments {
-                    if att.size > max_bytes {
-                        warn!(
-                            "Discord: skipping audio attachment {}; size={} exceeds 25MB",
-                            att.filename, att.size
-                        );
-                        continue;
-                    }
-                    let bytes = match client.get(&att.url).send().await {
-                        Ok(resp) if resp.status().is_success() => match resp.bytes().await {
-                            Ok(b) => b.to_vec(),
-                            Err(e) => {
-                                warn!("Discord: failed to read audio bytes: {e}");
-                                continue;
-                            }
-                        },
-                        Ok(resp) => {
-                            warn!("Discord: audio download HTTP {}", resp.status());
-                            continue;
-                        }
-                        Err(e) => {
-                            warn!("Discord: failed to download audio: {e}");
-                            continue;
-                        }
-                    };
-                    match crate::voice::transcribe_audio(&self.app_state.config, &bytes).await {
-                        Ok(t) => {
-                            transcripts.push(crate::voice::format_voice_inbound(&sender_name, &t))
-                        }
-                        Err(e) => {
-                            warn!("Discord: voice transcription failed: {e}");
-                            transcripts
-                                .push(crate::voice::format_voice_inbound_error(&sender_name, &e));
-                        }
-                    }
-                }
-                if !transcripts.is_empty() {
-                    let joined = transcripts.join("\n");
-                    text = if text.trim().is_empty() {
-                        joined
-                    } else {
-                        format!("{}\n\n{}", text.trim(), joined)
-                    };
-                    voice_inbound = true;
-                }
-            }
-        }
-
-        // Check allowed channels (empty = all)
-        if !self.runtime.allowed_channels.is_empty()
-            && !self.runtime.allowed_channels.contains(&external_channel_id)
-        {
+        let channel_id = msg.channel_id.get();
+        if !channel_allowed(&self.runtime.allowed_channels, channel_id) {
             return;
         }
 
-        let should_respond = if msg.guild_id.is_some() {
-            if self.runtime.no_mention {
-                true
-            } else {
-                let cache = &ctx.cache;
-                let bot_id = cache.current_user().id;
-                msg.mentions.iter().any(|u| u.id == bot_id)
-            }
+        let in_guild = msg.guild_id.is_some();
+        let transcripts = transcribe_audio_attachments(
+            &self.app_state.config,
+            &msg.author.name,
+            &msg.attachments,
+        )
+        .await;
+        let voice = !transcripts.is_empty();
+        let text = if voice {
+            text_with_transcripts(&msg.content, &transcripts)
         } else {
-            true
+            msg.content.clone()
         };
-
-        let inbound_message_id = msg.id.get().to_string();
-        let message_ts_ms = Some(msg.timestamp.unix_timestamp().saturating_mul(1000));
-        if should_drop_pre_start_message(
-            &self.runtime.channel_name,
-            &inbound_message_id,
-            message_ts_ms,
-        ) {
-            return;
-        }
-        if should_drop_recent_duplicate_message(&self.runtime.channel_name, &inbound_message_id) {
-            return;
-        }
-
-        if is_slash_command(&text) {
-            if !should_respond && !self.app_state.config.allow_group_slash_without_mention {
-                return;
-            }
-            let sender_id_text = msg.author.id.get().to_string();
-            if let Some(reply) = handle_chat_command(
-                &self.app_state,
-                channel_id,
-                &self.runtime.channel_name,
-                &text,
-                Some(&sender_id_text),
-            )
-            .await
-            {
-                let _ = msg.channel_id.say(&ctx.http, reply).await;
-                return;
-            }
-            if let Some(plugin_response) = maybe_plugin_slash_response(
-                &self.app_state.config,
-                &text,
-                channel_id,
-                &self.runtime.channel_name,
-            )
-            .await
-            {
-                let _ = msg.channel_id.say(&ctx.http, plugin_response).await;
-                return;
-            }
-            let _ = msg
-                .channel_id
-                .say(&ctx.http, unknown_command_response())
-                .await;
-            return;
-        }
-
         if text.is_empty() {
-            if msg.guild_id.is_some() {
+            if in_guild {
                 info!(
                     "Discord message content is empty in guild channel {}. If this persists, enable Message Content Intent in Discord Developer Portal (Bot -> Privileged Gateway Intents).",
                     channel_id
@@ -518,592 +759,57 @@ impl EventHandler for Handler {
             return;
         }
 
-        // Reply-quote forwarding: prepend the referenced message's content so
-        // terse follow-ups keep their referent (see telegram.rs counterpart).
-        if !voice_inbound {
-            if let Some(referenced) = msg.referenced_message.as_deref() {
-                if let Some(prefix) = microclaw::protocol::text::quoted_context_prefix(
-                    Some(&referenced.author.name),
-                    &referenced.content,
-                ) {
-                    text = format!("{prefix}{text}");
-                }
-            }
-        }
-
-        // Store the chat and message
-        let title = format!("discord-{external_channel_id}");
-        let _ = call_blocking(self.app_state.db.clone(), move |db| {
-            db.upsert_chat(channel_id, Some(&title), "discord")
-        })
-        .await;
-        let stored = StoredMessage {
-            id: inbound_message_id.clone(),
-            chat_id: channel_id,
-            sender_name: sender_name.clone(),
-            content: text.clone(),
-            is_from_bot: false,
-            timestamp: chrono::Utc::now().to_rfc3339(),
+        let mentions_bot = {
+            let bot_id = ctx.cache.current_user().id;
+            msg.mentions.iter().any(|u| u.id == bot_id)
         };
-        let inserted = call_blocking(self.app_state.db.clone(), move |db| {
-            db.store_message_if_new(&stored)
-        })
-        .await
-        .unwrap_or(false);
-        if !inserted {
-            info!(
-                "Discord: skipping duplicate message chat_id={} message_id={}",
-                channel_id, inbound_message_id
-            );
-            return;
-        }
-
-        // Determine if we should respond
-        if !should_respond {
-            return;
-        }
-
-        info!(
-            "Discord message from {} in channel {}: {}",
-            sender_name,
-            channel_id,
-            text.chars().take(100).collect::<String>()
-        );
-
-        if self.app_state.config.subagents.thread_bound_routing_enabled {
-            let focused_run = match call_blocking(self.app_state.db.clone(), move |db| {
-                db.get_subagent_focus(channel_id)
-            })
-            .await
-            {
-                Ok(v) => v,
-                Err(e) => {
-                    warn!(
-                        "Discord focused-run lookup failed for chat {}: {}",
-                        channel_id, e
-                    );
-                    None
-                }
-            };
-            if focused_run.is_some() {
-                let auth = ToolAuthContext {
-                    caller_channel: self.runtime.channel_name.clone(),
-                    caller_chat_id: channel_id,
-                    principal: "channel:discord".to_string(),
-                    control_chat_ids: self.app_state.config.control_chat_ids.clone(),
-                    env_files: Vec::new(),
-                };
-                let routed = self
-                    .app_state
-                    .tools
-                    .execute_with_auth(
-                        "subagents_send",
-                        json!({
-                            "message": text,
-                            "chat_id": channel_id
-                        }),
-                        &auth,
-                    )
-                    .await;
-                if !routed.is_error {
-                    let route_ack = serde_json::from_str::<serde_json::Value>(&routed.content)
-                        .ok()
-                        .and_then(|v| {
-                            v.get("run_id")
-                                .and_then(|id| id.as_str())
-                                .map(|id| format!("Routed to focused subagent run `{id}`."))
-                        })
-                        .unwrap_or_else(|| {
-                            "Routed to focused subagent continuation run.".to_string()
-                        });
-                    send_discord_response(&ctx, msg.channel_id, &route_ack).await;
-                    let bot_msg = StoredMessage {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        chat_id: channel_id,
-                        sender_name: self.runtime.bot_username.clone(),
-                        content: route_ack,
-                        is_from_bot: true,
-                        timestamp: chrono::Utc::now().to_rfc3339(),
-                    };
-                    let _ = call_blocking(self.app_state.db.clone(), move |db| {
-                        db.store_message(&bot_msg)
-                    })
-                    .await;
-                    return;
-                }
-                warn!(
-                    "Discord focused subagent routing failed for chat {}: {}",
-                    channel_id, routed.content
-                );
-            }
-        }
-
-        // If another agent run is active for this chat, queue the message and return early.
-        let discord_chat_type = if msg.guild_id.is_some() {
-            "group"
-        } else {
-            "private"
-        };
-        let turn_guard = match self
-            .app_state
-            .chat_turn_queue
-            .try_start_or_enqueue(
-                &self.runtime.channel_name,
+        let inbound = translate_discord_message(
+            &self.runtime,
+            DiscordInbound {
                 channel_id,
-                PendingMessage {
-                    sender_name: sender_name.clone(),
-                    content: text.clone(),
-                    message_id: inbound_message_id.clone(),
-                    timestamp: chrono::Utc::now().to_rfc3339(),
-                },
-            )
-            .await
-        {
-            Some(guard) => guard,
-            None => {
-                info!(
-                    "Discord: message queued (chat busy): chat_id={}, message_id={}",
-                    channel_id, inbound_message_id
-                );
-                return;
-            }
-        };
-
-        // Start typing indicator
-        let typing = msg.channel_id.start_typing(&ctx.http);
-
-        let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
-        // Live event tap: echo MidTurnInjection acks and detect send_message
-        // tool usage concurrently with the running agent loop.
-        let injection_ack: Option<crate::channels::event_tap::InjectionAck> =
-            if self.app_state.config.mid_turn_injection_echo {
-                let http_for_tap = ctx.http.clone();
-                let channel_for_tap = msg.channel_id;
-                Some(Box::new(move |count| {
-                    let http = http_for_tap.clone();
-                    Box::pin(async move {
-                        let text = crate::channels::event_tap::mid_turn_injection_ack_text(count);
-                        if let Err(e) = channel_for_tap.say(&http, text).await {
-                            warn!("Discord: failed to send mid-turn injection ack: {e}");
-                        }
-                    })
-                }))
-            } else {
-                None
-            };
-        // Phase-3 progress heartbeat (opt-in via channels.discord.progress_updates):
-        // first emission sends a "working…" message, later emissions edit it in
-        // place, and the terminal emission finalizes it when the turn ends.
-        let progress_settings = crate::channels::event_tap::progress_updates_settings(
-            &self.app_state.config,
-            "discord",
-        );
-        let is_private_chat = msg.guild_id.is_none();
-        let progress: Option<(
-            crate::channels::event_tap::ProgressConfig,
-            crate::channels::event_tap::ProgressEmit,
-        )> = if progress_settings.enabled && (is_private_chat || progress_settings.groups) {
-            let http_for_progress = ctx.http.clone();
-            let channel_for_progress = msg.channel_id;
-            let progress_msg: Arc<tokio::sync::Mutex<Option<serenity::model::id::MessageId>>> =
-                Arc::new(tokio::sync::Mutex::new(None));
-            let emit: crate::channels::event_tap::ProgressEmit =
-                Box::new(move |text, _terminal| {
-                    let http = http_for_progress.clone();
-                    let channel = channel_for_progress;
-                    let progress_msg = progress_msg.clone();
-                    Box::pin(async move {
-                        let mut slot = progress_msg.lock().await;
-                        match *slot {
-                            Some(message_id) => {
-                                let edit = serenity::builder::EditMessage::new().content(text);
-                                if let Err(e) = channel.edit_message(&http, message_id, edit).await
-                                {
-                                    warn!("Discord: progress edit failed: {e}");
-                                }
-                            }
-                            None => match channel.say(&http, text).await {
-                                Ok(sent) => *slot = Some(sent.id),
-                                Err(e) => warn!("Discord: progress send failed: {e}"),
-                            },
-                        }
-                    })
-                });
-            Some((progress_settings.config, emit))
-        } else {
-            None
-        };
-        // File-edit diffs ride the same opt-in as the progress heartbeat.
-        let on_diff: Option<crate::channels::event_tap::DiffEmit> =
-            if self.app_state.config.file_diffs_in_chat
-                && progress_settings.enabled
-                && (is_private_chat || progress_settings.groups)
-            {
-                let http_for_diff = ctx.http.clone();
-                let channel_for_diff = msg.channel_id;
-                Some(Box::new(move |text| {
-                    let http = http_for_diff.clone();
-                    let channel = channel_for_diff;
-                    Box::pin(async move {
-                        if let Err(e) = channel.say(&http, text).await {
-                            warn!("Discord: file diff send failed: {e}");
-                        }
-                    })
-                }))
-            } else {
-                None
-            };
-        let mut tap = crate::channels::event_tap::EventTap::spawn_with_options(
-            event_rx,
-            crate::channels::event_tap::TapOptions {
-                on_inject: injection_ack,
-                progress,
-                on_diff,
-                max_iterations: self.app_state.config.max_tool_iterations,
+                message_id: msg.id.get(),
+                author_id: msg.author.id.get(),
+                author_name: msg.author.name.clone(),
+                text,
+                in_guild,
+                mentions_bot,
+                timestamp_ms: msg.timestamp.unix_timestamp().saturating_mul(1000),
+                reply_quote: msg.referenced_message.as_deref().map(|quoted| ReplyQuote {
+                    author: Some(quoted.author.name.clone()),
+                    text: quoted.content.clone(),
+                }),
+                voice,
             },
         );
-        // Process with shared agent engine (reuses the same loop as Telegram)
-        match process_with_agent_with_events_guarded(
-            &self.app_state,
-            AgentRequestContext {
-                caller_channel: &self.runtime.channel_name,
-                chat_id: channel_id,
-                chat_type: discord_chat_type,
-            },
-            None,
-            None,
-            Some(&event_tx),
-            Some(turn_guard),
-        )
-        .await
-        {
-            Ok(response) => {
-                drop(typing);
-                drop(event_tx);
-                let response_for_voice = response.clone();
-                while tap.replay_rx.recv().await.is_some() {}
-                let tap_result = tap.join.await.unwrap_or_default();
-                let used_send_message_tool = tap_result.used_send_message_tool;
-
-                if used_send_message_tool {
-                    if !response.is_empty() {
-                        info!(
-                            "Discord: suppressing final response for chat {} because send_message already delivered output",
-                            channel_id
-                        );
-                    }
-                } else if !response.is_empty() {
-                    let delivered = send_discord_response(&ctx, msg.channel_id, &response).await;
-
-                    if delivered {
-                        // Store bot response
-                        let bot_msg = StoredMessage {
-                            id: uuid::Uuid::new_v4().to_string(),
-                            chat_id: channel_id,
-                            sender_name: self.runtime.bot_username.clone(),
-                            content: response,
-                            is_from_bot: true,
-                            timestamp: chrono::Utc::now().to_rfc3339(),
-                        };
-                        let _ = call_blocking(self.app_state.db.clone(), move |db| {
-                            db.store_message(&bot_msg)
-                        })
-                        .await;
-                    } else {
-                        // Delivery outbox: queue the finished answer for
-                        // background redelivery instead of dropping it.
-                        warn!(
-                            "Discord: final reply delivery failed for chat {channel_id}; queued to outbox"
-                        );
-                        let channel_name = self.runtime.channel_name.clone();
-                        let _ = call_blocking(self.app_state.db.clone(), move |db| {
-                            db.enqueue_outbox_message(channel_id, &channel_name, &response)
-                        })
-                        .await;
-                    }
-                } else {
-                    let fallback = "I couldn't produce a visible reply after an automatic retry. Please try again.".to_string();
-                    send_discord_response(&ctx, msg.channel_id, &fallback).await;
-
-                    let bot_msg = StoredMessage {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        chat_id: channel_id,
-                        sender_name: self.runtime.bot_username.clone(),
-                        content: fallback,
-                        is_from_bot: true,
-                        timestamp: chrono::Utc::now().to_rfc3339(),
-                    };
-                    let _ = call_blocking(self.app_state.db.clone(), move |db| {
-                        db.store_message(&bot_msg)
-                    })
-                    .await;
-                }
-
-                // Interactive approval: follow the text card with
-                // Approve/Always/Deny buttons (see telegram.rs counterpart).
-                if tap_result.approval_requested {
-                    send_discord_approval_buttons(
-                        &ctx,
-                        msg.channel_id,
-                        channel_id,
-                        discord_chat_type,
-                        self.app_state.config.user_message_language,
-                    )
-                    .await;
-                }
-
-                // Voice round-trip: synthesize reply audio and send as a
-                // file attachment so the user hears the response on the
-                // same surface they spoke into.
-                if voice_inbound
-                    && crate::voice::round_trip_enabled(&self.app_state.config)
-                    && !response_for_voice.trim().is_empty()
-                {
-                    match crate::voice::synth_speech_to_temp(
-                        &self.app_state.config,
-                        &response_for_voice,
-                    )
-                    .await
-                    {
-                        Ok(audio_path) => {
-                            let attachments =
-                                [serenity::builder::CreateAttachment::path(&audio_path).await];
-                            match attachments {
-                                [Ok(att)] => {
-                                    let builder =
-                                        serenity::builder::CreateMessage::new().add_file(att);
-                                    if let Err(e) =
-                                        msg.channel_id.send_message(&ctx.http, builder).await
-                                    {
-                                        warn!("Discord voice round-trip: send failed: {e}");
-                                    }
-                                }
-                                [Err(e)] => {
-                                    warn!("Discord voice round-trip: attach failed: {e}");
-                                }
-                            }
-                            let _ = tokio::fs::remove_file(&audio_path).await;
-                        }
-                        Err(e) => warn!("Discord voice round-trip: synth failed: {e}"),
-                    }
-                }
-            }
-            Err(e) => {
-                drop(typing);
-                error!("Error processing Discord message: {e}");
-                if !should_suppress_user_error(&e) {
-                    let _ = msg.channel_id.say(&ctx.http, format!("Error: {e}")).await;
-                }
-            }
-        }
-
-        // If messages were queued during this run, re-dispatch to process them.
-        maybe_rerun_for_pending(
-            self.app_state.clone(),
-            &self.runtime.channel_name,
-            channel_id,
-            discord_chat_type,
-        );
+        process_inbound(self.app_state.clone(), inbound).await;
     }
 
     async fn ready(&self, _ctx: Context, ready: Ready) {
         info!("Discord bot connected as {}", ready.user.name);
     }
 
-    /// Approval button taps: acknowledge by replacing the buttons with the
-    /// chosen label, store the choice as a synthetic "1"/"2"/"3" reply, and
-    /// run a turn so the pending-approval parsing decides.
+    /// A tap on a message button: hand it to the pipeline, which answers
+    /// the interaction through `answer_button`, stores the choice as a
+    /// synthetic reply and runs a turn.
     async fn interaction_create(
         &self,
-        ctx: Context,
+        _ctx: Context,
         interaction: serenity::model::application::Interaction,
     ) {
         let serenity::model::application::Interaction::Component(comp) = interaction else {
             return;
         };
-        let custom_id = comp.data.custom_id.clone();
-        let Some(rest) = custom_id.strip_prefix("apv:") else {
-            return;
-        };
-        let mut parts = rest.splitn(3, ':');
-        let (Some(choice), Some(chat_id_str)) = (parts.next(), parts.next()) else {
-            return;
-        };
-        let chat_type = if parts.next().unwrap_or("p") == "p" {
-            "private"
-        } else {
-            "group"
-        };
-        if !matches!(choice, "1" | "2" | "3") {
-            return;
-        }
-        let Ok(internal_chat_id) = chat_id_str.parse::<i64>() else {
-            return;
-        };
-
-        let lang = self.app_state.config.user_message_language;
-        let labels = crate::messages::approval_button_labels(lang);
-        let chosen_label = labels[choice.parse::<usize>().unwrap_or(1) - 1].clone();
-        let ack = serenity::builder::CreateInteractionResponse::UpdateMessage(
-            serenity::builder::CreateInteractionResponseMessage::new()
-                .content(crate::messages::approval_choice_ack(lang, &chosen_label))
-                .components(vec![]),
+        let tap = discord_button_tap(
+            &self.runtime,
+            &comp.data.custom_id,
+            &comp.user.name,
+            comp.channel_id.get(),
+            comp.message.id.get(),
+            comp.id.get(),
+            &comp.token,
         );
-        if let Err(e) = comp.create_response(&ctx.http, ack).await {
-            warn!("Discord: approval ack failed: {e}");
-        }
-
-        let stored = StoredMessage {
-            id: uuid::Uuid::new_v4().to_string(),
-            chat_id: internal_chat_id,
-            sender_name: comp.user.name.clone(),
-            content: choice.to_string(),
-            is_from_bot: false,
-            timestamp: chrono::Utc::now().to_rfc3339(),
-        };
-        let _ = call_blocking(self.app_state.db.clone(), move |db| {
-            db.store_message(&stored)
-        })
-        .await;
-
-        let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
-        let mut tap = crate::channels::event_tap::EventTap::spawn(event_rx, None);
-        let result = process_with_agent_with_events_guarded(
-            &self.app_state,
-            AgentRequestContext {
-                caller_channel: &self.runtime.channel_name,
-                chat_id: internal_chat_id,
-                chat_type,
-            },
-            None,
-            None,
-            Some(&event_tx),
-            None,
-        )
-        .await;
-        drop(event_tx);
-        while tap.replay_rx.recv().await.is_some() {}
-        let tap_result = tap.join.await.unwrap_or_default();
-
-        match result {
-            Ok(response) => {
-                if !tap_result.used_send_message_tool && !response.is_empty() {
-                    let delivered = send_discord_response(&ctx, comp.channel_id, &response).await;
-                    if delivered {
-                        let bot_msg = StoredMessage {
-                            id: uuid::Uuid::new_v4().to_string(),
-                            chat_id: internal_chat_id,
-                            sender_name: self.runtime.bot_username.clone(),
-                            content: response,
-                            is_from_bot: true,
-                            timestamp: chrono::Utc::now().to_rfc3339(),
-                        };
-                        let _ = call_blocking(self.app_state.db.clone(), move |db| {
-                            db.store_message(&bot_msg)
-                        })
-                        .await;
-                    } else {
-                        let channel_name = self.runtime.channel_name.clone();
-                        let _ = call_blocking(self.app_state.db.clone(), move |db| {
-                            db.enqueue_outbox_message(internal_chat_id, &channel_name, &response)
-                        })
-                        .await;
-                    }
-                }
-                if tap_result.approval_requested {
-                    send_discord_approval_buttons(
-                        &ctx,
-                        comp.channel_id,
-                        internal_chat_id,
-                        chat_type,
-                        lang,
-                    )
-                    .await;
-                }
-            }
-            Err(e) => {
-                error!("Discord: approval callback turn failed: {e}");
-                if !should_suppress_user_error(&e) {
-                    let _ = comp.channel_id.say(&ctx.http, format!("Error: {e}")).await;
-                }
-            }
-        }
+        process_button_tap(self.app_state.clone(), tap).await;
     }
-}
-
-/// Send the Approve/Always/Deny button row that follows a high-risk
-/// approval prompt (see the telegram.rs counterpart for the flow).
-async fn send_discord_approval_buttons(
-    ctx: &Context,
-    discord_channel: ChannelId,
-    internal_chat_id: i64,
-    chat_type: &str,
-    lang: crate::config::UserMessageLanguage,
-) {
-    use serenity::builder::{CreateActionRow, CreateButton, CreateMessage};
-    use serenity::model::application::ButtonStyle;
-    let chat_type_code = if chat_type == "private" { "p" } else { "g" };
-    let labels = crate::messages::approval_button_labels(lang);
-    let styles = [
-        ButtonStyle::Success,
-        ButtonStyle::Primary,
-        ButtonStyle::Danger,
-    ];
-    let buttons: Vec<CreateButton> = labels
-        .iter()
-        .zip(styles)
-        .enumerate()
-        .map(|(i, (label, style))| {
-            CreateButton::new(format!("apv:{}:{internal_chat_id}:{chat_type_code}", i + 1))
-                .label(label.clone())
-                .style(style)
-        })
-        .collect();
-    let message = CreateMessage::new()
-        .content(crate::messages::approval_buttons_hint(lang))
-        .components(vec![CreateActionRow::Buttons(buttons)]);
-    if let Err(e) = discord_channel.send_message(&ctx.http, message).await {
-        warn!("Discord: approval buttons send failed: {e}");
-    }
-}
-
-/// Split and send long messages (Discord limit is 2000 chars).
-/// Returns `true` if every chunk was delivered.
-async fn send_discord_response(ctx: &Context, channel_id: ChannelId, text: &str) -> bool {
-    const MAX_LEN: usize = 2000;
-
-    if text.len() <= MAX_LEN {
-        return match channel_id.say(&ctx.http, text).await {
-            Ok(_) => true,
-            Err(e) => {
-                warn!("Discord: send failed: {e}");
-                false
-            }
-        };
-    }
-
-    let mut all_ok = true;
-    let mut remaining = text;
-    while !remaining.is_empty() {
-        let chunk_len = if remaining.len() <= MAX_LEN {
-            remaining.len()
-        } else {
-            let boundary = floor_char_boundary(remaining, MAX_LEN.min(remaining.len()));
-            remaining[..boundary].rfind('\n').unwrap_or(boundary)
-        };
-
-        let chunk = &remaining[..chunk_len];
-        if let Err(e) = channel_id.say(&ctx.http, chunk).await {
-            warn!("Discord: chunk send failed: {e}");
-            all_ok = false;
-        }
-        remaining = &remaining[chunk_len..];
-
-        if remaining.starts_with('\n') {
-            remaining = &remaining[1..];
-        }
-    }
-    all_ok
 }
 
 async fn run_discord_client(
@@ -1156,32 +862,281 @@ pub async fn start_discord_bot(
     }
 }
 
+/// Contract-test fixture: a sample platform event run through this channel's
+/// own translation (see `channels/contract_tests.rs`).
+#[cfg(test)]
+pub(crate) fn contract_inbound(
+    sample: &crate::channels::contract_tests::ContractSample,
+) -> Option<InboundMessage> {
+    let runtime = DiscordRuntimeContext {
+        channel_name: "discord".into(),
+        allowed_channels: Vec::new(),
+        no_mention: false,
+        bot_username: crate::channels::contract_tests::BOT_NAME.into(),
+        model: None,
+    };
+    Some(translate_discord_message(
+        &runtime,
+        DiscordInbound {
+            channel_id: if sample.group { 7_000_001 } else { 7_000_002 },
+            message_id: u64::from(sample.seq),
+            author_id: 4242,
+            author_name: "alice".into(),
+            text: sample.text.clone(),
+            in_guild: sample.group,
+            mentions_bot: sample.mention,
+            timestamp_ms: sample.timestamp_ms,
+            reply_quote: None,
+            voice: false,
+        },
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::channels::inbound::{approval_buttons, parse_approval_button_id};
 
-    #[tokio::test]
-    async fn test_discord_plugin_slash_dispatch_helper() {
-        let root = std::env::temp_dir().join(format!("mc_dc_plugin_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(
-            root.join("plugin.yaml"),
-            r#"
-name: dcplug
-enabled: true
-commands:
-  - command: /dcplug
-    response: "discord-ok"
-"#,
-        )
-        .unwrap();
+    fn runtime(no_mention: bool) -> DiscordRuntimeContext {
+        DiscordRuntimeContext {
+            channel_name: "discord.ops".to_string(),
+            allowed_channels: Vec::new(),
+            no_mention,
+            bot_username: "clawbot".to_string(),
+            model: None,
+        }
+    }
 
+    fn event(in_guild: bool, mentions_bot: bool) -> DiscordInbound {
+        DiscordInbound {
+            channel_id: 1122334455,
+            message_id: 987654321,
+            author_id: 42,
+            author_name: "alice".to_string(),
+            text: "hello".to_string(),
+            in_guild,
+            mentions_bot,
+            timestamp_ms: 1_700_000_000_000,
+            reply_quote: None,
+            voice: false,
+        }
+    }
+
+    #[test]
+    fn adapter_declares_the_table_capabilities() {
+        let adapter = DiscordAdapter::new("discord".into(), "token".into());
+        assert_eq!(adapter.capabilities(), capabilities::DISCORD.capabilities);
+        assert_eq!(
+            capabilities::DISCORD.capabilities.max_text_len,
+            Some(DISCORD_MAX_LEN)
+        );
+    }
+
+    #[test]
+    fn translate_direct_message() {
+        let msg = translate_discord_message(&runtime(false), event(false, false));
+        assert_eq!(msg.channel, "discord.ops");
+        assert_eq!(msg.external_chat_id, "1122334455");
+        assert_eq!(msg.chat_kind, ConversationKind::Private);
+        assert_eq!(msg.db_chat_type, "discord");
+        assert_eq!(msg.chat_title.as_deref(), Some("discord-1122334455"));
+        assert_eq!(msg.sender_id.as_deref(), Some("42"));
+        assert_eq!(msg.sender_name, "alice");
+        assert_eq!(msg.message_id, "987654321");
+        assert_eq!(msg.timestamp_ms, Some(1_700_000_000_000));
+        assert_eq!(msg.text, "hello");
+        assert!(msg.images.is_empty() && msg.attachments.is_empty());
+        assert!(msg.addressed);
+        assert_eq!(msg.thread, None);
+        assert!(!msg.voice);
+        assert_eq!(msg.fallback_chat_id, Some(1122334455));
+        assert_eq!(msg.bot_username, "clawbot");
+    }
+
+    #[test]
+    fn translate_server_message_is_addressed_only_by_mention_or_no_mention() {
+        let msg = translate_discord_message(&runtime(false), event(true, false));
+        assert_eq!(msg.chat_kind, ConversationKind::Group);
+        assert_eq!(msg.db_chat_type, "discord");
+        assert!(!msg.addressed);
+
+        assert!(translate_discord_message(&runtime(false), event(true, true)).addressed);
+        assert!(translate_discord_message(&runtime(true), event(true, false)).addressed);
+    }
+
+    #[test]
+    fn translate_carries_the_reply_quote_and_the_voice_flag() {
+        let mut ev = event(true, true);
+        ev.reply_quote = Some(ReplyQuote {
+            author: Some("bob".to_string()),
+            text: "the plan".to_string(),
+        });
+        ev.voice = true;
+        let msg = translate_discord_message(&runtime(false), ev);
+        // The pipeline adds the quote prefix; the text is left alone here.
+        assert_eq!(msg.text, "hello");
+        let quote = msg.reply_quote.expect("quote");
+        assert_eq!(quote.author.as_deref(), Some("bob"));
+        assert_eq!(quote.text, "the plan");
+        assert!(msg.voice);
+    }
+
+    #[test]
+    fn allow_list_filters_channels() {
+        assert!(channel_allowed(&[], 7));
+        assert!(channel_allowed(&[5, 7], 7));
+        assert!(!channel_allowed(&[5], 7));
+    }
+
+    #[test]
+    fn transcripts_follow_the_message_text() {
+        let t = ["[voice message from a]: hi".to_string()];
+        assert_eq!(
+            text_with_transcripts("  ", &t),
+            "[voice message from a]: hi"
+        );
+        assert_eq!(
+            text_with_transcripts(" note ", &t),
+            "note\n\n[voice message from a]: hi"
+        );
+    }
+
+    #[test]
+    fn split_keeps_a_short_reply_whole() {
+        assert_eq!(split_discord_text("hello\nworld"), ["hello\nworld"]);
+        assert!(split_discord_text("").is_empty());
+    }
+
+    #[test]
+    fn split_breaks_at_the_last_newline_within_the_limit() {
+        let first = "a".repeat(1500);
+        let second = "b".repeat(1500);
+        let text = format!("{first}\n{second}");
+        assert_eq!(split_discord_text(&text), [first.as_str(), second.as_str()]);
+    }
+
+    #[test]
+    fn split_hard_cuts_on_a_char_boundary_and_never_yields_an_empty_part() {
+        // 3-byte characters: 2000 is not a boundary, 1998 is.
+        let text = "界".repeat(700);
+        let parts = split_discord_text(&text);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].len(), 1998);
+        assert_eq!(parts.concat(), text);
+
+        // A blank line straddling the limit leaves a tail that starts with a
+        // newline and has no other one to break at. That used to produce an
+        // empty part, which Discord rejects.
+        let text = format!("{}\n\n{}", "a".repeat(1999), "b".repeat(2100));
+        let parts = split_discord_text(&text);
+        let lengths: Vec<usize> = parts.iter().map(|p| p.len()).collect();
+        assert_eq!(lengths, [1999, 2000, 100]);
+    }
+
+    #[test]
+    fn buttons_body_is_one_action_row_with_the_button_ids() {
+        let buttons = approval_buttons(
+            crate::config::UserMessageLanguage::default(),
+            77,
+            ConversationKind::Group,
+        );
+        let body = buttons_body("Choose", &buttons);
+        assert_eq!(body["content"], "Choose");
+        assert_eq!(body["components"].as_array().unwrap().len(), 1);
+        assert_eq!(body["components"][0]["type"], 1);
+        let row = body["components"][0]["components"].as_array().unwrap();
+        assert_eq!(row.len(), 3);
+        let ids: Vec<&str> = row
+            .iter()
+            .map(|b| b["custom_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["apv:1:77:g", "apv:2:77:g", "apv:3:77:g"]);
+        let styles: Vec<u64> = row.iter().map(|b| b["style"].as_u64().unwrap()).collect();
+        assert_eq!(styles, [3, 1, 4]);
+        for (button, sent) in row.iter().zip(&buttons) {
+            assert_eq!(button["type"], 2);
+            assert_eq!(button["label"], sent.label.as_str());
+        }
+    }
+
+    #[test]
+    fn interaction_ack_updates_the_message_and_removes_the_buttons() {
+        assert_eq!(
+            interaction_ack_body("Approved"),
+            json!({ "type": 7, "data": { "content": "Approved", "components": [] } })
+        );
+    }
+
+    #[test]
+    fn callback_token_round_trips() {
+        let raw = interaction_callback_token(123456789, "aW50:ZXJh.Y3Rpb24");
+        assert_eq!(raw, "123456789:aW50:ZXJh.Y3Rpb24");
+        assert_eq!(
+            parse_interaction_callback_token(&raw),
+            Some(("123456789", "aW50:ZXJh.Y3Rpb24"))
+        );
+        assert_eq!(parse_interaction_callback_token("no-separator"), None);
+        assert_eq!(parse_interaction_callback_token("abc:token"), None);
+        assert_eq!(parse_interaction_callback_token("123:"), None);
+        assert_eq!(parse_interaction_callback_token(":token"), None);
+    }
+
+    #[test]
+    fn button_tap_hands_the_custom_id_back_verbatim() {
+        let tap = discord_button_tap(
+            &runtime(false),
+            "apv:2:77:g",
+            "alice",
+            1122334455,
+            555,
+            999,
+            "tok",
+        );
+        assert_eq!(tap.channel, "discord.ops");
+        assert_eq!(tap.button_id, "apv:2:77:g");
+        assert_eq!(
+            parse_approval_button_id(&tap.button_id),
+            Some((2, 77, ConversationKind::Group))
+        );
+        assert_eq!(tap.clicker_name, "alice");
+        assert_eq!(tap.handle.external_chat_id, "1122334455");
+        assert_eq!(tap.handle.message_id.as_deref(), Some("555"));
+        assert_eq!(tap.handle.callback_token.as_deref(), Some("999:tok"));
+        assert_eq!(tap.thread, None);
+        assert_eq!(tap.bot_username, "clawbot");
+    }
+
+    #[test]
+    fn descriptor_builds_one_runtime_per_account() {
         let mut cfg = crate::config::Config::test_defaults();
-        cfg.plugins.enabled = true;
-        cfg.plugins.dir = Some(root.to_string_lossy().to_string());
-
-        let out = maybe_plugin_slash_response(&cfg, "/dcplug", 1, "discord").await;
-        assert_eq!(out.as_deref(), Some("discord-ok"));
-        let _ = std::fs::remove_dir_all(root);
+        cfg.channels.insert(
+            "discord".to_string(),
+            serde_yaml::from_str(
+                r#"
+default_account: main
+accounts:
+  main:
+    bot_token: token-main
+    model: "  gpt-test  "
+  ops:
+    bot_token: token-ops
+    bot_username: opsbot
+  off:
+    bot_token: token-off
+    enabled: false
+"#,
+            )
+            .unwrap(),
+        );
+        let runtimes = DESCRIPTOR.build(&cfg).expect("build");
+        let names: Vec<&str> = runtimes.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["discord", "discord.ops"]);
+        assert_eq!(runtimes[0].adapter.name(), "discord");
+        assert_eq!(runtimes[0].model.as_deref(), Some("gpt-test"));
+        assert_eq!(runtimes[1].model, None);
+        assert_eq!(
+            runtimes[1].summary,
+            "Discord bot adapter 'discord.ops' as @opsbot"
+        );
     }
 }
