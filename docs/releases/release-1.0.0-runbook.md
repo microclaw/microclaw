@@ -345,7 +345,8 @@ commit and push.
 The script uses the commit the tag points at, leaves the notes of an existing release
 alone, removes only MicroClaw's own casks from the shared tap, and can be re-run (it
 commits nothing when the formula is already current). It resets `tmp/homebrew-tap` itself.
-Never use `scripts/release_homebrew.sh` for this: it bumps the patch version and pushes.
+`scripts/release_homebrew.sh` (and `deploy.sh`, which calls it) is retired and now only
+prints a pointer to this runbook: it used to bump the patch version and push to `main`.
 
 Check, on a Mac:
 

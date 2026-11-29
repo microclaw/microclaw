@@ -104,6 +104,10 @@ fi
 manifest_version_at() {
   local commit="$1"
   local path="$2"
+  if ! git cat-file -e "$commit:$path" 2>/dev/null; then
+    echo "$path does not exist in $commit: the release commit must have the Server package at the repository root and the library in crates/microclaw" >&2
+    return 1
+  fi
   git show "$commit:$path" | awk '
     /^\[package\][[:space:]]*$/ { in_package = 1; next }
     /^\[/ { in_package = 0 }
