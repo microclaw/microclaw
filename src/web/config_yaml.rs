@@ -93,8 +93,6 @@ pub(crate) fn is_sensitive_config_key(key: &str) -> bool {
         "openai_api_key",
         "embedding_api_key",
         "shared_tokens",
-        "telegram_bot_token",
-        "discord_bot_token",
         "bot_token",
         "app_token",
         "token",
@@ -227,11 +225,7 @@ pub(crate) fn keep_absent_secrets(request: &mut serde_json::Value, stored: &serd
 pub(crate) fn is_id_list_key(key: &str) -> bool {
     matches!(
         key,
-        "allowed_channels"
-            | "discord_allowed_channels"
-            | "allowed_groups"
-            | "allowed_user_ids"
-            | "control_chat_ids"
+        "allowed_channels" | "allowed_groups" | "allowed_user_ids" | "control_chat_ids"
     )
 }
 
@@ -399,8 +393,6 @@ mod tests {
     #[test]
     fn test_redact_config_emits_id_lists_as_strings() {
         let mut cfg = test_config_template();
-        cfg.discord_allowed_channels = vec![1234567890123456789];
-        cfg.allowed_groups = vec![-1001234567890];
         cfg.control_chat_ids = vec![42];
         cfg.channels.insert(
             "discord".to_string(),
@@ -415,11 +407,6 @@ mod tests {
             serde_yaml::from_str("allowed_groups: [-100123]\nallowed_user_ids: [7]\n").unwrap(),
         );
         let redacted = redact_config(&cfg);
-        assert_eq!(
-            redacted["discord_allowed_channels"],
-            json!(["1234567890123456789"])
-        );
-        assert_eq!(redacted["allowed_groups"], json!(["-1001234567890"]));
         assert_eq!(redacted["control_chat_ids"], json!(["42"]));
         assert_eq!(
             redacted["channels"]["discord"]["allowed_channels"],

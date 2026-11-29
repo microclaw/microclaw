@@ -205,11 +205,7 @@ pub(crate) struct UpdateConfigRequest {
     pub(crate) working_dir_isolation: Option<WorkingDirIsolation>,
     pub(crate) high_risk_tool_user_confirmation_required: Option<bool>,
 
-    pub(crate) telegram_bot_token: Option<String>,
-    pub(crate) bot_username: Option<String>,
     pub(crate) telegram_bot_username: Option<String>,
-    pub(crate) discord_bot_token: Option<String>,
-    pub(crate) discord_allowed_channels: Option<Vec<u64>>,
     pub(crate) discord_bot_username: Option<String>,
     pub(crate) slack_bot_username: Option<String>,
     pub(crate) feishu_bot_username: Option<String>,

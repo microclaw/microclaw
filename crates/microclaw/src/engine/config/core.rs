@@ -102,7 +102,10 @@ pub struct Config {
     pub model: String,
     #[serde(default)]
     pub provider_presets: HashMap<String, LlmProviderProfile>,
-    #[serde(default)]
+    /// Run-time view: every preset by alias (`provider_presets` is copied in
+    /// at load). As a config key it is the 0.31 name of `provider_presets`,
+    /// read only from a file without `version` and never written.
+    #[serde(default, skip_serializing)]
     pub llm_providers: HashMap<String, LlmProviderProfile>,
     #[serde(default)]
     pub llm_base_url: Option<String>,
@@ -447,14 +450,17 @@ pub struct Config {
     /// `<data_dir>/backups/` (the newest N; at least 1).
     #[serde(default = "default_upgrade_backup_keep")]
     pub upgrade_backup_keep: usize,
-    #[serde(default)]
+    // 0.31 flat keys, now `channels.discord.*`: read only from a file
+    // without `version` (see `versioning::MOVED_KEYS`), never written.
+    #[serde(default, skip_serializing)]
     pub discord_bot_token: Option<String>,
     #[serde(
         default,
+        skip_serializing,
         deserialize_with = "crate::engine::config_persistence::deserialize_u64_id_list"
     )]
     pub discord_allowed_channels: Vec<u64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub discord_no_mention: bool,
     #[serde(default = "default_allow_group_slash_without_mention")]
     pub allow_group_slash_without_mention: bool,
@@ -622,12 +628,14 @@ pub struct Config {
     #[serde(default)]
     pub channels: HashMap<String, serde_yaml::Value>,
 
-    // --- Legacy channel fields (deprecated, use `channels:` instead) ---
-    #[serde(default = "default_telegram_bot_token")]
+    // --- 0.31 flat channel keys, now `channels.<name>.*` ---
+    // Read only from a file without `version` so `upgrade --migrate` can
+    // rewrite it (see `versioning::MOVED_KEYS`); never written.
+    #[serde(default = "default_telegram_bot_token", skip_serializing)]
     pub telegram_bot_token: String,
-    #[serde(default = "default_bot_username")]
+    #[serde(default = "default_bot_username", skip_serializing)]
     pub bot_username: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub allowed_groups: Vec<i64>,
 }
 
@@ -2499,6 +2507,11 @@ pub(crate) fn known_top_level_config_keys() -> Option<std::collections::BTreeSet
     ] {
         known.insert(k.to_string());
     }
+    // The 0.31 flat channel keys: read from a file without `version`,
+    // refused by name in a `version: 1` file, never written.
+    for moved in super::versioning::MOVED_KEYS {
+        known.insert(moved.path.to_string());
+    }
     // Still deserialized into the struct (it holds the resolved zone at run
     // time) but no longer an input key: see `versioning::REMOVED_KEYS`.
     known.remove("timezone");
@@ -2801,7 +2814,11 @@ voice_transcription_command: "whisper-mlx --file {file}"
         let config = test_config();
         let yaml = serde_yaml::to_string(&config).unwrap();
         let parsed: Config = serde_yaml::from_str(&yaml).unwrap();
-        assert_eq!(parsed.telegram_bot_token, "tok");
+        // The 0.31 flat channel keys are input-only: never written back.
+        for moved in crate::engine::config::versioning::MOVED_KEYS {
+            assert!(!yaml.contains(&format!("\n{}:", moved.path)), "{yaml}");
+        }
+        assert_eq!(parsed.telegram_bot_token, "");
         assert_eq!(parsed.max_tokens, 8192);
         assert_eq!(parsed.llm_provider, "anthropic");
     }
@@ -3548,7 +3565,7 @@ discord_allowed_channels: [111, 222]
     fn known_top_level_keys_produce_no_warnings() {
         // A spread of real keys: plain fields, a nested struct, the flattened
         // clawhub_* keys, and the keys that are never serialized.
-        let yaml = "version: 1\napi_key: k\ntelegram_bot_token: t\nclawhub_registry: https://x\n\
+        let yaml = "version: 1\napi_key: k\ncontrol_chat_ids: [1]\nclawhub_registry: https://x\n\
 override_timezone: UTC\nsandbox:\n  no_network: true\nextra_skills_dirs: []\n\
 task_failure_fallback_chat_id: 7\n";
         let warnings = unknown_top_level_key_warnings(&mapping_of(yaml));

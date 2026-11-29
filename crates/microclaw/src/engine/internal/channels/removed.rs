@@ -7,7 +7,7 @@ pub const REMOVED_CHANNELS: &[&str] = &[
 ];
 
 pub const MIGRATION_DOC: &str =
-    "https://microclaw.ai/docs/channel-setup-webhook#migrating-from-the-removed-channels";
+    "https://microclaw.org/docs/channel-setup-webhook#migrating-from-the-removed-channels";
 
 /// The error shown for a config that still has a removed channel section.
 pub fn removed_channel_message(name: &str) -> String {

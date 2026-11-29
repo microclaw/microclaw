@@ -101,11 +101,52 @@ In-code migrations older than 0.31 that are gone with them:
   skills directory (both date from February 2026; a 0.31 data directory
   already has the new layout).
 
-Still accepted in 1.0 (not removed): the flat channel keys
-`telegram_bot_token`, `bot_username`, `allowed_groups`, `discord_bot_token`,
-`discord_allowed_channels`, `discord_no_mention`, and `llm_providers` /
-`channels.<name>.llm_provider`. Prefer `channels.<name>.*` and
-`provider_presets` in new configs.
+The 0.31 flat channel keys moved into their sections. A file **without**
+`version` (a 0.31 file) still loads them, so an unmigrated install keeps
+running; a `version: 1` file that has one is refused with the replacement
+named. `--migrate` moves them, and the setup wizard, the Web console and
+`PUT /api/v1/config` read and write only the nested form (the API answers
+`400` for a flat field and names the nested one):
+
+| 0.31 key | 1.0 | What `--migrate` does |
+|---|---|---|
+| `telegram_bot_token` | `channels.telegram.bot_token` | Moves the value. |
+| `allowed_groups` | `channels.telegram.allowed_groups` | Moves the value. |
+| `discord_bot_token` | `channels.discord.bot_token` | Moves the value. |
+| `discord_allowed_channels` | `channels.discord.allowed_channels` | Moves the value. |
+| `discord_no_mention` | `channels.discord.no_mention` | Moves the value. |
+| `bot_username` | `channels.<name>.bot_username` | Copies it to every channel (and channel account) that has no name of its own — it was the default for all of them — then removes it. |
+| `llm_providers` | `provider_presets` | Renames the section; an alias already in `provider_presets` wins key by key. |
+| `channels.<name>.llm_provider` (also under `accounts.<id>`) | `channels.<name>.provider_preset` | Renames the key. |
+
+0.31 used the flat Telegram and Discord keys only while `channels:` was
+empty. So with an empty `channels:` the new sections are written
+`enabled: true` (nothing changes); with a non-empty one a flat token was not
+in effect and its section is written `enabled: false` — set it to `true` to
+use it. A flat key without its token (for example `allowed_groups` with no
+`telegram_bot_token`) did nothing and is deleted. Before and after:
+
+```yaml
+# 0.31
+telegram_bot_token: "123:abc"
+bot_username: "my_bot"
+allowed_groups: [-1001234567890]
+llm_providers:
+  fast: { provider: openai, model: gpt-4o-mini }
+
+# 1.0 (after `microclaw upgrade --migrate`)
+version: 1
+provider_presets:
+  fast: { provider: openai, model: gpt-4o-mini }
+channels:
+  telegram:
+    enabled: true
+    bot_token: "123:abc"
+    allowed_groups: [-1001234567890]
+    bot_username: "my_bot"
+  web:
+    bot_username: "my_bot"
+```
 
 ### Unknown config keys {#unknown-config-keys}
 
