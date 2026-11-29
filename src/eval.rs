@@ -18,7 +18,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use microclaw_core::llm_types::{ContentBlock, Message, MessageContent};
+use microclaw::protocol::llm_types::{ContentBlock, Message, MessageContent};
 use serde::{Deserialize, Serialize};
 
 /// Result of a single named check within a fixture.
@@ -369,7 +369,7 @@ pub fn run_eval(path: &str, thresholds: &EvalThresholds, json: bool) -> Result<i
 #[cfg(test)]
 mod tests {
     use super::*;
-    use microclaw_core::llm_types::ContentBlock;
+    use microclaw::protocol::llm_types::ContentBlock;
 
     fn assistant_text(t: &str) -> Message {
         Message {

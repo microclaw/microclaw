@@ -11,7 +11,7 @@ pub mod setup;
 pub mod tls;
 pub mod web;
 
-pub use microclaw_engine::{
+pub use microclaw::engine::{
     a2a, acp_subagent, agent_engine, alerts, chat_commands, chat_turn_queue, checkpoint, clawhub,
     codex_auth, completion_contract, config, config_persistence, context_references, embedding,
     headless, hooks, http_client, learning_foundry, llm, mcp, memory_backend, memory_service,
@@ -26,18 +26,18 @@ pub const EMBEDDED_WEB_UI_ENABLED: bool = cfg!(feature = "embedded-web-ui");
 
 pub use channels::discord;
 pub use channels::telegram;
-pub use microclaw_core::error;
-pub use microclaw_core::llm_types;
-pub use microclaw_core::text;
-pub use microclaw_engine::builtin_skills;
-pub use microclaw_engine::channel;
-pub use microclaw_engine::channel_adapter;
-pub use microclaw_engine::logging;
-pub use microclaw_engine::storage::db;
-pub use microclaw_engine::storage::memory;
-pub use microclaw_engine::storage::memory_quality;
-pub use microclaw_engine::tool_runtime::sandbox;
-pub use microclaw_engine::transcribe;
+pub use microclaw::engine::builtin_skills;
+pub use microclaw::engine::channel;
+pub use microclaw::engine::channel_adapter;
+pub use microclaw::engine::logging;
+pub use microclaw::engine::storage::db;
+pub use microclaw::engine::storage::memory;
+pub use microclaw::engine::storage::memory_quality;
+pub use microclaw::engine::tool_runtime::sandbox;
+pub use microclaw::engine::transcribe;
+pub use microclaw::protocol::error;
+pub use microclaw::protocol::llm_types;
+pub use microclaw::protocol::text;
 
 #[cfg(test)]
 pub mod test_support {

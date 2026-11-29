@@ -228,7 +228,7 @@ impl EventTap {
                         ..
                     } => {
                         if let Some(cb) = on_diff.as_ref() {
-                            cb(microclaw_core::diff::format_diff_chat_message(
+                            cb(microclaw::protocol::diff::format_diff_chat_message(
                                 path, diff, *added, *removed,
                             ))
                             .await;
@@ -359,7 +359,7 @@ pub fn progress_updates_settings(
 
 /// User-facing acknowledgement text for a `MidTurnInjection` event.
 ///
-/// Kept here (rather than `microclaw-core::text`) because it is only used by
+/// Kept here (rather than `microclaw::protocol::text`) because it is only used by
 /// channel-side progress acks today. If more channels grow localized copy this
 /// can move into a shared `text` module.
 pub fn mid_turn_injection_ack_text(count: usize) -> String {

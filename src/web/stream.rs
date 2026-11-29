@@ -629,7 +629,7 @@ pub(super) async fn api_run_cancel(
     let (signalled, _) = chat_abort::abort_chat_run_by_id(&run_id, &session_key).await;
     let mut aborted_runs = 0;
     if let Ok(chat_id) = resolve_chat_id_for_session_key_read(&state, &session_key).await {
-        aborted_runs = microclaw_engine::run_control::abort_runs("web", chat_id).await;
+        aborted_runs = microclaw::engine::run_control::abort_runs("web", chat_id).await;
     }
     let aborted = signalled || aborted_runs > 0;
     audit_log(

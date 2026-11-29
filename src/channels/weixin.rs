@@ -26,10 +26,10 @@ use crate::chat_commands::{handle_chat_command, is_slash_command, unknown_comman
 use crate::config::Config;
 use crate::runtime::AppState;
 use crate::setup_def::{ChannelFieldDef, DynamicChannelDef};
-use microclaw_core::text::split_text;
-use microclaw_engine::channel::{deliver_and_store_bot_message, ConversationKind};
-use microclaw_engine::channel_adapter::ChannelAdapter;
-use microclaw_engine::storage::db::{call_blocking, StoredMessage};
+use microclaw::engine::channel::{deliver_and_store_bot_message, ConversationKind};
+use microclaw::engine::channel_adapter::ChannelAdapter;
+use microclaw::engine::storage::db::{call_blocking, StoredMessage};
+use microclaw::protocol::text::split_text;
 
 const CHANNEL_KEY: &str = "weixin";
 /// Max bytes per outbound Weixin text item. The ilink `sendmessage` API
@@ -1562,7 +1562,9 @@ fn summarize_weixin_item(item: &WeixinWebhookMessageItem) -> Option<String> {
                 } else {
                     Some(reference.display_name.trim())
                 };
-                if let Some(prefix) = microclaw_core::text::quoted_context_prefix(author, excerpt) {
+                if let Some(prefix) =
+                    microclaw::protocol::text::quoted_context_prefix(author, excerpt)
+                {
                     return Some(format!("{prefix}{text}"));
                 }
             }
@@ -2996,7 +2998,7 @@ mod tests {
     use crate::config::Config;
     use axum::http::{HeaderMap, HeaderValue};
     use axum::{routing::get, Router};
-    use microclaw_engine::channel_adapter::ChannelAdapter;
+    use microclaw::engine::channel_adapter::ChannelAdapter;
 
     fn unique_temp_dir() -> PathBuf {
         let root = std::env::temp_dir().join(format!("mc_weixin_test_{}", uuid::Uuid::new_v4()));

@@ -20,10 +20,10 @@ use crate::chat_commands::{handle_chat_command, is_slash_command, unknown_comman
 use crate::chat_turn_queue::PendingMessage;
 use crate::runtime::AppState;
 use crate::setup_def::{ChannelFieldDef, DynamicChannelDef};
-use microclaw_engine::channel::ConversationKind;
-use microclaw_engine::channel_adapter::ChannelAdapter;
-use microclaw_engine::storage::db::call_blocking;
-use microclaw_engine::storage::db::StoredMessage;
+use microclaw::engine::channel::ConversationKind;
+use microclaw::engine::channel_adapter::ChannelAdapter;
+use microclaw::engine::storage::db::call_blocking;
+use microclaw::engine::storage::db::StoredMessage;
 
 type WsSink = Arc<
     tokio::sync::Mutex<
@@ -35,7 +35,7 @@ type WsSink = Arc<
         >,
     >,
 >;
-use microclaw_core::text::split_text;
+use microclaw::protocol::text::split_text;
 
 pub const SETUP_DEF: DynamicChannelDef = DynamicChannelDef {
     name: "feishu",

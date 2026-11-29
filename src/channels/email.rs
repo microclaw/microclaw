@@ -17,10 +17,10 @@ use crate::channels::startup_guard::{
 use crate::chat_commands::{handle_chat_command, is_slash_command, unknown_command_response};
 use crate::runtime::AppState;
 use crate::setup_def::{ChannelFieldDef, DynamicChannelDef};
-use microclaw_core::text::split_text;
-use microclaw_engine::channel::ConversationKind;
-use microclaw_engine::channel_adapter::ChannelAdapter;
-use microclaw_engine::storage::db::{call_blocking, StoredMessage};
+use microclaw::engine::channel::ConversationKind;
+use microclaw::engine::channel_adapter::ChannelAdapter;
+use microclaw::engine::storage::db::{call_blocking, StoredMessage};
+use microclaw::protocol::text::split_text;
 
 pub const SETUP_DEF: DynamicChannelDef = DynamicChannelDef {
     name: "email",

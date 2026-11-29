@@ -25,11 +25,11 @@ use crate::chat_commands::{handle_chat_command, is_slash_command, unknown_comman
 use crate::chat_turn_queue::PendingMessage;
 use crate::runtime::AppState;
 use crate::tools::ToolAuthContext;
-use microclaw_core::text::{floor_char_boundary, split_text};
-use microclaw_engine::channel::ConversationKind;
-use microclaw_engine::channel_adapter::ChannelAdapter;
-use microclaw_engine::storage::db::call_blocking;
-use microclaw_engine::storage::db::StoredMessage;
+use microclaw::engine::channel::ConversationKind;
+use microclaw::engine::channel_adapter::ChannelAdapter;
+use microclaw::engine::storage::db::call_blocking;
+use microclaw::engine::storage::db::StoredMessage;
+use microclaw::protocol::text::{floor_char_boundary, split_text};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct DiscordAccountConfig {
@@ -522,7 +522,7 @@ impl EventHandler for Handler {
         // terse follow-ups keep their referent (see telegram.rs counterpart).
         if !voice_inbound {
             if let Some(referenced) = msg.referenced_message.as_deref() {
-                if let Some(prefix) = microclaw_core::text::quoted_context_prefix(
+                if let Some(prefix) = microclaw::protocol::text::quoted_context_prefix(
                     Some(&referenced.author.name),
                     &referenced.content,
                 ) {

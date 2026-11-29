@@ -2262,7 +2262,7 @@ mod tests {
                 "0 0 8 * * *",
                 "2099-01-01T08:00:00Z",
             )?;
-            Ok::<(), microclaw_core::error::MicroClawError>(())
+            Ok::<(), microclaw::protocol::error::MicroClawError>(())
         })
         .await
         .unwrap();
@@ -2290,7 +2290,7 @@ mod tests {
         let (session, messages, tasks_len) = call_blocking(db, move |d| {
             Ok::<
                 (Option<(String, String)>, Vec<StoredMessage>, usize),
-                microclaw_core::error::MicroClawError,
+                microclaw::protocol::error::MicroClawError,
             >((
                 d.load_session(4242)?,
                 d.get_recent_messages(4242, 10)?,

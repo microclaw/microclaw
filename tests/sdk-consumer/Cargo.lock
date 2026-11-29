@@ -2261,21 +2261,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "microclaw-core"
-version = "0.32.0"
-dependencies = [
- "once_cell",
- "regex",
- "reqwest 0.12.28",
- "rusqlite",
- "serde",
- "serde_json",
- "similar",
- "thiserror 2.0.20",
-]
-
-[[package]]
-name = "microclaw-engine"
+name = "microclaw"
 version = "0.32.0"
 dependencies = [
  "agent-client-protocol",
@@ -2294,8 +2280,8 @@ dependencies = [
  "include_dir",
  "libc",
  "md5",
- "microclaw-core",
  "native-tls",
+ "once_cell",
  "opentelemetry 0.30.0",
  "opentelemetry-appender-tracing",
  "opentelemetry-otlp",
@@ -2315,6 +2301,7 @@ dependencies = [
  "serde_yaml",
  "sha2 0.10.9",
  "shellexpand",
+ "similar",
  "thiserror 2.0.20",
  "tokio",
  "tokio-native-tls",
@@ -2334,21 +2321,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "microclaw-sdk"
-version = "0.32.0"
-dependencies = [
- "microclaw-core",
- "microclaw-engine",
- "serde_json",
- "thiserror 2.0.20",
-]
-
-[[package]]
-name = "microclaw-sdk-consumer-smoke"
+name = "microclaw-consumer-smoke"
 version = "0.0.0"
 dependencies = [
  "async-trait",
- "microclaw-sdk",
+ "microclaw",
  "tokio",
 ]
 

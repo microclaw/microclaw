@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::web::{middleware::AuthScope, require_scope, WebState};
-use microclaw_engine::storage::db::{call_blocking, ScheduledTask};
+use microclaw::engine::storage::db::{call_blocking, ScheduledTask};
 
 #[derive(Debug, Deserialize)]
 pub struct ListTasksQuery {
@@ -114,7 +114,7 @@ pub async fn api_task_runs(
     let (task, logs) = call_blocking(state.app_state.db.clone(), move |db| {
         let task = db.get_scheduled_task(task_id)?;
         let logs = db.get_task_run_logs(task_id, 50)?;
-        Ok::<_, microclaw_core::error::MicroClawError>((task, logs))
+        Ok::<_, microclaw::protocol::error::MicroClawError>((task, logs))
     })
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -171,7 +171,7 @@ pub async fn api_task_action(
     let action_for_db = action.clone();
     let outcome = call_blocking(state.app_state.db.clone(), move |db| {
         let Some(task) = db.get_scheduled_task(task_id)? else {
-            return Ok::<_, microclaw_core::error::MicroClawError>(None);
+            return Ok::<_, microclaw::protocol::error::MicroClawError>(None);
         };
         match validate_transition(&task.status, &action_for_db) {
             Ok(new_status) => {

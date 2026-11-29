@@ -1,7 +1,7 @@
 #[cfg(any(feature = "standard", feature = "full"))]
 use async_trait::async_trait;
 #[cfg(any(feature = "standard", feature = "full"))]
-use microclaw_sdk::{
+use microclaw::{
     AgentProfile, ExecutionContext, ExecutionResult, MicroClaw, RunExecutor, RunRequest, Runtime,
     RuntimeError,
 };
@@ -24,9 +24,9 @@ impl RunExecutor for ConsumerExecutor {
 
 #[cfg(feature = "minimal")]
 fn main() {
-    let request = microclaw_sdk::RunRequest::new("hello");
+    let request = microclaw::RunRequest::new("hello");
     assert_eq!(request.prompt, "hello");
-    assert!(microclaw_sdk::WORKER_PROTOCOL_VERSION > 0);
+    assert!(microclaw::WORKER_PROTOCOL_VERSION > 0);
 }
 
 #[cfg(any(feature = "standard", feature = "full"))]
@@ -44,9 +44,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     #[cfg(feature = "full")]
     {
-        let _config = microclaw_sdk::FullRuntimeConfig::new("anthropic", "model", "key")
+        let _config = microclaw::FullRuntimeConfig::new("anthropic", "model", "key")
             .base_url("https://example.com");
-        let _transport = microclaw_sdk::WebSocketWorkerTransport::new("wss://example.com/worker")
+        let _transport = microclaw::WebSocketWorkerTransport::new("wss://example.com/worker")
             .bearer_token("token");
     }
     Ok(())

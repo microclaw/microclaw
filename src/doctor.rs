@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::config::{Config, SandboxBackend, SandboxMode};
 use crate::mcp::McpConfig;
-use microclaw_engine::tool_runtime::sandbox::{
+use microclaw::engine::tool_runtime::sandbox::{
     runtime_available_for_backend, selected_runtime_cli,
 };
 
@@ -206,7 +206,7 @@ pub fn run_cli(args: &[String]) -> anyhow::Result<()> {
 
 fn build_delivery_report() -> anyhow::Result<DoctorReport> {
     let config = Config::load()?;
-    let db = microclaw_engine::storage::db::Database::new(&config.runtime_data_dir())?;
+    let db = microclaw::engine::storage::db::Database::new(&config.runtime_data_dir())?;
     let health = db.outbound_delivery_health()?;
     let mut report = DoctorReport::new();
 
@@ -1614,7 +1614,7 @@ fn check_docker_runtime(report: &mut DoctorReport) {
         SandboxBackend::Docker => &["docker"],
         SandboxBackend::Podman => &["podman"],
         SandboxBackend::Local => {
-            let detected = microclaw_engine::tool_runtime::local_sandbox::detect();
+            let detected = microclaw::engine::tool_runtime::local_sandbox::detect();
             report.push(
                 "sandbox.local",
                 "Local OS sandbox",
@@ -2273,11 +2273,11 @@ mod tests {
         cfg.web_fetch_url_validation.feed_sync.enabled = true;
         cfg.web_fetch_url_validation.feed_sync.fail_open = false;
         cfg.web_fetch_url_validation.feed_sync.sources = vec![
-            microclaw_engine::tool_runtime::web_fetch::WebFetchFeedSource {
+            microclaw::engine::tool_runtime::web_fetch::WebFetchFeedSource {
                 enabled: true,
-                mode: microclaw_engine::tool_runtime::web_fetch::WebFetchFeedMode::Denylist,
+                mode: microclaw::engine::tool_runtime::web_fetch::WebFetchFeedMode::Denylist,
                 url: "notaurl".to_string(),
-                format: microclaw_engine::tool_runtime::web_fetch::WebFetchFeedFormat::Lines,
+                format: microclaw::engine::tool_runtime::web_fetch::WebFetchFeedFormat::Lines,
                 refresh_interval_secs: 60,
                 timeout_secs: 5,
             },

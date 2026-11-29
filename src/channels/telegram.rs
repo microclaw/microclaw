@@ -23,12 +23,12 @@ use crate::chat_commands::{handle_chat_command, is_slash_command, unknown_comman
 use crate::chat_turn_queue::PendingMessage;
 use crate::runtime::AppState;
 use crate::tools::ToolAuthContext;
+use microclaw::engine::channel::ConversationKind;
+use microclaw::engine::channel_adapter::ChannelAdapter;
+use microclaw::engine::storage::db::{call_blocking, StoredMessage};
 #[cfg(test)]
-use microclaw_core::llm_types::{ContentBlock, ImageSource, MessageContent};
-use microclaw_core::text::floor_char_boundary;
-use microclaw_engine::channel::ConversationKind;
-use microclaw_engine::channel_adapter::ChannelAdapter;
-use microclaw_engine::storage::db::{call_blocking, StoredMessage};
+use microclaw::protocol::llm_types::{ContentBlock, ImageSource, MessageContent};
+use microclaw::protocol::text::floor_char_boundary;
 
 /// Configuration for Telegram streaming and reasoning display
 #[derive(Debug, Clone, Deserialize)]
@@ -903,9 +903,10 @@ async fn handle_message(
     // even after the original scrolled out of the session window.
     if !voice_inbound {
         if let Some((quoted_author, quoted_text)) = reply_quote_context(&msg) {
-            if let Some(prefix) =
-                microclaw_core::text::quoted_context_prefix(quoted_author.as_deref(), &quoted_text)
-            {
+            if let Some(prefix) = microclaw::protocol::text::quoted_context_prefix(
+                quoted_author.as_deref(),
+                &quoted_text,
+            ) {
                 text = format!("{prefix}{text}");
             }
         }
@@ -2190,8 +2191,8 @@ mod tests {
         strip_thinking,
     };
     use crate::config::SystemPromptTimeDetail;
-    use microclaw_core::llm_types::Message;
-    use microclaw_engine::storage::db::StoredMessage;
+    use microclaw::engine::storage::db::StoredMessage;
+    use microclaw::protocol::llm_types::Message;
 
     /// A partial quote populates `quote` with no `reply_to_message`; the
     /// referent must survive or a terse reply reaches the model contextless.

@@ -1,0 +1,174 @@
+[package]
+name = "microclaw"
+version = "0.32.0"
+edition = "2021"
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Official Rust library for embedding MicroClaw agents, Skills, and Workers"
+documentation = "https://docs.rs/microclaw"
+readme = "README.md"
+keywords = ["ai", "agent", "sdk", "llm", "microclaw"]
+categories = ["api-bindings", "asynchronous"]
+
+[package.metadata.docs.rs]
+# `server-internals` is deliberately left out: it is not part of the public API.
+features = ["full"]
+
+[features]
+default = ["standard"]
+# Protocol contracts only (`microclaw::protocol` and the root re-exports). No engine dependency.
+minimal = []
+# The embeddable runtime.
+standard = ["engine"]
+remote-worker = ["standard"]
+# Configuration-driven Agent Engine construction, Skill discovery and document tools.
+full = ["remote-worker", "document-tools"]
+document-tools = ["engine", "dep:typst", "dep:typst-pdf", "dep:typst-layout"]
+sqlite-vec = ["engine", "dep:sqlite-vec"]
+journald = ["engine", "dep:tracing-journald"]
+test-support = ["engine"]
+# Exposes the Agent Engine module tree to the MicroClaw Server. Exempt from semver.
+server-internals = ["engine"]
+# Optional conversions on the protocol error type.
+http-errors = ["dep:reqwest"]
+sqlite-errors = ["dep:rusqlite"]
+# The Agent Engine module tree and every dependency only it needs. Enabled through the presets
+# above; not meant to be selected on its own.
+engine = [
+    "http-errors",
+    "sqlite-errors",
+    "dep:tokio",
+    "dep:tokio-native-tls",
+    "dep:native-tls",
+    "dep:serde_yaml",
+    "dep:tracing",
+    "dep:tracing-subscriber",
+    "dep:glob",
+    "dep:ignore",
+    "dep:anyhow",
+    "dep:async-trait",
+    "dep:agent-client-protocol",
+    "dep:uuid",
+    "dep:chrono",
+    "dep:cron",
+    "dep:urlencoding",
+    "dep:base64",
+    "dep:chrono-tz",
+    "dep:iana-time-zone",
+    "dep:zip",
+    "dep:sha2",
+    "dep:md5",
+    "dep:include_dir",
+    "dep:futures-util",
+    "dep:tokio-util",
+    "dep:tokio-tungstenite",
+    "dep:rustls",
+    "dep:opentelemetry-proto",
+    "dep:opentelemetry",
+    "dep:opentelemetry_sdk",
+    "dep:opentelemetry-otlp",
+    "dep:opentelemetry-appender-tracing",
+    "dep:opentelemetry-semantic-conventions",
+    "dep:prost",
+    "dep:rmcp",
+    "dep:shellexpand",
+    "dep:yaml-edit",
+    "dep:pulldown-cmark",
+    "dep:qrcode",
+    "dep:clap",
+    "dep:http",
+    "dep:toml",
+    "dep:url",
+    "dep:libc",
+]
+
+[dependencies]
+# Protocol (always compiled).
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+once_cell = "1"
+regex = "1"
+similar = "2"
+
+# Engine (feature `engine`).
+tokio = { version = "1", features = ["full"], optional = true }
+tokio-native-tls = { version = "0.3", optional = true }
+native-tls = { version = "0.2", optional = true }
+reqwest = { version = "0.12", features = ["json", "blocking", "stream", "multipart"], optional = true }
+rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"], optional = true }
+serde_yaml = { version = "0.9", optional = true }
+tracing = { version = "0.1", optional = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
+tracing-journald = { version = "0.3", optional = true }
+glob = { version = "0.3", optional = true }
+ignore = { version = "0.4", optional = true }
+anyhow = { version = "1", optional = true }
+async-trait = { version = "0.1", optional = true }
+agent-client-protocol = { version = "0.10.4", optional = true }
+uuid = { version = "1", features = ["v4"], optional = true }
+chrono = { version = "0.4", features = ["serde"], optional = true }
+cron = { version = "0.15", optional = true }
+urlencoding = { version = "2", optional = true }
+base64 = { version = "0.22", optional = true }
+chrono-tz = { version = "0.10", optional = true }
+iana-time-zone = { version = "0.1", optional = true }
+zip = { version = "9", default-features = false, features = ["deflate"], optional = true }
+sha2 = { version = "0.10", optional = true }
+md5 = { version = "0.7", optional = true }
+include_dir = { version = "0.7", optional = true }
+futures-util = { version = "0.3", optional = true }
+tokio-util = { version = "0.7", features = ["compat"], optional = true }
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
+opentelemetry-proto = { version = "0.28", features = ["gen-tonic-messages"], optional = true }
+opentelemetry = { version = "0.30", optional = true }
+opentelemetry_sdk = { version = "0.30", features = ["rt-tokio", "experimental_async_runtime", "experimental_trace_batch_span_processor_with_async_runtime", "experimental_logs_batch_log_processor_with_async_runtime", "experimental_metrics_periodicreader_with_async_runtime"], optional = true }
+opentelemetry-otlp = { version = "0.30", features = ["http-proto", "trace", "metrics", "logs", "reqwest-client"], optional = true }
+opentelemetry-appender-tracing = { version = "0.30", optional = true }
+opentelemetry-semantic-conventions = { version = "0.30", features = ["semconv_experimental"], optional = true }
+prost = { version = "0.13", optional = true }
+rmcp = { version = "3.9", features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"], optional = true }
+shellexpand = { version = "3.1.2", optional = true }
+yaml-edit = { version = "0.2.0", optional = true }
+pulldown-cmark = { version = "0.12", default-features = false, optional = true }
+qrcode = { version = "0.14", optional = true }
+clap = { version = "4.6", features = ["derive"], optional = true }
+http = { version = "1", optional = true }
+typst = { version = "0.15", optional = true }
+typst-pdf = { version = "0.15", optional = true }
+typst-layout = { version = "0.15", optional = true }
+toml = { version = "0.8", optional = true }
+url = { version = "2", optional = true }
+sqlite-vec = { version = "0.1.8", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
+[[example]]
+name = "configured_skilled_agent"
+required-features = ["full"]
+
+[[example]]
+name = "custom_executor"
+required-features = ["standard"]
+
+[[example]]
+name = "minimal_protocol"
+required-features = ["minimal"]
+
+[[example]]
+name = "managed_skills"
+required-features = ["full"]
+
+[[example]]
+name = "delegated_tasks"
+required-features = ["full"]
+
+[dev-dependencies]
+async-trait = "0.1"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

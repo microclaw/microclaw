@@ -18,9 +18,9 @@ pub(crate) use axum::http::{Request, StatusCode};
 
 pub(crate) use futures_util::{SinkExt, StreamExt};
 
-pub(crate) use microclaw_engine::channel_adapter::ChannelRegistry;
+pub(crate) use microclaw::engine::channel_adapter::ChannelRegistry;
 
-pub(crate) use microclaw_engine::storage::db::call_blocking;
+pub(crate) use microclaw::engine::storage::db::call_blocking;
 
 pub(crate) use serde_json::json;
 
@@ -35,12 +35,14 @@ impl LlmProvider for DummyLlm {
     async fn send_message(
         &self,
         _system: &str,
-        _messages: Vec<microclaw_core::llm_types::Message>,
-        _tools: Option<Vec<microclaw_core::llm_types::ToolDefinition>>,
-    ) -> Result<microclaw_core::llm_types::MessagesResponse, microclaw_core::error::MicroClawError>
-    {
-        Ok(microclaw_core::llm_types::MessagesResponse {
-            content: vec![microclaw_core::llm_types::ResponseContentBlock::Text {
+        _messages: Vec<microclaw::protocol::llm_types::Message>,
+        _tools: Option<Vec<microclaw::protocol::llm_types::ToolDefinition>>,
+    ) -> Result<
+        microclaw::protocol::llm_types::MessagesResponse,
+        microclaw::protocol::error::MicroClawError,
+    > {
+        Ok(microclaw::protocol::llm_types::MessagesResponse {
+            content: vec![microclaw::protocol::llm_types::ResponseContentBlock::Text {
                 text: "hello from llm".into(),
             }],
             stop_reason: Some("end_turn".into()),
@@ -51,11 +53,13 @@ impl LlmProvider for DummyLlm {
     async fn send_message_stream(
         &self,
         _system: &str,
-        _messages: Vec<microclaw_core::llm_types::Message>,
-        _tools: Option<Vec<microclaw_core::llm_types::ToolDefinition>>,
+        _messages: Vec<microclaw::protocol::llm_types::Message>,
+        _tools: Option<Vec<microclaw::protocol::llm_types::ToolDefinition>>,
         text_tx: Option<&tokio::sync::mpsc::UnboundedSender<String>>,
-    ) -> Result<microclaw_core::llm_types::MessagesResponse, microclaw_core::error::MicroClawError>
-    {
+    ) -> Result<
+        microclaw::protocol::llm_types::MessagesResponse,
+        microclaw::protocol::error::MicroClawError,
+    > {
         if let Some(tx) = text_tx {
             let _ = tx.send("hello ".into());
             let _ = tx.send("from llm".into());
@@ -73,11 +77,11 @@ impl LlmProvider for SlowLlm {
     async fn send_message(
         &self,
         _system: &str,
-        _messages: Vec<microclaw_core::llm_types::Message>,
-        _tools: Option<Vec<microclaw_core::llm_types::ToolDefinition>>,
-    ) -> Result<microclaw_core::llm_types::MessagesResponse, MicroClawError> {
+        _messages: Vec<microclaw::protocol::llm_types::Message>,
+        _tools: Option<Vec<microclaw::protocol::llm_types::ToolDefinition>>,
+    ) -> Result<microclaw::protocol::llm_types::MessagesResponse, MicroClawError> {
         tokio::time::sleep(Duration::from_millis(self.sleep_ms)).await;
-        Ok(microclaw_core::llm_types::MessagesResponse {
+        Ok(microclaw::protocol::llm_types::MessagesResponse {
             content: vec![ResponseContentBlock::Text {
                 text: "slow".into(),
             }],
@@ -94,10 +98,10 @@ impl LlmProvider for ThinkingLlm {
     async fn send_message(
         &self,
         _system: &str,
-        _messages: Vec<microclaw_core::llm_types::Message>,
-        _tools: Option<Vec<microclaw_core::llm_types::ToolDefinition>>,
-    ) -> Result<microclaw_core::llm_types::MessagesResponse, MicroClawError> {
-        Ok(microclaw_core::llm_types::MessagesResponse {
+        _messages: Vec<microclaw::protocol::llm_types::Message>,
+        _tools: Option<Vec<microclaw::protocol::llm_types::ToolDefinition>>,
+    ) -> Result<microclaw::protocol::llm_types::MessagesResponse, MicroClawError> {
+        Ok(microclaw::protocol::llm_types::MessagesResponse {
             content: vec![ResponseContentBlock::Text {
                 text: "<thinking>internal</thinking>Visible".into(),
             }],
@@ -116,12 +120,12 @@ impl LlmProvider for ToolFlowLlm {
     async fn send_message(
         &self,
         _system: &str,
-        _messages: Vec<microclaw_core::llm_types::Message>,
-        _tools: Option<Vec<microclaw_core::llm_types::ToolDefinition>>,
-    ) -> Result<microclaw_core::llm_types::MessagesResponse, MicroClawError> {
+        _messages: Vec<microclaw::protocol::llm_types::Message>,
+        _tools: Option<Vec<microclaw::protocol::llm_types::ToolDefinition>>,
+    ) -> Result<microclaw::protocol::llm_types::MessagesResponse, MicroClawError> {
         let n = self.calls.fetch_add(1, Ordering::SeqCst);
         if n == 0 {
-            return Ok(microclaw_core::llm_types::MessagesResponse {
+            return Ok(microclaw::protocol::llm_types::MessagesResponse {
                 content: vec![ResponseContentBlock::ToolUse {
                     id: "tool_1".into(),
                     name: "glob".into(),
@@ -132,7 +136,7 @@ impl LlmProvider for ToolFlowLlm {
                 usage: None,
             });
         }
-        Ok(microclaw_core::llm_types::MessagesResponse {
+        Ok(microclaw::protocol::llm_types::MessagesResponse {
             content: vec![ResponseContentBlock::Text {
                 text: "after tool".into(),
             }],
@@ -151,12 +155,12 @@ impl LlmProvider for SendMessageThenAnswerLlm {
     async fn send_message(
         &self,
         _system: &str,
-        _messages: Vec<microclaw_core::llm_types::Message>,
-        _tools: Option<Vec<microclaw_core::llm_types::ToolDefinition>>,
-    ) -> Result<microclaw_core::llm_types::MessagesResponse, MicroClawError> {
+        _messages: Vec<microclaw::protocol::llm_types::Message>,
+        _tools: Option<Vec<microclaw::protocol::llm_types::ToolDefinition>>,
+    ) -> Result<microclaw::protocol::llm_types::MessagesResponse, MicroClawError> {
         let n = self.calls.fetch_add(1, Ordering::SeqCst);
         if n == 0 {
-            return Ok(microclaw_core::llm_types::MessagesResponse {
+            return Ok(microclaw::protocol::llm_types::MessagesResponse {
                 content: vec![ResponseContentBlock::ToolUse {
                     id: "tool_send_1".into(),
                     name: "send_message".into(),
@@ -167,7 +171,7 @@ impl LlmProvider for SendMessageThenAnswerLlm {
                 usage: None,
             });
         }
-        Ok(microclaw_core::llm_types::MessagesResponse {
+        Ok(microclaw::protocol::llm_types::MessagesResponse {
             content: vec![ResponseContentBlock::Text {
                 text: "final reply".into(),
             }],
@@ -310,7 +314,7 @@ pub(crate) async fn seed_test_api_key_with_scopes(
 ) {
     let secret_owned = secret.to_string();
     let key_hash = sha256_hex(&secret_owned);
-    let safe_end = microclaw_core::text::floor_char_boundary(&secret_owned, 6);
+    let safe_end = microclaw::protocol::text::floor_char_boundary(&secret_owned, 6);
     let prefix = secret_owned[..safe_end].to_string();
     let scopes = scopes.to_vec();
     call_blocking(state.app_state.db.clone(), move |db| {

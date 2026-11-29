@@ -1,9 +1,9 @@
 use argon2::password_hash::{rand_core::OsRng, PasswordHashString, SaltString};
 use argon2::{Argon2, PasswordHasher};
 use clap::{Args, CommandFactory, Parser, Subcommand};
-use microclaw::config::Config;
-use microclaw::error::MicroClawError;
-use microclaw::{
+use microclaw_server::config::Config;
+use microclaw_server::error::MicroClawError;
+use microclaw_server::{
     builtin_skills, db, doctor, eval, gateway, hooks, logging, mcp, memory, runtime, setup, skills,
 };
 use std::path::{Path, PathBuf};
@@ -376,7 +376,7 @@ async fn handle_weixin_cli(action: Option<WeixinAction>) -> anyhow::Result<()> {
     let config = Config::load()?;
     match action {
         WeixinAction::Login { account, base_url } => {
-            let message = microclaw::channels::weixin::login_via_cli(
+            let message = microclaw_server::channels::weixin::login_via_cli(
                 &config,
                 account.as_deref(),
                 base_url.as_deref(),
@@ -386,13 +386,15 @@ async fn handle_weixin_cli(action: Option<WeixinAction>) -> anyhow::Result<()> {
             println!("{message}");
         }
         WeixinAction::Status { account } => {
-            let message = microclaw::channels::weixin::status_via_cli(&config, account.as_deref())
-                .map_err(anyhow::Error::msg)?;
+            let message =
+                microclaw_server::channels::weixin::status_via_cli(&config, account.as_deref())
+                    .map_err(anyhow::Error::msg)?;
             println!("{message}");
         }
         WeixinAction::Logout { account } => {
-            let message = microclaw::channels::weixin::logout_via_cli(&config, account.as_deref())
-                .map_err(anyhow::Error::msg)?;
+            let message =
+                microclaw_server::channels::weixin::logout_via_cli(&config, account.as_deref())
+                    .map_err(anyhow::Error::msg)?;
             println!("{message}");
         }
     }
@@ -686,7 +688,7 @@ async fn reembed_memories() -> anyhow::Result<()> {
 
     #[cfg(feature = "sqlite-vec")]
     {
-        use microclaw::embedding;
+        use microclaw_server::embedding;
         let runtime_data_dir = config.runtime_data_dir();
         let db = db::Database::new(&runtime_data_dir)?;
 
@@ -793,13 +795,13 @@ async fn main() -> anyhow::Result<()> {
         }
         Some(MainCommand::ConfigCmd(cmd)) => match cmd.action {
             ConfigCheckAction::Check => {
-                let code = microclaw::config::run_config_check();
+                let code = microclaw_server::config::run_config_check();
                 std::process::exit(code);
             }
         },
         Some(MainCommand::Skill { args }) => {
             let config = Config::load()?;
-            microclaw::clawhub::cli::handle_skill_cli(&args, &config).await?;
+            microclaw_server::clawhub::cli::handle_skill_cli(&args, &config).await?;
             return Ok(());
         }
         Some(MainCommand::Hooks { args }) => {
@@ -812,7 +814,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Some(MainCommand::Canary(canary_args)) => {
             let config = Config::load()?;
-            let code = microclaw::canary::run_canary(
+            let code = microclaw_server::canary::run_canary(
                 &config,
                 &canary_args.model,
                 canary_args.skip_baseline,
@@ -929,7 +931,7 @@ async fn main() -> anyhow::Result<()> {
             .await?;
         }
         Some("acp") => {
-            microclaw::acp::serve(
+            microclaw_server::acp::serve(
                 runtime_config,
                 db,
                 memory_manager,
@@ -940,7 +942,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Some("run") => {
             let run = run_command.expect("run command args resolved above");
-            let code = microclaw::headless::run_once(
+            let code = microclaw_server::headless::run_once(
                 runtime_config,
                 db,
                 memory_manager,
@@ -963,7 +965,7 @@ async fn main() -> anyhow::Result<()> {
 mod tests {
     use super::{apply_config_override, migrate_legacy_runtime_layout, Cli, MainCommand};
     use clap::Parser;
-    use microclaw::config::Config;
+    use microclaw_server::config::Config;
     use std::path::{Path, PathBuf};
 
     fn unique_temp_dir() -> std::path::PathBuf {

@@ -37,11 +37,11 @@ use crate::memory_backend::MemoryBackend;
 use crate::skills::SkillManager;
 use crate::tools::ToolRegistry;
 use crate::web::WebAdapter;
-use microclaw_engine::channel_adapter::ChannelRegistry;
-use microclaw_engine::observability::logs::OtlpLogExporter;
-use microclaw_engine::observability::metrics::OtlpMetricExporter;
-use microclaw_engine::observability::traces::OtlpTraceExporter;
-use microclaw_engine::storage::db::Database;
+use microclaw::engine::channel_adapter::ChannelRegistry;
+use microclaw::engine::observability::logs::OtlpLogExporter;
+use microclaw::engine::observability::metrics::OtlpMetricExporter;
+use microclaw::engine::observability::traces::OtlpTraceExporter;
+use microclaw::engine::storage::db::Database;
 
 /// The Matrix channel was removed in 0.28.0; say so instead of ignoring the
 /// block silently.
@@ -51,7 +51,7 @@ fn warn_removed_matrix(config: &Config) {
     }
 }
 
-pub use microclaw_engine::runtime::AppState;
+pub use microclaw::engine::runtime::AppState;
 
 fn prepare_channel_runtimes<T, Build, Register, ModelOverride>(
     config: &Config,

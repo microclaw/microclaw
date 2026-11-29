@@ -1,9 +1,7 @@
 [workspace]
 members = [
     ".",
-    "crates/microclaw-core",
-    "crates/microclaw-engine",
-    "crates/microclaw-sdk",
+    "crates/microclaw",
 ]
 resolver = "2"
 
@@ -20,22 +18,29 @@ lto = "thin"
 codegen-units = 1
 
 [package]
-name = "microclaw"
+name = "microclaw-server"
 version = "0.32.0"
 publish = false
 edition = "2021"
 license = "MIT"
 default-run = "microclaw"
 
+[lib]
+name = "microclaw_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "microclaw"
+path = "src/main.rs"
+
 [features]
 default = ["embedded-web-ui"]
 embedded-web-ui = []
-sqlite-vec = ["microclaw-engine/sqlite-vec"]
-journald = ["microclaw-engine/journald"]
+sqlite-vec = ["microclaw/sqlite-vec"]
+journald = ["microclaw/journald"]
 
 [dependencies]
-microclaw-core = { version = "0.32.0", path = "crates/microclaw-core" }
-microclaw-engine = { version = "0.32.0", path = "crates/microclaw-engine", features = ["test-support"] }
+microclaw = { version = "=0.32.0", path = "crates/microclaw", default-features = false, features = ["server-internals", "document-tools"] }
 teloxide = { version = "0.17", features = ["macros"] }
 tokio = { version = "1", features = ["full"] }
 tokio-native-tls = "0.3"
@@ -97,12 +102,9 @@ typst-pdf = "0.15"
 typst-layout = "0.15"
 
 [dev-dependencies]
+microclaw = { version = "=0.32.0", path = "crates/microclaw", default-features = false, features = ["test-support"] }
 tempfile = "3"
 tower = "0.5"
 
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8.1"
-
-[patch.crates-io]
-microclaw-core = { path = "crates/microclaw-core" }
-microclaw-engine = { path = "crates/microclaw-engine" }
