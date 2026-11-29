@@ -478,11 +478,15 @@ pub(crate) fn save_config_yaml(
             if dynamic_channel_uses_minimal_setup(ch.name) {
                 return (ch, selected);
             }
-            let bot_count = parse_bot_count(
-                &get(&dynamic_bot_count_field_key(ch.name)),
-                &dynamic_bot_count_field_key(ch.name),
-            )
-            .unwrap_or(1);
+            let bot_count = if dynamic_channel_is_single_connection(ch.name) {
+                1
+            } else {
+                parse_bot_count(
+                    &get(&dynamic_bot_count_field_key(ch.name)),
+                    &dynamic_bot_count_field_key(ch.name),
+                )
+                .unwrap_or(1)
+            };
             let has_slot_presence = (1..=bot_count).any(|slot| {
                 ch.presence_keys.iter().any(|yaml_key| {
                     !get(&dynamic_slot_field_key(ch.name, slot, yaml_key))
@@ -669,8 +673,13 @@ pub(crate) fn save_config_yaml(
             yaml.push_str(&format!("    enabled: {}\n", channel_selected(ch.name)));
             continue;
         }
+        let single = dynamic_channel_is_single_connection(ch.name);
         let bot_count_key = dynamic_bot_count_field_key(ch.name);
-        let bot_count = parse_bot_count(&get(&bot_count_key), &bot_count_key)?;
+        let bot_count = if single {
+            1
+        } else {
+            parse_bot_count(&get(&bot_count_key), &bot_count_key)?
+        };
         let mut accounts_map = serde_json::Map::new();
         for slot in 1..=bot_count {
             let id = get(&dynamic_slot_id_field_key(ch.name, slot));
@@ -775,7 +784,26 @@ pub(crate) fn save_config_yaml(
         let has_accounts = !accounts_map.is_empty();
         yaml.push_str(&format!("  {}:\n", ch.name));
         yaml.push_str(&format!("    enabled: {}\n", channel_selected(ch.name)));
-        if has_accounts {
+        if dynamic_channel_is_experimental(ch.name) {
+            yaml.push_str("    experimental: true   # required opt-in: not covered by the 1.x compatibility promise\n");
+        }
+        if single {
+            // One connection: the fields go directly under `channels.<name>`,
+            // which is where the adapter reads them.
+            if let Some(serde_json::Value::Object(mut account)) =
+                accounts_map.into_iter().next().map(|(_, account)| account)
+            {
+                account.remove("enabled");
+                let fields =
+                    serde_yaml::to_value(serde_json::Value::Object(account)).map_err(|e| {
+                        MicroClawError::Config(format!(
+                            "Failed to render {} settings: {e}",
+                            ch.name
+                        ))
+                    })?;
+                append_yaml_value(&mut yaml, 4, &fields);
+            }
+        } else if has_accounts {
             let default_slot_id = get(&dynamic_slot_id_field_key(ch.name, 1));
             let account_id = account_id_from_value(&default_slot_id);
             let default_id = pick_default_account_id(&account_id, &accounts_map);
@@ -1451,6 +1479,56 @@ mod tests {
         assert!(!s.contains("    webhook_path:"));
 
         let _ = fs::remove_file(&yaml_path);
+    }
+
+    #[cfg(feature = "channel-irc")]
+    #[test]
+    fn test_save_config_yaml_writes_irc_flat_with_the_experimental_opt_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let yaml_path = dir.path().join("microclaw.config.yaml");
+        let mut values = HashMap::new();
+        values.insert("ENABLED_CHANNELS".into(), "irc".into());
+        values.insert("LLM_PROVIDER".into(), "anthropic".into());
+        values.insert("LLM_API_KEY".into(), "key".into());
+        values.insert(
+            "DATA_DIR".into(),
+            dir.path().join("data").display().to_string(),
+        );
+        values.insert(
+            dynamic_slot_field_key("irc", 1, "server"),
+            "irc.example.invalid".into(),
+        );
+        values.insert(dynamic_slot_field_key("irc", 1, "nick"), "claw".into());
+        values.insert(
+            dynamic_slot_field_key("irc", 1, "channels"),
+            "#general,#ops".into(),
+        );
+        // A bot count left over from an older wizard run is ignored: IRC
+        // holds one connection.
+        values.insert(dynamic_bot_count_field_key("irc"), "2".into());
+
+        save_config_yaml(&yaml_path, &values).unwrap();
+        let s = fs::read_to_string(&yaml_path).unwrap();
+        assert!(
+            s.contains("  irc:\n    enabled: true\n    experimental: true"),
+            "{s}"
+        );
+        assert!(s.contains("    server: irc.example.invalid\n"), "{s}");
+        assert!(s.contains("    nick: claw\n"), "{s}");
+        assert!(!s.contains("accounts:"), "{s}");
+        assert!(!s.contains("default_account:"), "{s}");
+
+        // The written section loads and the IRC adapter is built from it.
+        let cfg = crate::config::Config::load_from_path(&yaml_path).expect("wizard config loads");
+        let section = cfg.channels.get("irc").expect("irc section");
+        let irc: crate::channels::irc::IrcChannelConfig =
+            serde_yaml::from_value(section.clone()).expect("adapter reads the section");
+        assert_eq!(irc.server, "irc.example.invalid");
+        assert_eq!(irc.nick, "claw");
+        assert_eq!(irc.channels, "#general,#ops");
+        let prepared =
+            crate::channels::registry::prepare_channels(&cfg).expect("opted in and complete");
+        assert!(prepared.runtimes.iter().any(|r| r.name == "irc"));
     }
 }
 

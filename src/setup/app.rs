@@ -1870,6 +1870,9 @@ impl SetupApp {
     }
 
     pub(crate) fn dynamic_bot_count(&self, channel: &str) -> usize {
+        if dynamic_channel_is_single_connection(channel) {
+            return 1;
+        }
         let key = dynamic_bot_count_field_key(channel);
         parse_bot_count(&self.field_value(&key), &key).unwrap_or(1)
     }
