@@ -30,6 +30,11 @@ pub(crate) struct SendRequest {
     pub(crate) session_key: Option<String>,
     pub(crate) sender_name: Option<String>,
     pub(crate) message: String,
+    /// Streamed runs only: a tool call that needs a human waits in-run and
+    /// is answered through `/api/v1/approvals` instead of ending the run
+    /// with a text prompt.
+    #[serde(default)]
+    pub(crate) interactive_approvals: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -230,7 +230,17 @@ pub(crate) fn with_hooks_session_key_policy(
     cfg
 }
 
-pub(crate) fn test_state_with_config(llm: Box<dyn LlmProvider>, mut cfg: Config) -> Arc<AppState> {
+pub(crate) fn test_state_with_config(llm: Box<dyn LlmProvider>, cfg: Config) -> Arc<AppState> {
+    test_state_with_adapters(llm, cfg, Vec::new())
+}
+
+/// Like [`test_state_with_config`], with extra channel adapters registered
+/// next to the web one (for example an adapter whose sends fail).
+pub(crate) fn test_state_with_adapters(
+    llm: Box<dyn LlmProvider>,
+    mut cfg: Config,
+    adapters: Vec<Arc<dyn ChannelAdapter>>,
+) -> Arc<AppState> {
     let dir = std::env::temp_dir().join(format!("microclaw_webtest_{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     cfg.data_dir = dir.to_string_lossy().to_string();
@@ -241,6 +251,9 @@ pub(crate) fn test_state_with_config(llm: Box<dyn LlmProvider>, mut cfg: Config)
     let memory_backend = Arc::new(crate::memory_backend::MemoryBackend::local_only(db.clone()));
     let mut registry = ChannelRegistry::new();
     registry.register(Arc::new(WebAdapter));
+    for adapter in adapters {
+        registry.register(adapter);
+    }
     let channel_registry = Arc::new(registry);
     let state = AppState {
         config: cfg.clone(),

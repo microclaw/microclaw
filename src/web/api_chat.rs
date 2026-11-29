@@ -253,6 +253,10 @@ pub(crate) async fn send_and_store_response_with_events(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     };
+    // Opt-in in-run approvals: while this guard lives, a gated tool call
+    // waits for `POST /api/v1/approvals/:id` instead of ending the run.
+    let _approval_broker = (body.interactive_approvals == Some(true) && event_tx.is_some())
+        .then(|| microclaw::engine::approval_broker::register("web", chat_id));
     let sender_name = body
         .sender_name
         .as_deref()

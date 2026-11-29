@@ -226,7 +226,7 @@ pub(crate) async fn api_unversioned_gone(uri: axum::http::Uri) -> impl IntoRespo
 }
 
 fn route_table() -> RouteTable {
-    use axum::routing::{any, delete, put};
+    use axum::routing::{any, delete, patch, put};
     RouteTable::new()
         // --- Unversioned on purpose: UI shell, static assets, liveness probe,
         // the A2A well-known card and the WebSocket gateway (same path as the
@@ -300,8 +300,16 @@ fn route_table() -> RouteTable {
         .v1("POST", "/a2a/message", post(a2a::api_a2a_message))
         .v1("GET", "/tasks", get(tasks::api_list_tasks))
         .v1("POST", "/tasks", post(tasks::api_create_task))
+        .v1("PATCH", "/tasks/:id", patch(tasks::api_update_task))
+        .v1("DELETE", "/tasks/:id", delete(tasks::api_delete_task))
         .v1("GET", "/tasks/:id/runs", get(tasks::api_task_runs))
         .v1("POST", "/tasks/:id/:action", post(tasks::api_task_action))
+        .v1("GET", "/approvals", get(approvals::api_list_approvals))
+        .v1(
+            "POST",
+            "/approvals/:id",
+            post(approvals::api_resolve_approval),
+        )
         .v1("GET", "/skills", get(skills::api_list_skills))
         .v1(
             "POST",

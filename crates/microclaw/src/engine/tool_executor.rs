@@ -1018,6 +1018,20 @@ async fn await_in_run_approval(
     }
     let approval_id = uuid::Uuid::new_v4().to_string();
     let receiver = crate::engine::approval_broker::open(caller_channel, chat_id, &approval_id)?;
+    crate::engine::approval_broker::describe(
+        caller_channel,
+        chat_id,
+        &approval_id,
+        crate::engine::approval_broker::PendingApprovalInfo {
+            tool: tool_name.to_string(),
+            preview: preview.map(str::to_string),
+            options: crate::engine::agent_engine::approval_options(tool_name)
+                .into_iter()
+                .map(|option| (option.value, option.label))
+                .collect(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+        },
+    );
     let advisory =
         crate::engine::agent_engine::review_high_risk_action(state, tool_name, preview).await;
     let _ = tx.send(AgentEvent::ApprovalRequired {

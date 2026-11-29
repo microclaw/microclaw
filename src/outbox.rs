@@ -102,6 +102,9 @@ pub async fn flush_outbox_once(state: &Arc<AppState>, max_batch: usize) -> usize
         }
         processed += 1;
     }
+    // Scheduled runs whose queued reply just reached a final state: record
+    // delivered / delivery_failed and report exhausted deliveries.
+    crate::task_notify::settle_task_run_deliveries(state).await;
     processed
 }
 

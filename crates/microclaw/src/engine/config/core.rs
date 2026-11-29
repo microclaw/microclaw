@@ -429,6 +429,10 @@ pub struct Config {
     pub timezone: String,
     #[serde(default = "default_control_chat_ids")]
     pub control_chat_ids: Vec<i64>,
+    /// Chat that receives scheduled-task failure notices when the task's own
+    /// chat cannot be reached. Defaults to the first `control_chat_ids` entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_failure_fallback_chat_id: Option<i64>,
     #[serde(default)]
     pub discord_bot_token: Option<String>,
     #[serde(
@@ -1087,6 +1091,7 @@ impl Config {
             timezone: "UTC".into(),
             allowed_groups: vec![],
             control_chat_ids: vec![],
+            task_failure_fallback_chat_id: None,
             max_session_messages: 40,
             diff_max_lines: default_diff_max_lines(),
             file_diffs_in_chat: default_file_diffs_in_chat(),

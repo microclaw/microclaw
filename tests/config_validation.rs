@@ -40,6 +40,7 @@ fn minimal_config() -> Config {
         timezone: "UTC".into(),
         allowed_groups: vec![],
         control_chat_ids: vec![],
+        task_failure_fallback_chat_id: None,
         max_session_messages: 40,
         diff_max_lines: 120,
         file_diffs_in_chat: true,

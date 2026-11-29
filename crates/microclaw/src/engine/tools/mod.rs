@@ -853,7 +853,17 @@ impl ToolRegistry {
         // covered; a denied tool cannot be reached by delegation. Decisions
         // are sealed into the audit chain fire-and-forget (the DB write
         // itself preserves chain order).
-        let effective_risk = self.effective_tool_risk(name);
+        // Scheduling a shell command is as risky as running one: a
+        // direct-exec `schedule_task` is rated and gated like `bash`.
+        let exec_schedule_command = (name == "schedule_task")
+            .then(|| schedule::exec_command_of(&input).map(str::to_string))
+            .flatten();
+        let effective_risk = if exec_schedule_command.is_some() {
+            self.effective_tool_risk(name)
+                .max(self.effective_tool_risk("bash"))
+        } else {
+            self.effective_tool_risk(name)
+        };
         match crate::engine::tool_guardrails::evaluate_tool_policy_for_auth_with_risk(
             &self.config.tool_policy,
             name,
@@ -1069,6 +1079,25 @@ impl ToolRegistry {
                     )
                 {
                     return blocked;
+                }
+            }
+        }
+
+        if let Some(command) = &exec_schedule_command {
+            // Same command-content gate the bash tool applies at run time,
+            // moved to creation time: the scheduled run itself is unattended.
+            let approved = input
+                .get(crate::engine::internal::tool_runtime::runtime::HIGH_RISK_APPROVED_KEY)
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if !approved {
+                for raw in &self.config.bash_dangerous_patterns {
+                    if regex::Regex::new(raw).is_ok_and(|re| re.is_match(command)) {
+                        return ToolResult::error(format!(
+                            "Approval required: scheduled command matches dangerous pattern `{raw}`. Operator must explicitly approve before this task is created."
+                        ))
+                        .with_error_type("approval_required");
+                    }
                 }
             }
         }

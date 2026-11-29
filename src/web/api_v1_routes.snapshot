@@ -4,6 +4,8 @@ ANY /api
 ANY /api/*rest
 GET /api/v1/a2a/agent-card
 POST /api/v1/a2a/message
+GET /api/v1/approvals
+POST /api/v1/approvals/:id
 GET /api/v1/audit
 GET /api/v1/auth/api_keys
 POST /api/v1/auth/api_keys
@@ -60,6 +62,8 @@ POST /api/v1/skills/:name/enable
 GET /api/v1/subagents/observability
 GET /api/v1/tasks
 POST /api/v1/tasks
+DELETE /api/v1/tasks/:id
+PATCH /api/v1/tasks/:id
 POST /api/v1/tasks/:id/:action
 GET /api/v1/tasks/:id/runs
 GET /api/v1/usage

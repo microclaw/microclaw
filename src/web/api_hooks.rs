@@ -98,6 +98,7 @@ pub(crate) async fn api_hook_agent(
     // { message, sessionKey?, senderName?, name? }
     // `name` falls back to sender_name for simple integrations.
     let send = SendRequest {
+        interactive_approvals: None,
         session_key: Some(session_key),
         sender_name: body.sender_name.or(body.name),
         message: body.message,
@@ -155,6 +156,7 @@ pub(crate) async fn api_hook_wake(
         ));
     }
     let send = SendRequest {
+        interactive_approvals: None,
         session_key: Some(session_key),
         sender_name: Some(sender_name),
         message,

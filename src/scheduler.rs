@@ -53,7 +53,10 @@ pub fn spawn_scheduler(state: Arc<AppState>) {
                 );
                 }
             }
+            recover_interrupted_runs(&state).await;
             // Run once at startup so overdue tasks are not delayed until the first tick.
+            // A task that missed several firings during downtime runs once, not once
+            // per missed firing; its next run is computed from now.
             run_due_tasks(&state).await;
 
             // Align polling to wall-clock minute boundaries for stable "every minute" behavior.
@@ -77,6 +80,36 @@ pub fn spawn_scheduler(state: Arc<AppState>) {
             }
         }
     });
+}
+
+/// Close runs that were in flight when the previous process stopped: each
+/// becomes `failed` ("interrupted") and is reported like any other failure.
+/// The task itself is active again and, being overdue, runs once more on the
+/// first poll.
+async fn recover_interrupted_runs(state: &Arc<AppState>) {
+    let now = Utc::now().to_rfc3339();
+    match call_blocking(state.db.clone(), move |db| {
+        db.recover_interrupted_task_runs(&now)
+    })
+    .await
+    {
+        Ok(runs) => {
+            for run in runs {
+                warn!(
+                    "Scheduler: task #{} run {} was interrupted by a restart",
+                    run.task_id, run.id
+                );
+                crate::task_notify::notify_task_failure(
+                    state,
+                    run.task_id,
+                    run.chat_id,
+                    "the server restarted while the task was running; it will run again now",
+                )
+                .await;
+            }
+        }
+        Err(e) => warn!("Scheduler: failed to recover interrupted task runs: {e}"),
+    }
 }
 
 fn resolve_task_timezone(task_timezone: &str, default_timezone: &str) -> chrono_tz::Tz {
@@ -298,6 +331,276 @@ async fn verify_task_contract(
     (annotated, failed)
 }
 
+/// Outcome of one scheduled run before it is written to the run record.
+struct TaskRunResult {
+    success: bool,
+    summary: Option<String>,
+    error: Option<String>,
+    /// `none`, `pending` (queued in the outbox) or `delivered`.
+    delivery_status: &'static str,
+    delivery_id: Option<String>,
+}
+
+impl TaskRunResult {
+    fn failed(error: String) -> Self {
+        Self {
+            success: false,
+            summary: Some(clip_summary(&error)),
+            error: Some(error),
+            delivery_status: "none",
+            delivery_id: None,
+        }
+    }
+}
+
+fn clip_summary(text: &str) -> String {
+    if text.len() > 200 {
+        format!("{}...", &text[..floor_char_boundary(text, 200)])
+    } else {
+        text.to_string()
+    }
+}
+
+/// Deliver a run's output to the task's chat and fold the result into the
+/// run outcome: delivered, queued in the outbox (`pending`), or failed.
+async fn deliver_run_output(
+    state: &Arc<AppState>,
+    task: &microclaw::engine::storage::db::ScheduledTask,
+    routing: &ChatRouting,
+    text: &str,
+) -> TaskRunResult {
+    let bot_username = state.config.bot_username_for_channel(&routing.channel_name);
+    match deliver_scheduler_message_with_backoff(state, &bot_username, task.chat_id, text).await {
+        Err(delivery_err) => {
+            error!(
+                "Scheduler: task #{} produced output but delivery failed: {}",
+                task.id, delivery_err
+            );
+            TaskRunResult {
+                success: false,
+                summary: Some(format!("Delivery error: {delivery_err}")),
+                error: Some(format!("delivery error: {delivery_err}")),
+                delivery_status: "delivery_failed",
+                delivery_id: None,
+            }
+        }
+        Ok(DeliveryOutcome::Delivered) => TaskRunResult {
+            success: true,
+            summary: Some(clip_summary(text)),
+            error: None,
+            delivery_status: "delivered",
+            delivery_id: None,
+        },
+        Ok(DeliveryOutcome::Queued {
+            delivery_id,
+            failed_chunk,
+            total_chunks,
+        }) => TaskRunResult {
+            success: true,
+            summary: Some(format!(
+                "{} [delivery queued: {delivery_id}, chunk {failed_chunk}/{total_chunks}]",
+                clip_summary(text)
+            )),
+            error: None,
+            delivery_status: "pending",
+            delivery_id: Some(delivery_id),
+        },
+    }
+}
+
+/// Longest command output posted to the chat by a direct-exec task.
+const EXEC_OUTPUT_MAX_CHARS: usize = 3500;
+
+/// Run a direct-exec task: the stored command goes through the same shell
+/// tool path as an interactive `bash` call (tool policy, egress policy,
+/// sandbox), and its output is posted to the chat. No LLM is involved. The
+/// approval was given when the task was created, so the run carries the
+/// approval marker.
+async fn run_exec_task(
+    state: &Arc<AppState>,
+    task: &microclaw::engine::storage::db::ScheduledTask,
+    routing: &ChatRouting,
+) -> TaskRunResult {
+    let auth = microclaw::engine::tool_runtime::runtime::ToolAuthContext {
+        caller_channel: routing.channel_name.clone(),
+        caller_chat_id: task.chat_id,
+        principal: "scheduler".to_string(),
+        control_chat_ids: state.config.control_chat_ids.clone(),
+        env_files: Vec::new(),
+    };
+    let mut input = serde_json::json!({ "command": task.prompt });
+    input[microclaw::engine::tool_runtime::runtime::HIGH_RISK_APPROVED_KEY] =
+        serde_json::Value::Bool(true);
+    let timeout = Duration::from_secs(SCHEDULED_TASK_TIMEOUT_SECS);
+    let result =
+        match tokio::time::timeout(timeout, state.tools.execute_with_auth("bash", input, &auth))
+            .await
+        {
+            Err(_elapsed) => {
+                error!(
+                    "Scheduler: exec task #{} timed out after {}s",
+                    task.id, SCHEDULED_TASK_TIMEOUT_SECS
+                );
+                return TaskRunResult::failed(format!(
+                    "command timed out after {SCHEDULED_TASK_TIMEOUT_SECS}s"
+                ));
+            }
+            Ok(result) => result,
+        };
+    if result.is_error {
+        error!("Scheduler: exec task #{} failed", task.id);
+        return TaskRunResult::failed(format!("command failed: {}", result.content.trim()));
+    }
+    let output = result.content.trim();
+    if output.is_empty() {
+        return TaskRunResult {
+            success: true,
+            summary: Some("(no output)".to_string()),
+            error: None,
+            delivery_status: "none",
+            delivery_id: None,
+        };
+    }
+    let text = if output.len() > EXEC_OUTPUT_MAX_CHARS {
+        format!(
+            "{}\n… (output truncated)",
+            &output[..floor_char_boundary(output, EXEC_OUTPUT_MAX_CHARS)]
+        )
+    } else {
+        output.to_string()
+    };
+    deliver_run_output(state, task, routing, &text).await
+}
+
+/// Run an agent task: one LLM turn over the stored prompt, bounded by a
+/// wall-clock timeout, verified against its completion contract, then
+/// delivered. Failures are returned, not posted: the caller sends one
+/// rate-limited notice.
+async fn run_agent_task(
+    state: &Arc<AppState>,
+    task: &microclaw::engine::storage::db::ScheduledTask,
+    routing: &ChatRouting,
+    experience_run_id: &str,
+) -> TaskRunResult {
+    let mut agent_future = Box::pin(process_with_agent_with_experience_id(
+        state,
+        AgentRequestContext {
+            caller_channel: &routing.channel_name,
+            chat_id: task.chat_id,
+            chat_type: routing.conversation.as_agent_chat_type(),
+        },
+        Some(&task.prompt),
+        None,
+        experience_run_id.to_string(),
+    ));
+    let timeout = Duration::from_secs(SCHEDULED_TASK_TIMEOUT_SECS);
+    match tokio::time::timeout(timeout, &mut agent_future).await {
+        Err(_elapsed) => {
+            error!(
+                "Scheduler: task #{} timed out after {}s",
+                task.id, SCHEDULED_TASK_TIMEOUT_SECS
+            );
+            // Keep the future alive while signalling cancellation so its
+            // normal epilogue unregisters the exact active run and releases
+            // the per-chat guard before another turn can start.
+            crate::run_control::abort_runs(&routing.channel_name, task.chat_id).await;
+            let _ = agent_future.await;
+            let timed_out_run_id = experience_run_id.to_string();
+            if let Err(e) = call_blocking(state.db.clone(), move |db| {
+                db.finish_experience_run(
+                    &timed_out_run_id,
+                    "failed",
+                    Some("scheduled task timed out"),
+                    (SCHEDULED_TASK_TIMEOUT_SECS * 1000) as i64,
+                )?;
+                db.record_verifier_result(
+                    &timed_out_run_id,
+                    "environmental",
+                    "scheduler_timeout",
+                    "failed",
+                    1.0,
+                    Some("agent future exceeded the scheduler wall-clock timeout"),
+                    Some("scheduled_task"),
+                    None,
+                )
+            })
+            .await
+            {
+                warn!(
+                    "Scheduler: failed to close timed-out experience for task #{}: {e}",
+                    task.id
+                );
+            }
+            TaskRunResult {
+                success: false,
+                summary: Some(format!("Timed out after {}s", SCHEDULED_TASK_TIMEOUT_SECS)),
+                error: Some(format!(
+                    "timed out after {SCHEDULED_TASK_TIMEOUT_SECS}s and was stopped"
+                )),
+                delivery_status: "none",
+                delivery_id: None,
+            }
+        }
+        Ok(Ok(response)) => {
+            // Completion contract: verify the run's outcome with real checks
+            // before deciding success. A failed contract marks the run failed,
+            // so one-shot tasks flow into the existing DLQ + auto-replay
+            // (bounded retry) instead of being recorded as done.
+            let (response, contract_failed) =
+                verify_task_contract(state, task, routing, experience_run_id, response).await;
+            if response.starts_with(crate::agent_engine::TOKEN_BUDGET_REFUSAL_PREFIX) {
+                // Budget-refused turn: don't deliver the canned notice to the
+                // chat; record it in the run history instead.
+                warn!(
+                    "Scheduler: task #{} skipped — chat {} token budget exhausted",
+                    task.id, task.chat_id
+                );
+                TaskRunResult {
+                    success: true,
+                    summary: Some("skipped: token budget exhausted".to_string()),
+                    error: None,
+                    delivery_status: "none",
+                    delivery_id: None,
+                }
+            } else if contract_failed {
+                // The evidence goes into the run record and the (rate-limited)
+                // failure notice rather than into the chat on every run.
+                let summary_end = floor_char_boundary(&response, 200);
+                TaskRunResult {
+                    success: false,
+                    summary: Some(format!(
+                        "completion contract failed: {}",
+                        &response[..summary_end]
+                    )),
+                    error: Some(format!("completion contract failed: {response}")),
+                    delivery_status: "none",
+                    delivery_id: None,
+                }
+            } else if !response.is_empty() {
+                deliver_run_output(state, task, routing, &response).await
+            } else {
+                TaskRunResult {
+                    success: true,
+                    summary: None,
+                    error: None,
+                    delivery_status: "none",
+                    delivery_id: None,
+                }
+            }
+        }
+        Ok(Err(e)) => {
+            error!("Scheduler: task #{} failed: {e}", task.id);
+            TaskRunResult {
+                success: false,
+                summary: Some(format!("Error: {e}")),
+                error: Some(e.to_string()),
+                delivery_status: "none",
+                delivery_id: None,
+            }
+        }
+    }
+}
+
 /// Execute a single claimed scheduled task end-to-end: run the agent (bounded by
 /// a wall-clock timeout so a hung run can't pin a slot forever), deliver the
 /// reply, log the run, enqueue a DLQ entry on failure, and reschedule (or mark
@@ -349,197 +652,79 @@ async fn run_one_due_task(
             }
         });
 
-    // Run agent loop with the task prompt, bounded by a wall-clock timeout.
-    let experience_run_id = uuid::Uuid::new_v4().to_string();
-    let mut agent_future = Box::pin(process_with_agent_with_experience_id(
-        &state,
-        AgentRequestContext {
-            caller_channel: &routing.channel_name,
-            chat_id: task.chat_id,
-            chat_type: routing.conversation.as_agent_chat_type(),
-        },
-        Some(&task.prompt),
-        None,
-        experience_run_id.clone(),
-    ));
-    let timeout = Duration::from_secs(SCHEDULED_TASK_TIMEOUT_SECS);
-    let (success, result_summary) = match tokio::time::timeout(timeout, &mut agent_future).await {
-        Err(_elapsed) => {
-            error!(
-                "Scheduler: task #{} timed out after {}s",
-                task.id, SCHEDULED_TASK_TIMEOUT_SECS
-            );
-            let bot_username = state.config.bot_username_for_channel(&routing.channel_name);
-            let err_text = format!(
-                "Scheduled task #{} timed out after {}s and was stopped.",
-                task.id, SCHEDULED_TASK_TIMEOUT_SECS
-            );
-            let _ = deliver_scheduler_message_with_backoff(
-                &state,
-                &bot_username,
-                task.chat_id,
-                &err_text,
-            )
-            .await;
-            // Keep the future alive while signalling cancellation so its
-            // normal epilogue unregisters the exact active run and releases
-            // the per-chat guard before another turn can start.
-            crate::run_control::abort_runs(&routing.channel_name, task.chat_id).await;
-            let _ = agent_future.await;
-            let timed_out_run_id = experience_run_id.clone();
-            if let Err(e) = call_blocking(state.db.clone(), move |db| {
-                db.finish_experience_run(
-                    &timed_out_run_id,
-                    "failed",
-                    Some("scheduled task timed out"),
-                    (SCHEDULED_TASK_TIMEOUT_SECS * 1000) as i64,
-                )?;
-                db.record_verifier_result(
-                    &timed_out_run_id,
-                    "environmental",
-                    "scheduler_timeout",
-                    "failed",
-                    1.0,
-                    Some("agent future exceeded the scheduler wall-clock timeout"),
-                    Some("scheduled_task"),
-                    None,
-                )
-            })
-            .await
-            {
-                warn!(
-                    "Scheduler: failed to close timed-out experience for task #{}: {e}",
-                    task.id
-                );
-            }
-            (
-                false,
-                Some(format!("Timed out after {}s", SCHEDULED_TASK_TIMEOUT_SECS)),
-            )
-        }
-        Ok(Ok(response)) => {
-            // Completion contract: verify the run's outcome with real checks
-            // before deciding success. A failed contract marks the run failed,
-            // so one-shot tasks flow into the existing DLQ + auto-replay
-            // (bounded retry) instead of being recorded as done.
-            let (response, contract_failed) =
-                verify_task_contract(&state, &task, &routing, &experience_run_id, response).await;
-            if response.starts_with(crate::agent_engine::TOKEN_BUDGET_REFUSAL_PREFIX) {
-                // Budget-refused turn: don't deliver the canned notice to the
-                // chat; record it in the run history instead.
-                warn!(
-                    "Scheduler: task #{} skipped — chat {} token budget exhausted",
-                    task.id, task.chat_id
-                );
-                (true, Some("skipped: token budget exhausted".to_string()))
-            } else if contract_failed {
-                // Deliver the annotated response so the user sees the evidence,
-                // but record the run as failed.
-                if !response.is_empty() {
-                    let bot_username = state.config.bot_username_for_channel(&routing.channel_name);
-                    let _ = deliver_scheduler_message_with_backoff(
-                        &state,
-                        &bot_username,
-                        task.chat_id,
-                        &response,
-                    )
-                    .await;
-                }
-                let summary_end = floor_char_boundary(&response, 200);
-                (
-                    false,
-                    Some(format!(
-                        "completion contract failed: {}",
-                        &response[..summary_end]
-                    )),
-                )
-            } else if !response.is_empty() {
-                let bot_username = state.config.bot_username_for_channel(&routing.channel_name);
-                match deliver_scheduler_message_with_backoff(
-                    &state,
-                    &bot_username,
-                    task.chat_id,
-                    &response,
-                )
-                .await
-                {
-                    Err(delivery_err) => {
-                        error!(
-                            "Scheduler: task #{} generated a reply but delivery failed: {}",
-                            task.id, delivery_err
-                        );
-                        (false, Some(format!("Delivery error: {delivery_err}")))
-                    }
-                    Ok(outcome) => {
-                        let mut summary = if response.len() > 200 {
-                            format!("{}...", &response[..floor_char_boundary(&response, 200)])
-                        } else {
-                            response
-                        };
-                        if let DeliveryOutcome::Queued {
-                            delivery_id,
-                            failed_chunk,
-                            total_chunks,
-                        } = outcome
-                        {
-                            summary.push_str(&format!(
-                                " [delivery queued: {delivery_id}, chunk {failed_chunk}/{total_chunks}]"
-                            ));
-                        }
-                        (true, Some(summary))
-                    }
-                }
-            } else {
-                (true, None)
-            }
-        }
-        Ok(Err(e)) => {
-            error!("Scheduler: task #{} failed: {e}", task.id);
-            let err_text = format!("Scheduled task #{} failed: {e}", task.id);
-            let bot_username = state.config.bot_username_for_channel(&routing.channel_name);
-            let summary = match deliver_scheduler_message_with_backoff(
-                &state,
-                &bot_username,
-                task.chat_id,
-                &err_text,
-            )
-            .await
-            {
-                Ok(DeliveryOutcome::Delivered) => format!("Error: {e}"),
-                Ok(DeliveryOutcome::Queued { delivery_id, .. }) => {
-                    format!("Error: {e}; notification queued: {delivery_id}")
-                }
-                Err(delivery_err) => {
-                    warn!(
-                        "Scheduler: failed to notify chat {} about task #{} failure: {}",
-                        task.chat_id, task.id, delivery_err
-                    );
-                    format!("Error: {e}; delivery error: {delivery_err}")
-                }
-            };
-            (false, Some(summary))
+    let usage_watermark = call_blocking(state.db.clone(), |db| db.llm_usage_watermark())
+        .await
+        .unwrap_or(0);
+    let kind_for_log = task.kind.clone();
+    let started_for_open = started_at_str.clone();
+    let run_log_id = match call_blocking(state.db.clone(), move |db| {
+        db.start_task_run(task.id, task.chat_id, &kind_for_log, &started_for_open)
+    })
+    .await
+    {
+        Ok(id) => Some(id),
+        Err(e) => {
+            error!("Scheduler: failed to open run record for #{}: {e}", task.id);
+            None
         }
     };
+
+    let experience_run_id = uuid::Uuid::new_v4().to_string();
+    let is_exec = task.kind == microclaw::engine::storage::db::TASK_KIND_EXEC;
+    let result = if is_exec {
+        run_exec_task(&state, &task, &routing).await
+    } else {
+        run_agent_task(&state, &task, &routing, &experience_run_id).await
+    };
+    let success = result.success;
+    let result_summary = result.summary.clone();
 
     let finished_at = Utc::now();
     let finished_at_str = finished_at.to_rfc3339();
     let duration_ms = (finished_at - started_at).num_milliseconds();
 
-    // Log the task run
+    let (input_tokens, output_tokens, llm_requests) = call_blocking(state.db.clone(), move |db| {
+        db.llm_usage_since_watermark(task.chat_id, usage_watermark)
+    })
+    .await
+    .unwrap_or((0, 0, 0));
+
+    // Close the run record with its one final state.
+    let outcome = microclaw::engine::storage::db::TaskRunOutcome {
+        success,
+        result_summary: result.summary.clone(),
+        error: result.error.clone(),
+        delivery_status: result.delivery_status.to_string(),
+        delivery_id: result.delivery_id.clone(),
+        input_tokens,
+        output_tokens,
+        llm_requests,
+    };
     let log_summary = result_summary.clone();
     let started_for_log = started_at_str.clone();
     let finished_for_log = finished_at_str.clone();
     let scheduler_experience_run_id = experience_run_id.clone();
     if let Err(e) = call_blocking(state.db.clone(), move |db| {
-        db.log_task_run(
-            task.id,
-            task.chat_id,
-            &started_for_log,
-            &finished_for_log,
-            duration_ms,
-            success,
-            log_summary.as_deref(),
-        )?;
+        match run_log_id {
+            Some(run_log_id) => {
+                db.finish_task_run(run_log_id, &finished_for_log, duration_ms, &outcome)?;
+            }
+            None => {
+                db.log_task_run(
+                    task.id,
+                    task.chat_id,
+                    &started_for_log,
+                    &finished_for_log,
+                    duration_ms,
+                    success,
+                    log_summary.as_deref(),
+                )?;
+            }
+        }
+        if is_exec {
+            // No agent turn ran, so there is no experience run to attach to.
+            return Ok(());
+        }
         db.ingest_outcome_envelope(&microclaw::engine::storage::db::OutcomeEnvelopeV1 {
             envelope_id: format!("scheduler-run-log:{scheduler_experience_run_id}"),
             run_id: scheduler_experience_run_id,
@@ -592,6 +777,18 @@ async fn run_one_due_task(
                 task.id
             );
         }
+        // Tell the chat (rate-limited per task; falls back to the control
+        // chat when this chat cannot be reached).
+        let reason = result
+            .error
+            .clone()
+            .or(result_summary.clone())
+            .unwrap_or_else(|| "unknown error".to_string());
+        crate::task_notify::notify_task_failure(&state, task.id, task.chat_id, &reason).await;
+    } else if result.delivery_status != "pending" {
+        // Delivered (or nothing to deliver): a task that had been failing is
+        // healthy again. A queued reply is settled by the outbox loop.
+        crate::task_notify::notify_task_recovered(&state, task.id, task.chat_id).await;
     }
 
     // Lifecycle decision (prefer task-specific timezone; fallback to app
@@ -2278,6 +2475,9 @@ fn persist_curated_user_model(
         Err(e) => warn!("Reflector: USER.md write failed for chat {chat_id}: {e}"),
     }
 }
+
+#[cfg(test)]
+mod reliability_tests;
 
 #[cfg(test)]
 mod tests {

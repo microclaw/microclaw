@@ -36,6 +36,7 @@ use middleware::*;
 include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
 
 mod a2a;
+mod approvals;
 mod auth;
 mod chat_abort;
 mod config;
@@ -58,6 +59,8 @@ pub mod dto;
 pub mod metrics_sink;
 pub mod server;
 pub mod state;
+#[cfg(test)]
+mod tasks_approvals_tests;
 #[cfg(test)]
 pub(crate) mod test_prelude;
 
