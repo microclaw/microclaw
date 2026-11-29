@@ -8,7 +8,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "install-browser": "playwright install chromium",
+    "install-browser": "node scripts/install-browsers.mjs",
     "test": "playwright test"
   },
   "devDependencies": {

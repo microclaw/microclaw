@@ -26,6 +26,27 @@ export async function signIn(page: Page, url = '/'): Promise<void> {
   await expect(page.getByPlaceholder(COMPOSER_PLACEHOLDER)).toBeVisible()
 }
 
+// Call the Server API with the signed-in page's session (cookies plus the
+// CSRF header the Server expects on writes).
+export async function apiCall<T = any>(page: Page, method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, data?: unknown): Promise<T> {
+  const cookies = await page.context().cookies()
+  const csrf = cookies.find((cookie) => cookie.name === 'mc_csrf')?.value ?? ''
+  const response = await page.request.fetch(apiPath(path), {
+    method,
+    headers: { 'x-csrf-token': csrf },
+    ...(data === undefined ? {} : { data }),
+  })
+  const body = await response.text()
+  expect(response.ok(), `${method} ${path} -> ${response.status()} ${body}`).toBe(true)
+  return JSON.parse(body || '{}') as T
+}
+
+export async function send(page: Page, text: string): Promise<void> {
+  const composer = page.getByPlaceholder(COMPOSER_PLACEHOLDER)
+  await composer.fill(text)
+  await composer.press('Enter')
+}
+
 export async function skipPasswordPrompt(page: Page): Promise<void> {
   const prompt = page.getByRole('dialog', { name: 'Change the default password' })
   await expect(prompt).toBeVisible()
