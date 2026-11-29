@@ -1476,8 +1476,6 @@ channels:
             json!({
                 "api_key": "***",
                 "embedding_api_key": "***",
-                "telegram_bot_token": "***",
-                "discord_bot_token": "***",
                 "a2a_shared_tokens": ["***"],
                 "channel_configs": {"telegram": {
                     "bot_token": "***",

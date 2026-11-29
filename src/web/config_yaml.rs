@@ -295,7 +295,8 @@ pub(crate) fn normalize_id_lists(
     match value {
         serde_json::Value::Object(map) => {
             for (key, child) in map.iter_mut() {
-                if keys.contains(&key.as_str()) && child.is_array() {
+                if keys.contains(&key.as_str()) && !child.is_null() {
+                    // `null` removes the key; anything else must be a list.
                     *child = parse_id_list(child).map_err(|e| format!("{key}: {e}"))?;
                 } else {
                     normalize_id_lists(child, keys)?;
