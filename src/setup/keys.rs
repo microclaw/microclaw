@@ -1,18 +1,19 @@
 use super::*;
 
 // Declarative channel metadata is owned by each channel module.
+// Only the channels compiled into this build are offered. Supported
+// channels come first; experimental ones are last and labelled as such.
 pub(crate) const DYNAMIC_CHANNELS: &[DynamicChannelDef] = &[
-    slack::SETUP_DEF,
-    feishu::SETUP_DEF,
-    irc::SETUP_DEF,
-    whatsapp::SETUP_DEF,
-    imessage::SETUP_DEF,
-    email::SETUP_DEF,
-    nostr::SETUP_DEF,
-    signal::SETUP_DEF,
-    dingtalk::SETUP_DEF,
-    qq::SETUP_DEF,
-    weixin::SETUP_DEF,
+    #[cfg(feature = "channel-slack")]
+    crate::channels::slack::SETUP_DEF,
+    #[cfg(feature = "channel-feishu")]
+    crate::channels::feishu::SETUP_DEF,
+    #[cfg(feature = "channel-weixin")]
+    crate::channels::weixin::SETUP_DEF,
+    #[cfg(feature = "channel-webhook")]
+    crate::channels::webhook::SETUP_DEF,
+    #[cfg(feature = "channel-irc")]
+    crate::channels::irc::SETUP_DEF,
 ];
 
 /// Build the setup-wizard field key from channel name + yaml key.

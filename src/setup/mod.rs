@@ -28,9 +28,6 @@ use crate::http_client::llm_user_agent;
 use microclaw::protocol::error::MicroClawError;
 use microclaw::protocol::text::floor_char_boundary;
 
-use crate::channels::{
-    dingtalk, email, feishu, imessage, irc, nostr, qq, signal, slack, weixin, whatsapp,
-};
 use crate::setup_def::{ChannelFieldDef, DynamicChannelDef};
 
 pub mod app;

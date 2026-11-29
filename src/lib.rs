@@ -24,7 +24,9 @@ pub use microclaw::engine::{
 /// it by default; builds that do not serve the console can disable it.
 pub const EMBEDDED_WEB_UI_ENABLED: bool = cfg!(feature = "embedded-web-ui");
 
+#[cfg(feature = "channel-discord")]
 pub use channels::discord;
+#[cfg(feature = "channel-telegram")]
 pub use channels::telegram;
 pub use microclaw::engine::builtin_skills;
 pub use microclaw::engine::channel;

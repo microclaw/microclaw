@@ -1,0 +1,1092 @@
+//! The one inbound pipeline.
+//!
+//! A channel adapter does two things: it translates a platform event into an
+//! [`InboundMessage`] and it implements the outbound actions of
+//! [`ChannelAdapter`]. Everything between — duplicate and pre-start drops,
+//! slash commands, chat resolution, storage, group mention gating, the turn
+//! queue, the typing indicator, the agent run with its event tap, the
+//! progress heartbeat, file-diff messages, the approval prompt, final reply
+//! delivery with the outbox fallback, bot-message storage and the
+//! queued-message rerun — happens here, once, for every channel.
+//!
+//! Progress updates, approval buttons and diff messages are driven by the
+//! adapter's declared [`ChannelCapabilities`], never by the channel's name.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use tracing::{debug, error, info, warn};
+
+use crate::agent_engine::{
+    maybe_rerun_for_pending, process_with_agent_with_events_guarded, should_suppress_user_error,
+    AgentEvent, AgentRequestContext,
+};
+use crate::channels::event_tap::{
+    mid_turn_injection_ack_text, progress_updates_settings, DiffEmit, EventTap, InjectionAck,
+    ProgressConfig, ProgressEmit, TapOptions,
+};
+use crate::channels::startup_guard::{
+    should_drop_pre_start_message, should_drop_recent_duplicate_message,
+};
+use crate::chat_commands::{
+    handle_chat_command, is_slash_command, maybe_handle_plugin_command, unknown_command_response,
+};
+use crate::chat_turn_queue::PendingMessage;
+use crate::runtime::AppState;
+use crate::tools::ToolAuthContext;
+use microclaw::engine::channel::ConversationKind;
+use microclaw::engine::channel_adapter::{
+    ButtonStyle, ButtonTapHandle, ChannelAdapter, ChannelButton, ChannelCapabilities,
+    OutboundContext,
+};
+use microclaw::engine::storage::db::{call_blocking, StoredMessage};
+
+/// Seconds between typing-indicator refreshes while a turn runs.
+const TYPING_REFRESH_SECS: u64 = 4;
+
+/// Sent when a turn ends without any visible text.
+pub const EMPTY_REPLY_FALLBACK: &str =
+    "I couldn't produce a visible reply after an automatic retry. Please try again.";
+
+/// An image the model should see with this message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboundImage {
+    pub base64: String,
+    pub media_type: String,
+}
+
+/// A file that arrived with the message and was saved for the agent's tools.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboundAttachment {
+    pub file_name: String,
+    pub mime_type: Option<String>,
+    pub size_bytes: u64,
+    /// Where the adapter saved the file, if it did.
+    pub saved_path: Option<String>,
+}
+
+/// The message an inbound message replies to (reply-quote forwarding).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplyQuote {
+    pub author: Option<String>,
+    pub text: String,
+}
+
+/// What the pipeline should do with a message after storing it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InboundDisposition {
+    /// Store it and, when the bot is addressed, answer it.
+    #[default]
+    Process,
+    /// Store it for context only (for example a group outside the
+    /// allow-list). Never answered, slash commands included.
+    StoreOnly,
+}
+
+/// A channel-neutral inbound message. Adapters build one per platform event
+/// and hand it to [`process_inbound`].
+#[derive(Debug, Clone)]
+pub struct InboundMessage {
+    /// Channel instance name, as registered in the `ChannelRegistry`
+    /// (`telegram`, `telegram.ops`, `webhook.dingtalk`, …).
+    pub channel: String,
+    /// The platform's chat identifier (what outbound actions address).
+    pub external_chat_id: String,
+    pub chat_kind: ConversationKind,
+    /// DB `chat_type` string, one of the adapter's `chat_type_routes`.
+    pub db_chat_type: String,
+    pub chat_title: Option<String>,
+    pub sender_id: Option<String>,
+    pub sender_name: String,
+    /// The platform's message id. Empty = no dedupe by id is possible.
+    pub message_id: String,
+    /// Platform send time in epoch milliseconds (pre-start drop check).
+    pub timestamp_ms: Option<i64>,
+    pub text: String,
+    pub images: Vec<InboundImage>,
+    pub attachments: Vec<InboundAttachment>,
+    pub reply_quote: Option<ReplyQuote>,
+    /// Whether the bot was addressed: always true in private chats; in
+    /// groups a mention, a reply to the bot, or the channel's no-mention
+    /// setting.
+    pub addressed: bool,
+    /// Raw thread/topic id the message arrived in, if any.
+    pub thread: Option<String>,
+    /// The text is a voice transcription (enables the voice round-trip and
+    /// skips reply-quote prefixing).
+    pub voice: bool,
+    pub disposition: InboundDisposition,
+    /// Internal chat id used when chat resolution fails (legacy numeric
+    /// platforms). `None` = give up on a resolution failure.
+    pub fallback_chat_id: Option<i64>,
+    /// Name the bot's replies are stored under.
+    pub bot_username: String,
+}
+
+impl InboundMessage {
+    /// A private-chat text message with every optional field empty.
+    pub fn text_message(
+        channel: impl Into<String>,
+        external_chat_id: impl Into<String>,
+        db_chat_type: impl Into<String>,
+        sender_name: impl Into<String>,
+        message_id: impl Into<String>,
+        text: impl Into<String>,
+    ) -> Self {
+        Self {
+            channel: channel.into(),
+            external_chat_id: external_chat_id.into(),
+            chat_kind: ConversationKind::Private,
+            db_chat_type: db_chat_type.into(),
+            chat_title: None,
+            sender_id: None,
+            sender_name: sender_name.into(),
+            message_id: message_id.into(),
+            timestamp_ms: None,
+            text: text.into(),
+            images: Vec::new(),
+            attachments: Vec::new(),
+            reply_quote: None,
+            addressed: true,
+            thread: None,
+            voice: false,
+            disposition: InboundDisposition::Process,
+            fallback_chat_id: None,
+            bot_username: String::new(),
+        }
+    }
+
+    fn is_private(&self) -> bool {
+        self.chat_kind == ConversationKind::Private
+    }
+
+    fn agent_chat_type(&self) -> &'static str {
+        self.chat_kind.as_agent_chat_type()
+    }
+
+    /// The text stored in chat history (and therefore what the agent reads):
+    /// the message text with image / saved-document markers in front.
+    pub fn stored_content(&self) -> String {
+        let text = &self.text;
+        if !self.images.is_empty() {
+            return if text.trim().is_empty() {
+                "[image]".to_string()
+            } else {
+                format!("[image] {text}")
+            };
+        }
+        if let Some(path) = self
+            .attachments
+            .iter()
+            .find_map(|a| a.saved_path.as_deref())
+        {
+            return if text.trim().is_empty() {
+                format!("[document] saved_path={path}")
+            } else {
+                format!("[document] saved_path={path} {text}")
+            };
+        }
+        text.clone()
+    }
+
+    fn has_content(&self) -> bool {
+        !self.text.trim().is_empty()
+            || !self.images.is_empty()
+            || self.attachments.iter().any(|a| a.saved_path.is_some())
+    }
+}
+
+/// What the pipeline did with an inbound message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InboundOutcome {
+    /// Older than the channel's start time.
+    DroppedPreStart,
+    /// Same message id seen recently, or already stored.
+    DroppedDuplicate,
+    /// Nothing to process (no text, image or file).
+    DroppedEmpty,
+    /// No adapter is registered under the message's channel name, or the
+    /// chat could not be resolved.
+    Unroutable,
+    /// A slash command was answered; nothing reached the agent.
+    CommandAnswered,
+    /// Stored for context, not answered (not addressed, or store-only).
+    StoredOnly,
+    /// Routed to a focused sub-agent run.
+    RoutedToSubagent,
+    /// A turn is already running for the chat; the message was queued.
+    Queued,
+    /// The agent ran and its reply was delivered and stored.
+    Replied,
+    /// The agent ran; the final reply was suppressed because `send_message`
+    /// already delivered the output.
+    ReplySuppressed,
+    /// The agent ran; delivery failed and the reply went to the outbox.
+    ReplyQueuedToOutbox,
+    /// The agent turn failed.
+    Failed,
+}
+
+fn base_channel(channel: &str) -> &str {
+    channel.split('.').next().unwrap_or(channel)
+}
+
+/// Callback id of approval button `choice` (1 approve once, 2 always, 3
+/// deny) for a chat. Short enough for Telegram's 64-byte callback data.
+pub fn approval_button_id(
+    choice: usize,
+    internal_chat_id: i64,
+    chat_kind: ConversationKind,
+) -> String {
+    let code = if chat_kind == ConversationKind::Private {
+        "p"
+    } else {
+        "g"
+    };
+    format!("apv:{choice}:{internal_chat_id}:{code}")
+}
+
+/// Parse an approval button id into `(choice, internal chat id, chat kind)`.
+pub fn parse_approval_button_id(id: &str) -> Option<(usize, i64, ConversationKind)> {
+    let rest = id.strip_prefix("apv:")?;
+    let mut parts = rest.splitn(3, ':');
+    let choice = match parts.next()? {
+        "1" => 1,
+        "2" => 2,
+        "3" => 3,
+        _ => return None,
+    };
+    let chat_id = parts.next()?.parse::<i64>().ok()?;
+    let kind = if parts.next().unwrap_or("p") == "p" {
+        ConversationKind::Private
+    } else {
+        ConversationKind::Group
+    };
+    Some((choice, chat_id, kind))
+}
+
+/// The three approval buttons for a chat, labelled in the configured
+/// user-message language.
+pub fn approval_buttons(
+    lang: crate::config::UserMessageLanguage,
+    internal_chat_id: i64,
+    chat_kind: ConversationKind,
+) -> Vec<ChannelButton> {
+    let styles = [
+        ButtonStyle::Success,
+        ButtonStyle::Primary,
+        ButtonStyle::Danger,
+    ];
+    crate::messages::approval_button_labels(lang)
+        .into_iter()
+        .zip(styles)
+        .enumerate()
+        .map(|(i, (label, style))| ChannelButton {
+            id: approval_button_id(i + 1, internal_chat_id, chat_kind),
+            label,
+            style,
+        })
+        .collect()
+}
+
+async fn store_bot_message(state: &AppState, chat_id: i64, sender: &str, content: String) {
+    let bot_msg = StoredMessage {
+        id: uuid::Uuid::new_v4().to_string(),
+        chat_id,
+        sender_name: sender.to_string(),
+        content,
+        is_from_bot: true,
+        timestamp: chrono::Utc::now().to_rfc3339(),
+    };
+    let _ = call_blocking(state.db.clone(), move |db| db.store_message(&bot_msg)).await;
+}
+
+/// Everything one outbound action needs: the adapter, the chat and where in
+/// the chat the reply belongs.
+#[derive(Clone)]
+struct Outbound {
+    adapter: Arc<dyn ChannelAdapter>,
+    channel: String,
+    external_chat_id: String,
+    thread: Option<String>,
+}
+
+impl Outbound {
+    fn in_thread(&self) -> OutboundContext {
+        OutboundContext {
+            thread: self.thread.clone(),
+            reply_to_message_id: None,
+        }
+    }
+
+    fn replying_to(&self, message_id: Option<&str>) -> OutboundContext {
+        OutboundContext {
+            thread: self.thread.clone(),
+            reply_to_message_id: message_id
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(ToOwned::to_owned),
+        }
+    }
+
+    async fn notice(&self, text: &str, ctx: &OutboundContext) -> Option<String> {
+        match self
+            .adapter
+            .send_notice(&self.external_chat_id, text, ctx)
+            .await
+        {
+            Ok(id) => id,
+            Err(e) => {
+                warn!("{}: send failed: {e}", self.channel);
+                None
+            }
+        }
+    }
+}
+
+/// Deliver a finished reply: send it, then store it in history; when the
+/// send fails queue it in the delivery outbox (which stores it on success).
+/// Returns whether the platform accepted it.
+async fn deliver_final_reply(
+    state: &AppState,
+    out: &Outbound,
+    chat_id: i64,
+    bot_username: &str,
+    response: String,
+    ctx: &OutboundContext,
+) -> bool {
+    match out
+        .adapter
+        .send_reply(&out.external_chat_id, &response, ctx)
+        .await
+    {
+        Ok(()) => {
+            store_bot_message(state, chat_id, bot_username, response).await;
+            true
+        }
+        Err(e) => {
+            warn!(
+                "{}: final reply delivery failed for chat {chat_id}; queued to outbox: {e}",
+                out.channel
+            );
+            let channel_name = out.channel.clone();
+            let _ = call_blocking(state.db.clone(), move |db| {
+                db.enqueue_outbox_message(chat_id, &channel_name, &response)
+            })
+            .await;
+            false
+        }
+    }
+}
+
+/// Follow an approval prompt with buttons when the channel has them. The
+/// prompt text itself already lists the numbered options, so a channel
+/// without buttons needs nothing more: the user types `1`, `2` or `3`.
+async fn offer_approval_buttons(
+    state: &AppState,
+    out: &Outbound,
+    caps: ChannelCapabilities,
+    chat_id: i64,
+    chat_kind: ConversationKind,
+) {
+    if !caps.buttons {
+        return;
+    }
+    let lang = state.config.user_message_language;
+    let buttons = approval_buttons(lang, chat_id, chat_kind);
+    if let Err(e) = out
+        .adapter
+        .send_buttons(
+            &out.external_chat_id,
+            crate::messages::approval_buttons_hint(lang),
+            &buttons,
+            &out.in_thread(),
+        )
+        .await
+    {
+        warn!("{}: approval buttons send failed: {e}", out.channel);
+    }
+}
+
+fn progress_emitter(out: &Outbound, caps: ChannelCapabilities, pin: bool) -> ProgressEmit {
+    let out = out.clone();
+    let pin = pin && caps.pin;
+    // The progress message id and how many edits it has had.
+    let slot: Arc<tokio::sync::Mutex<Option<(String, u32)>>> =
+        Arc::new(tokio::sync::Mutex::new(None));
+    // Keep one edit in reserve for the terminal state.
+    let edit_budget = out
+        .adapter
+        .max_edits_per_message()
+        .map(|max| max.saturating_sub(1));
+    Box::new(move |text, terminal| {
+        let out = out.clone();
+        let slot = slot.clone();
+        Box::pin(async move {
+            let mut slot = slot.lock().await;
+            match slot.as_mut() {
+                Some((message_id, edits)) => {
+                    let message_id = message_id.as_str();
+                    if terminal || edit_budget.is_none_or(|budget| *edits < budget) {
+                        match out
+                            .adapter
+                            .edit_text(&out.external_chat_id, message_id, &text)
+                            .await
+                        {
+                            Ok(()) => *edits += 1,
+                            Err(e) => warn!("{}: progress edit failed: {e}", out.channel),
+                        }
+                    }
+                    // Clear the pin once the turn is done so the status line
+                    // does not linger at the top of the chat.
+                    if terminal && pin {
+                        if let Err(e) = out.adapter.unpin(&out.external_chat_id, message_id).await {
+                            warn!("{}: progress unpin failed: {e}", out.channel);
+                        }
+                    }
+                }
+                None => {
+                    match out
+                        .adapter
+                        .send_notice(&out.external_chat_id, &text, &out.in_thread())
+                        .await
+                    {
+                        Ok(Some(message_id)) => {
+                            if pin && !terminal {
+                                if let Err(e) =
+                                    out.adapter.pin(&out.external_chat_id, &message_id).await
+                                {
+                                    warn!("{}: progress pin failed: {e}", out.channel);
+                                }
+                            }
+                            *slot = Some((message_id, 0));
+                        }
+                        Ok(None) => warn!(
+                            "{}: progress message has no id; it cannot be edited",
+                            out.channel
+                        ),
+                        Err(e) => warn!("{}: progress send failed: {e}", out.channel),
+                    }
+                }
+            }
+        })
+    })
+}
+
+/// Tap options for one interactive turn, built from the channel's
+/// capabilities and its `progress_updates` settings.
+fn tap_options(
+    state: &AppState,
+    out: &Outbound,
+    caps: ChannelCapabilities,
+    is_private: bool,
+) -> TapOptions {
+    let on_inject: Option<InjectionAck> = if state.config.mid_turn_injection_echo {
+        let out = out.clone();
+        Some(Box::new(move |count| {
+            let out = out.clone();
+            Box::pin(async move {
+                out.notice(&mid_turn_injection_ack_text(count), &out.in_thread())
+                    .await;
+            })
+        }))
+    } else {
+        None
+    };
+
+    let settings = progress_updates_settings(&state.config, base_channel(&out.channel));
+    let opted_in = settings.enabled && (is_private || settings.groups);
+
+    // The heartbeat edits one message in place; a channel that cannot edit
+    // gets no heartbeat rather than a stream of new messages.
+    let progress: Option<(ProgressConfig, ProgressEmit)> = if opted_in && caps.edit_message {
+        Some((settings.config, progress_emitter(out, caps, settings.pin)))
+    } else {
+        None
+    };
+
+    // File-edit diffs ride the same opt-in as the heartbeat so a channel
+    // that wants a quiet chat stays quiet.
+    let on_diff: Option<DiffEmit> = if state.config.file_diffs_in_chat && opted_in {
+        let out = out.clone();
+        Some(Box::new(move |text| {
+            let out = out.clone();
+            Box::pin(async move {
+                out.notice(&text, &out.in_thread()).await;
+            })
+        }))
+    } else {
+        None
+    };
+
+    TapOptions {
+        on_inject,
+        progress,
+        on_diff,
+        max_iterations: state.config.max_tool_iterations,
+    }
+}
+
+async fn resolve_chat(state: &AppState, msg: &InboundMessage) -> Option<i64> {
+    let channel = msg.channel.clone();
+    let external = msg.external_chat_id.clone();
+    let title = msg.chat_title.clone();
+    let chat_type = msg.db_chat_type.clone();
+    match call_blocking(state.db.clone(), move |db| {
+        db.resolve_or_create_chat_id(&channel, &external, title.as_deref(), &chat_type)
+    })
+    .await
+    {
+        Ok(id) => Some(id),
+        Err(e) => {
+            if msg.fallback_chat_id.is_none() {
+                error!(
+                    "{}: failed to resolve chat for {}: {e}",
+                    msg.channel, msg.external_chat_id
+                );
+            }
+            msg.fallback_chat_id
+        }
+    }
+}
+
+/// Run one inbound message through the pipeline.
+pub async fn process_inbound(state: Arc<AppState>, mut msg: InboundMessage) -> InboundOutcome {
+    let Some(adapter) = state.channel_registry.get(&msg.channel).cloned() else {
+        error!("inbound message for unregistered channel '{}'", msg.channel);
+        return InboundOutcome::Unroutable;
+    };
+    let caps = adapter.capabilities();
+    let out = Outbound {
+        adapter,
+        channel: msg.channel.clone(),
+        external_chat_id: msg.external_chat_id.clone(),
+        thread: msg.thread.clone(),
+    };
+
+    debug!(
+        "inbound channel={} message_id={} chat={} kind={:?} addressed={} text_preview={}",
+        msg.channel,
+        msg.message_id,
+        msg.external_chat_id,
+        msg.chat_kind,
+        msg.addressed,
+        msg.text.chars().take(80).collect::<String>()
+    );
+
+    // 1. Drop what must never be handled twice or late.
+    if should_drop_pre_start_message(&msg.channel, &msg.message_id, msg.timestamp_ms) {
+        return InboundOutcome::DroppedPreStart;
+    }
+    if should_drop_recent_duplicate_message(&msg.channel, &msg.message_id) {
+        return InboundOutcome::DroppedDuplicate;
+    }
+
+    // 2. Slash commands are answered here and never reach the agent or the
+    //    chat history.
+    if is_slash_command(&msg.text) {
+        if msg.disposition == InboundDisposition::StoreOnly
+            || (!msg.addressed && !state.config.allow_group_slash_without_mention)
+        {
+            return InboundOutcome::StoredOnly;
+        }
+        let Some(chat_id) = resolve_chat(&state, &msg).await else {
+            return InboundOutcome::Unroutable;
+        };
+        let reply = match handle_chat_command(
+            &state,
+            chat_id,
+            &msg.channel,
+            &msg.text,
+            msg.sender_id.as_deref(),
+        )
+        .await
+        {
+            Some(reply) => reply,
+            None => {
+                match maybe_handle_plugin_command(&state.config, &msg.text, chat_id, &msg.channel)
+                    .await
+                {
+                    Some(reply) => reply,
+                    None => unknown_command_response(),
+                }
+            }
+        };
+        out.notice(&reply, &out.in_thread()).await;
+        return InboundOutcome::CommandAnswered;
+    }
+
+    if !msg.has_content() {
+        return InboundOutcome::DroppedEmpty;
+    }
+
+    // 3. Reply-quote forwarding: prepend the referenced content so a terse
+    //    follow-up keeps its referent after the original left the window.
+    if !msg.voice {
+        if let Some(quote) = msg.reply_quote.as_ref() {
+            if let Some(prefix) = microclaw::protocol::text::quoted_context_prefix(
+                quote.author.as_deref(),
+                &quote.text,
+            ) {
+                msg.text = format!("{prefix}{}", msg.text);
+            }
+        }
+    }
+
+    // 4. Resolve the chat and store the message. Every message is stored,
+    //    whether or not the bot answers it: that is the group catch-up.
+    let Some(chat_id) = resolve_chat(&state, &msg).await else {
+        return InboundOutcome::Unroutable;
+    };
+    {
+        let title = msg.chat_title.clone();
+        let chat_type = msg.db_chat_type.clone();
+        let _ = call_blocking(state.db.clone(), move |db| {
+            db.upsert_chat(chat_id, title.as_deref(), &chat_type)
+        })
+        .await;
+    }
+    let stored_content = msg.stored_content();
+    let stored = StoredMessage {
+        id: if msg.message_id.trim().is_empty() {
+            uuid::Uuid::new_v4().to_string()
+        } else {
+            msg.message_id.clone()
+        },
+        chat_id,
+        sender_name: msg.sender_name.clone(),
+        content: stored_content.clone(),
+        is_from_bot: false,
+        timestamp: chrono::Utc::now().to_rfc3339(),
+    };
+    let stored_id = stored.id.clone();
+    let inserted = call_blocking(state.db.clone(), move |db| db.store_message_if_new(&stored))
+        .await
+        .unwrap_or(false);
+    if !inserted {
+        info!(
+            "{}: skipping duplicate message chat_id={chat_id} message_id={}",
+            msg.channel, msg.message_id
+        );
+        return InboundOutcome::DroppedDuplicate;
+    }
+
+    // 5. Group mention gating.
+    if msg.disposition == InboundDisposition::StoreOnly || !msg.addressed {
+        debug!(
+            "{}: stored without answering message_id={} (not addressed or store-only)",
+            msg.channel, msg.message_id
+        );
+        return InboundOutcome::StoredOnly;
+    }
+
+    let bot_username = if msg.bot_username.trim().is_empty() {
+        state.config.bot_username_for_channel(&msg.channel)
+    } else {
+        msg.bot_username.clone()
+    };
+    let reply_ctx = out.replying_to(Some(&msg.message_id));
+
+    // 6. A chat focused on a sub-agent run forwards the message to that run.
+    if state.config.subagents.thread_bound_routing_enabled {
+        let focused =
+            match call_blocking(state.db.clone(), move |db| db.get_subagent_focus(chat_id)).await {
+                Ok(v) => v,
+                Err(e) => {
+                    warn!(
+                        "{}: focused-run lookup failed for chat {chat_id}: {e}",
+                        msg.channel
+                    );
+                    None
+                }
+            };
+        if focused.is_some() {
+            let auth = ToolAuthContext {
+                caller_channel: msg.channel.clone(),
+                caller_chat_id: chat_id,
+                principal: format!("channel:{}", base_channel(&msg.channel)),
+                control_chat_ids: state.config.control_chat_ids.clone(),
+                env_files: Vec::new(),
+            };
+            let routed = state
+                .tools
+                .execute_with_auth(
+                    "subagents_send",
+                    serde_json::json!({ "message": stored_content, "chat_id": chat_id }),
+                    &auth,
+                )
+                .await;
+            if !routed.is_error {
+                let route_ack = serde_json::from_str::<serde_json::Value>(&routed.content)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("run_id")
+                            .and_then(|id| id.as_str())
+                            .map(|id| format!("Routed to focused subagent run `{id}`."))
+                    })
+                    .unwrap_or_else(|| "Routed to focused subagent continuation run.".to_string());
+                let _ = out
+                    .adapter
+                    .send_reply(&out.external_chat_id, &route_ack, &reply_ctx)
+                    .await;
+                store_bot_message(&state, chat_id, &bot_username, route_ack).await;
+                return InboundOutcome::RoutedToSubagent;
+            }
+            warn!(
+                "{}: focused subagent routing failed for chat {chat_id}: {}",
+                msg.channel, routed.content
+            );
+        }
+    }
+
+    // 7. One turn per chat: start it, or queue the message behind the
+    //    running one (it is already stored, so the rerun picks it up).
+    let turn_guard = match state
+        .chat_turn_queue
+        .try_start_or_enqueue(
+            &msg.channel,
+            chat_id,
+            PendingMessage {
+                sender_name: msg.sender_name.clone(),
+                content: stored_content.clone(),
+                message_id: stored_id,
+                timestamp: chrono::Utc::now().to_rfc3339(),
+            },
+        )
+        .await
+    {
+        Some(guard) => guard,
+        None => {
+            info!(
+                "{}: message queued (chat busy): chat_id={chat_id}, message_id={}",
+                msg.channel, msg.message_id
+            );
+            return InboundOutcome::Queued;
+        }
+    };
+
+    info!(
+        "{}: processing message from {} in chat {chat_id}: {}",
+        msg.channel,
+        msg.sender_name,
+        msg.text.chars().take(100).collect::<String>()
+    );
+
+    // 8. Typing indicator for as long as the turn runs.
+    let typing = caps.typing_indicator.then(|| {
+        let out = out.clone();
+        tokio::spawn(async move {
+            let ctx = out.in_thread();
+            loop {
+                let _ = out.adapter.send_typing(&out.external_chat_id, &ctx).await;
+                tokio::time::sleep(Duration::from_secs(TYPING_REFRESH_SECS)).await;
+            }
+        })
+    });
+    let stop_typing = || {
+        if let Some(handle) = typing.as_ref() {
+            handle.abort();
+        }
+    };
+
+    // 9. Run the agent with a live event tap.
+    let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
+    let mut tap =
+        EventTap::spawn_with_options(event_rx, tap_options(&state, &out, caps, msg.is_private()));
+    let chat_type = msg.agent_chat_type();
+    let image = msg
+        .images
+        .first()
+        .map(|img| (img.base64.clone(), img.media_type.clone()));
+    let result = process_with_agent_with_events_guarded(
+        &state,
+        AgentRequestContext {
+            caller_channel: &msg.channel,
+            chat_id,
+            chat_type,
+        },
+        None,
+        image,
+        Some(&event_tx),
+        Some(turn_guard),
+    )
+    .await;
+    stop_typing();
+    // Close the local sender before reading the tail, or the replay loop
+    // would never end.
+    drop(event_tx);
+
+    let outcome = match result {
+        Ok(response) => {
+            let response_for_voice = response.clone();
+
+            // 10. Final reply. A channel with native streaming consumes the
+            //     replayed events itself.
+            let mut streamed = false;
+            if !response.is_empty() {
+                match out
+                    .adapter
+                    .send_reply_streaming(
+                        &out.external_chat_id,
+                        &response,
+                        &reply_ctx,
+                        &mut tap.replay_rx,
+                    )
+                    .await
+                {
+                    Some(Ok(())) => {
+                        streamed = true;
+                        store_bot_message(&state, chat_id, &bot_username, response.clone()).await;
+                    }
+                    Some(Err(e)) => {
+                        warn!(
+                            "{}: streaming failed, falling back to regular send: {e}",
+                            msg.channel
+                        );
+                    }
+                    None => {}
+                }
+            }
+            while tap.replay_rx.recv().await.is_some() {}
+            let tap_result = tap.join.await.unwrap_or_default();
+
+            let outcome = if streamed {
+                InboundOutcome::Replied
+            } else if tap_result.used_send_message_tool {
+                info!(
+                    "{}: suppressing final response for chat {chat_id} because send_message already delivered output",
+                    msg.channel
+                );
+                InboundOutcome::ReplySuppressed
+            } else if !response.is_empty() {
+                if deliver_final_reply(&state, &out, chat_id, &bot_username, response, &reply_ctx)
+                    .await
+                {
+                    InboundOutcome::Replied
+                } else {
+                    InboundOutcome::ReplyQueuedToOutbox
+                }
+            } else {
+                let _ = out
+                    .adapter
+                    .send_reply(&out.external_chat_id, EMPTY_REPLY_FALLBACK, &reply_ctx)
+                    .await;
+                store_bot_message(
+                    &state,
+                    chat_id,
+                    &bot_username,
+                    EMPTY_REPLY_FALLBACK.to_string(),
+                )
+                .await;
+                InboundOutcome::Replied
+            };
+
+            // 11. The turn paused on a high-risk tool: offer buttons. A tap
+            //     re-enters through `process_button_tap`.
+            if tap_result.approval_requested {
+                offer_approval_buttons(&state, &out, caps, chat_id, msg.chat_kind).await;
+            }
+
+            // 12. Voice round-trip: a voice message gets a spoken reply.
+            if msg.voice
+                && crate::voice::round_trip_enabled(&state.config)
+                && !response_for_voice.trim().is_empty()
+            {
+                match crate::voice::synth_speech_to_temp(&state.config, &response_for_voice).await {
+                    Ok(audio_path) => {
+                        if let Err(e) = out
+                            .adapter
+                            .send_voice(&out.external_chat_id, &audio_path, &out.in_thread())
+                            .await
+                        {
+                            warn!("{}: voice round-trip send failed: {e}", msg.channel);
+                        }
+                        let _ = tokio::fs::remove_file(&audio_path).await;
+                    }
+                    Err(e) => warn!("{}: voice round-trip synth failed: {e}", msg.channel),
+                }
+            }
+            outcome
+        }
+        Err(e) => {
+            while tap.replay_rx.recv().await.is_some() {}
+            let _ = tap.join.await;
+            error!("{}: error processing message: {e}", msg.channel);
+            if !should_suppress_user_error(&e) {
+                out.notice(&format!("Error: {e}"), &reply_ctx).await;
+            }
+            InboundOutcome::Failed
+        }
+    };
+
+    // 13. Messages queued during this run get their own turn.
+    maybe_rerun_for_pending(state, &msg.channel, chat_id, chat_type);
+    outcome
+}
+
+/// A tap on an interactive button, translated by the adapter.
+#[derive(Debug, Clone)]
+pub struct ButtonTap {
+    pub channel: String,
+    /// The button id exactly as sent in `ChannelButton::id`.
+    pub button_id: String,
+    pub clicker_name: String,
+    pub handle: ButtonTapHandle,
+    pub thread: Option<String>,
+    pub bot_username: String,
+}
+
+/// Handle a button tap: acknowledge it, store the choice as a synthetic
+/// `1`/`2`/`3` user reply and run a turn, so the pending-approval parsing
+/// decides exactly as if the number had been typed. Returns `false` when the
+/// button is not one of ours.
+pub async fn process_button_tap(state: Arc<AppState>, tap: ButtonTap) -> bool {
+    let Some((choice, chat_id, chat_kind)) = parse_approval_button_id(&tap.button_id) else {
+        return false;
+    };
+    let Some(adapter) = state.channel_registry.get(&tap.channel).cloned() else {
+        error!("button tap for unregistered channel '{}'", tap.channel);
+        return false;
+    };
+    let caps = adapter.capabilities();
+    let out = Outbound {
+        adapter,
+        channel: tap.channel.clone(),
+        external_chat_id: tap.handle.external_chat_id.clone(),
+        thread: tap.thread.clone(),
+    };
+
+    let lang = state.config.user_message_language;
+    let labels = crate::messages::approval_button_labels(lang);
+    let ack = crate::messages::approval_choice_ack(lang, &labels[choice - 1]);
+    if let Err(e) = out.adapter.answer_button(&tap.handle, &ack).await {
+        warn!("{}: approval ack failed: {e}", tap.channel);
+    }
+
+    let stored = StoredMessage {
+        id: uuid::Uuid::new_v4().to_string(),
+        chat_id,
+        sender_name: tap.clicker_name.clone(),
+        content: choice.to_string(),
+        is_from_bot: false,
+        timestamp: chrono::Utc::now().to_rfc3339(),
+    };
+    let _ = call_blocking(state.db.clone(), move |db| db.store_message(&stored)).await;
+
+    let bot_username = if tap.bot_username.trim().is_empty() {
+        state.config.bot_username_for_channel(&tap.channel)
+    } else {
+        tap.bot_username.clone()
+    };
+
+    // The engine consumes the pending-approval marker and reads the stored
+    // reply.
+    let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
+    let mut event_tap = EventTap::spawn(event_rx, None);
+    let result = process_with_agent_with_events_guarded(
+        &state,
+        AgentRequestContext {
+            caller_channel: &tap.channel,
+            chat_id,
+            chat_type: chat_kind.as_agent_chat_type(),
+        },
+        None,
+        None,
+        Some(&event_tx),
+        None,
+    )
+    .await;
+    drop(event_tx);
+    while event_tap.replay_rx.recv().await.is_some() {}
+    let tap_result = event_tap.join.await.unwrap_or_default();
+
+    match result {
+        Ok(response) => {
+            if !tap_result.used_send_message_tool && !response.is_empty() {
+                deliver_final_reply(
+                    &state,
+                    &out,
+                    chat_id,
+                    &bot_username,
+                    response,
+                    &out.in_thread(),
+                )
+                .await;
+            }
+            // A denied approval can pause the turn again: offer buttons again.
+            if tap_result.approval_requested {
+                offer_approval_buttons(&state, &out, caps, chat_id, chat_kind).await;
+            }
+        }
+        Err(e) => {
+            error!("{}: approval callback turn failed: {e}", tap.channel);
+            if !should_suppress_user_error(&e) {
+                out.notice(&format!("Error: {e}"), &out.in_thread()).await;
+            }
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn approval_button_ids_round_trip() {
+        for kind in [ConversationKind::Private, ConversationKind::Group] {
+            for choice in 1..=3 {
+                let id = approval_button_id(choice, -100123, kind);
+                assert!(id.len() <= 64, "must fit Telegram callback data");
+                assert_eq!(parse_approval_button_id(&id), Some((choice, -100123, kind)));
+            }
+        }
+        assert_eq!(
+            approval_button_id(1, 42, ConversationKind::Private),
+            "apv:1:42:p"
+        );
+        assert_eq!(parse_approval_button_id("apv:4:42:p"), None);
+        assert_eq!(parse_approval_button_id("apv:1:nope:p"), None);
+        assert_eq!(parse_approval_button_id("other:1:42:p"), None);
+        // A missing chat-kind code means private, as the old callbacks did.
+        assert_eq!(
+            parse_approval_button_id("apv:2:42"),
+            Some((2, 42, ConversationKind::Private))
+        );
+    }
+
+    #[test]
+    fn stored_content_marks_images_and_saved_documents() {
+        let mut msg = InboundMessage::text_message("c", "1", "t", "alice", "m1", "hello");
+        assert_eq!(msg.stored_content(), "hello");
+
+        msg.images.push(InboundImage {
+            base64: "AA==".into(),
+            media_type: "image/png".into(),
+        });
+        assert_eq!(msg.stored_content(), "[image] hello");
+        msg.text.clear();
+        assert_eq!(msg.stored_content(), "[image]");
+
+        msg.images.clear();
+        msg.attachments.push(InboundAttachment {
+            file_name: "a.txt".into(),
+            mime_type: None,
+            size_bytes: 3,
+            saved_path: Some("/tmp/a.txt".into()),
+        });
+        assert_eq!(msg.stored_content(), "[document] saved_path=/tmp/a.txt");
+        msg.text = "note".into();
+        assert_eq!(
+            msg.stored_content(),
+            "[document] saved_path=/tmp/a.txt note"
+        );
+    }
+
+    #[test]
+    fn base_channel_strips_the_account_suffix() {
+        assert_eq!(base_channel("telegram"), "telegram");
+        assert_eq!(base_channel("telegram.ops"), "telegram");
+        assert_eq!(base_channel("webhook.dingtalk"), "webhook");
+    }
+}
