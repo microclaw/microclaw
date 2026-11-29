@@ -1453,3 +1453,41 @@ mod tests {
         let _ = fs::remove_file(&yaml_path);
     }
 }
+
+#[cfg(test)]
+mod web_password_tests {
+    use super::*;
+
+    #[test]
+    fn wizard_password_is_stored_hashed_in_the_database_not_in_the_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("microclaw.config.yaml");
+        let data = dir.path().join("data");
+        std::fs::write(
+            &config,
+            format!(
+                "version: 1\nllm_provider: ollama\ndata_dir: \"{}\"\nchannels:\n  web:\n    enabled: true\n",
+                data.display().to_string().replace('\\', "/")
+            ),
+        )
+        .unwrap();
+        let mut values = HashMap::new();
+        assert!(!apply_web_password(&config, &values).unwrap());
+        values.insert(web_password_key().to_string(), "short".to_string());
+        assert!(apply_web_password(&config, &values).is_err());
+        values.insert(
+            web_password_key().to_string(),
+            "wizard-passw0rd".to_string(),
+        );
+        assert!(apply_web_password(&config, &values).unwrap());
+
+        let loaded = crate::config::Config::load_from_path_for_headless(&config).unwrap();
+        let db = crate::db::Database::new(&loaded.runtime_data_dir()).unwrap();
+        let hash = db.get_auth_password_hash().unwrap().unwrap();
+        assert!(!hash.contains("wizard-passw0rd"));
+        assert!(!crate::web::is_default_password_hash(&hash));
+        assert!(!std::fs::read_to_string(&config)
+            .unwrap()
+            .contains("wizard-passw0rd"));
+    }
+}
