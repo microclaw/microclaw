@@ -775,10 +775,9 @@ impl LlmProvider for OpenAiProvider {
                 continue;
             }
             if let Ok(err) = serde_json::from_str::<OaiErrorResponse>(&text) {
-                return Err(MicroClawError::LlmApi(format!(
-                    "{} (url={})",
-                    err.error.display(),
-                    self.chat_url
+                return Err(MicroClawError::LlmApi(provider_error_text(
+                    status.as_u16(),
+                    &format!("{} (url={})", err.error.display(), self.chat_url),
                 )));
             }
             return Err(MicroClawError::LlmApi(format!(
@@ -919,10 +918,9 @@ impl LlmProvider for OpenAiProvider {
                 continue;
             }
             if let Ok(err) = serde_json::from_str::<OaiErrorResponse>(&text) {
-                return Err(MicroClawError::LlmApi(format!(
-                    "{} (url={})",
-                    err.error.display(),
-                    self.chat_url
+                return Err(MicroClawError::LlmApi(provider_error_text(
+                    status.as_u16(),
+                    &format!("{} (url={})", err.error.display(), self.chat_url),
                 )));
             }
             return Err(MicroClawError::LlmApi(format!(
@@ -1155,7 +1153,10 @@ impl OpenAiProvider {
 
             let text = response.text().await.unwrap_or_default();
             if let Ok(err) = serde_json::from_str::<OaiErrorResponse>(&text) {
-                return Err(MicroClawError::LlmApi(err.error.display()));
+                return Err(MicroClawError::LlmApi(provider_error_text(
+                    status.as_u16(),
+                    &err.error.display(),
+                )));
             }
             return Err(MicroClawError::LlmApi(format!("HTTP {status}: {text}")));
         }
@@ -2025,6 +2026,47 @@ mod tests {
         set_output_token_limit(&mut body, 512, false);
         assert_eq!(body.get("max_completion_tokens"), None);
         assert_eq!(body["max_tokens"], 512);
+    }
+
+    /// Regression (provider matrix, DeepSeek): a rejected key came back as
+    /// `invalid_request_error authentication_error: …` with no HTTP status, so
+    /// `classify_run_error` called it retryable and hosts saw no 401.
+    #[tokio::test]
+    async fn test_openai_compat_auth_error_keeps_http_status() {
+        use crate::engine::codex_auth::tests::serve_responses;
+        use crate::engine::headless::{classify_run_error, provider_status};
+        use crate::protocol::run_protocol::RuntimeErrorCode;
+
+        let body = r#"{"error":{"message":"Authentication Fails, Your api key: ****-key is invalid","type":"authentication_error","param":null,"code":"invalid_request_error"}}"#;
+        for stream in [false, true] {
+            let (url, _requests) = serve_responses(vec![(401, body.into())]);
+            let mut config = Config::test_defaults();
+            config.llm_provider = "deepseek".into();
+            config.model = "deepseek-chat".into();
+            config.llm_base_url = Some(url);
+            let provider = OpenAiProvider::new(&config);
+            let messages = vec![Message {
+                role: "user".into(),
+                content: MessageContent::Text("hi".into()),
+            }];
+            let result = if stream {
+                provider.send_message_stream("", messages, None, None).await
+            } else {
+                provider.send_message("", messages, None).await
+            };
+            let error = result.expect_err("a 401 must be an error");
+            let text = error.to_string();
+            assert!(text.contains("HTTP 401: "), "stream={stream}: {text}");
+            assert!(text.contains("authentication_error"), "{text}");
+
+            let classified = classify_run_error(&anyhow::Error::new(error));
+            assert_eq!(classified.code, RuntimeErrorCode::Provider);
+            assert!(
+                !classified.retryable,
+                "stream={stream}: a bad key is terminal"
+            );
+            assert_eq!(provider_status(&classified.message), Some(401));
+        }
     }
 
     #[tokio::test]

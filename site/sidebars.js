@@ -88,6 +88,7 @@ const sidebars = {
         'generated-tools',
         'generated-config-defaults',
         'generated-provider-matrix',
+        'provider-matrix',
         'license',
         'security-policy',
         'support-policy',

@@ -157,7 +157,9 @@ $binaryPath = if ([string]::IsNullOrWhiteSpace($Target)) {
 }
 
 if (-not $SkipBuild) {
-  $cargoArgs = @('build', '--locked')
+  # The Server is the root package `microclaw-server`; its binary is `microclaw.exe`.
+  # `-Features` takes Server features (for example `sqlite-vec`).
+  $cargoArgs = @('build', '--locked', '--package', 'microclaw-server', '--bin', 'microclaw')
   if ($Configuration -eq 'release') {
     $cargoArgs += '--release'
   }

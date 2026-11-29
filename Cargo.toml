@@ -3,6 +3,14 @@ members = [
     ".",
     "crates/microclaw",
 ]
+# Standalone crates: the final, deprecated releases of the pre-1.0 crate names
+# (published by scripts/publish_deprecated_crates.sh) and the out-of-workspace consumer.
+# Each also carries an empty `[workspace]` table: with the root package as a member (`.`)
+# cargo treats every path below the root as a member path and ignores `exclude` for it.
+exclude = [
+    "packaging/deprecated-crates",
+    "tests/sdk-consumer",
+]
 resolver = "2"
 
 [workspace.package]
