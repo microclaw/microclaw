@@ -5,6 +5,10 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
 
+# Plain `cargo tree` output: CI sets CARGO_TERM_COLOR=always, and colour codes would
+# hide the ` (*)` duplicate markers from the filters below and inflate the counts.
+export CARGO_TERM_COLOR=never
+
 # Upper bounds for the number of crates in a preset's normal dependency tree, counted for
 # every target at once (`cargo tree -e normal --target all --prefix none | sort -u | wc -l`,
 # the library itself included), so the count is the same on Linux, macOS and Windows.
