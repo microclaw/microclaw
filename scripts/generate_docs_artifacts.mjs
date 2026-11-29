@@ -99,6 +99,12 @@ function parseConfigDefaults() {
       pending = { kind: 'skip' };
       continue;
     }
+    // Input-only 0.31 keys (`skip_serializing`, see `versioning::MOVED_KEYS`) are
+    // not 1.0 config keys: they load only from a file without `version`.
+    if (/^#\[serde\(.*\bskip_serializing\b/.test(line) || line === 'skip_serializing,') {
+      pending = { kind: 'skip' };
+      continue;
+    }
 
     const field = line.match(/^pub\s+([a-z0-9_]+):\s*([^,]+),$/i);
     if (!field) continue;
