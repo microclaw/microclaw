@@ -69,14 +69,3 @@ export function extractThinkSegments(text: string): ThinkExtraction {
     thinkSegments,
   }
 }
-
-export function collectThinkText(parts: readonly { type: string; text?: string }[] | undefined): string {
-  if (!Array.isArray(parts)) return ''
-  const segments: string[] = []
-  for (const part of parts) {
-    if (part.type !== 'text' || typeof part.text !== 'string') continue
-    const extracted = extractThinkSegments(part.text)
-    if (extracted.thinkSegments.length > 0) segments.push(...extracted.thinkSegments)
-  }
-  return segments.join('\n\n')
-}

@@ -1,5 +1,5 @@
 // Session-key generation and URL/localStorage persistence helpers.
-import type { SessionItem } from '../types'
+import type { SessionItem } from '../api/types'
 
 export function writeSessionToUrl(sessionKey: string): void {
   if (typeof window === 'undefined') return
