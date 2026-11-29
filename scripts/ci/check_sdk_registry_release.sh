@@ -21,28 +21,28 @@ publish = false
 
 [features]
 default = []
-minimal = ["microclaw-sdk/minimal"]
-standard = ["microclaw-sdk/standard", "dep:async-trait", "dep:tokio"]
-full = ["microclaw-sdk/full", "dep:async-trait", "dep:tokio"]
+minimal = ["microclaw/minimal"]
+standard = ["microclaw/standard", "dep:async-trait", "dep:tokio"]
+full = ["microclaw/full", "dep:async-trait", "dep:tokio"]
 
 [dependencies]
 async-trait = { version = "0.1", optional = true }
-microclaw-sdk = { version = "=${version}", default-features = false }
+microclaw = { version = "=${version}", default-features = false }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"], optional = true }
 EOF
 
 cat >"$consumer_dir/src/main.rs" <<'EOF'
 #[cfg(feature = "minimal")]
 fn main() {
-    let request = microclaw_sdk::RunRequest::new("registry smoke test");
+    let request = microclaw::RunRequest::new("registry smoke test");
     assert_eq!(request.prompt, "registry smoke test");
-    assert!(microclaw_sdk::WORKER_PROTOCOL_VERSION > 0);
+    assert!(microclaw::WORKER_PROTOCOL_VERSION > 0);
 }
 
 #[cfg(any(feature = "standard", feature = "full"))]
 mod runtime_consumer {
     use async_trait::async_trait;
-    use microclaw_sdk::{
+    use microclaw::{
         AgentProfile, ExecutionContext, ExecutionResult, MicroClaw, RunExecutor, RunRequest,
         Runtime, RuntimeError,
     };
@@ -85,11 +85,11 @@ for attempt in $(seq 1 "$attempts"); do
     break
   fi
   if [[ "$attempt" -eq "$attempts" ]]; then
-    echo "microclaw-sdk ${version} is still not resolvable from crates.io" >&2
+    echo "microclaw ${version} is still not resolvable from crates.io" >&2
     cargo generate-lockfile --manifest-path "$consumer_dir/Cargo.toml"
     exit 1
   fi
-  echo "Waiting for microclaw-sdk ${version} in the crates.io index (${attempt}/${attempts})"
+  echo "Waiting for microclaw ${version} in the crates.io index (${attempt}/${attempts})"
   sleep 20
 done
 
@@ -97,4 +97,4 @@ cargo run --quiet --manifest-path "$consumer_dir/Cargo.toml" --features minimal
 cargo run --quiet --manifest-path "$consumer_dir/Cargo.toml" --features standard
 cargo check --quiet --manifest-path "$consumer_dir/Cargo.toml" --features full
 
-echo "Verified microclaw-sdk ${version} from crates.io with minimal, standard, and full presets."
+echo "Verified microclaw ${version} from crates.io with minimal, standard, and full presets."

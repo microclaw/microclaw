@@ -5,13 +5,11 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
 
 release_version="$(cargo metadata --no-deps --format-version 1 \
-  | jq -r '.packages[] | select(.name == "microclaw") | .version')"
+  | jq -r '.packages[] | select(.name == "microclaw-server") | .version')"
 
 rust_packages=(
+  microclaw-server
   microclaw
-  microclaw-core
-  microclaw-engine
-  microclaw-sdk
 )
 
 metadata="$(cargo metadata --no-deps --format-version 1)"
@@ -37,7 +35,7 @@ for package_json in web/package.json site/package.json; do
 done
 
 # Public installation snippets must move with the release. These counts cover
-# every user-facing Cargo.toml example that names microclaw-sdk directly.
+# every user-facing Cargo.toml example that names the `microclaw` library crate directly.
 sdk_doc_snippets=(
   "README.md:1"
   "README_CN.md:1"

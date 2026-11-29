@@ -52,7 +52,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
-      - run: cargo llvm-cov -p microclaw --all-features --lcov --output-path target/llvm-cov.lcov
+      - run: cargo llvm-cov -p microclaw-server --all-features --lcov --output-path target/llvm-cov.lcov
       - uses: actions/upload-artifact@v7
         with:
           name: coverage-lcov

@@ -5,7 +5,6 @@
 /src/agent_engine.rs @everettjf
 /src/runtime.rs @everettjf
 /src/llm/ @everettjf
-/crates/microclaw-tools/ @everettjf
-/crates/microclaw-storage/ @everettjf
+/crates/microclaw/ @everettjf
 /docs/security/ @everettjf
 /docs/releases/ @everettjf

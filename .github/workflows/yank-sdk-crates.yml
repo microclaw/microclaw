@@ -6,6 +6,10 @@ on:
       version:
         description: Version to yank
         required: true
+      crates:
+        description: Space-separated crate names to yank (legacy pre-1.0 crate names can be listed here)
+        required: false
+        default: microclaw
       confirm:
         description: Type yank to confirm
         required: true
@@ -21,21 +25,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - name: Yank previously published crate set
+      - name: Yank published crates
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
           VERSION: ${{ inputs.version }}
+          CRATES: ${{ inputs.crates }}
         run: |
           set -euo pipefail
-          for crate_name in \
-            microclaw-core \
-            microclaw-observability \
-            microclaw-storage \
-            microclaw-tools \
-            microclaw-channels \
-            microclaw-clawhub \
-            microclaw-app \
-            microclaw-runtime
-          do
+          for crate_name in ${CRATES}; do
+            [[ "${crate_name}" =~ ^[a-z0-9_-]+$ ]]
             cargo yank --registry crates-io "${crate_name}@${VERSION}"
           done

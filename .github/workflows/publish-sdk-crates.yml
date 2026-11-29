@@ -1,4 +1,4 @@
-name: Publish Rust SDK Crates
+name: Publish Rust SDK Crate
 
 on:
   workflow_dispatch:
@@ -45,14 +45,14 @@ jobs:
           [[ "${EXPECTED_TAG}" =~ ^(sdk-)?v[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$ ]]
           git fetch --force origin "refs/tags/${EXPECTED_TAG}:refs/tags/${EXPECTED_TAG}"
           [[ "$(git rev-parse HEAD)" == "$(git rev-list -n 1 "refs/tags/${EXPECTED_TAG}")" ]]
-          actual_version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "microclaw-sdk") | .version')"
+          actual_version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "microclaw") | .version')"
           [[ "${actual_version}" == "${EXPECTED_VERSION}" ]]
       - name: Detect published API baseline
         id: baseline
         run: |
           if curl --fail --silent \
             --user-agent "microclaw-release/0.1 (https://github.com/microclaw/microclaw)" \
-            "https://crates.io/api/v1/crates/microclaw-sdk" >/dev/null; then
+            "https://crates.io/api/v1/crates/microclaw" >/dev/null; then
             echo "available=true" >> "${GITHUB_OUTPUT}"
           else
             echo "available=false" >> "${GITHUB_OUTPUT}"
@@ -62,10 +62,12 @@ jobs:
         if: steps.baseline.outputs.available == 'true'
         uses: obi1kenobi/cargo-semver-checks-action@v2
         with:
-          package: microclaw-core,microclaw-engine,microclaw-sdk
-          feature-group: all-features
+          # Default features only: `server-internals` is exempt from semver and must
+          # never be part of the checked surface.
+          package: microclaw
+          feature-group: default-features
           rust-toolchain: 1.96.1
-      - name: Publish dependency-ordered crate set
+      - name: Publish the microclaw crate
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |

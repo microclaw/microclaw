@@ -40,7 +40,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
   # Only the Server binary is packaged.
   cargoBuildFlags = [
     "--package"
-    "microclaw"
+    "microclaw-server"
   ];
 
   npmDeps = fetchNpmDeps {

@@ -7,10 +7,9 @@ if [[ "${mode}" != "--check" && "${mode}" != "--execute" ]]; then
   exit 2
 fi
 
+# One library crate is published. The Server package (`microclaw-server`) is never published.
 crates=(
-  microclaw-core
-  microclaw-engine
-  microclaw-sdk
+  microclaw
 )
 
 crates_io_curl=(
@@ -20,9 +19,9 @@ crates_io_curl=(
   --user-agent "microclaw-release/0.1 (https://github.com/microclaw/microclaw)"
 )
 
-workspace_version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "microclaw-sdk") | .version')"
+workspace_version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "microclaw") | .version')"
 if [[ -z "${workspace_version}" || "${workspace_version}" == "null" ]]; then
-  echo "could not resolve microclaw-sdk version" >&2
+  echo "could not resolve microclaw library version" >&2
   exit 1
 fi
 
@@ -35,15 +34,14 @@ for crate_name in "${crates[@]}"; do
 done
 
 if [[ "${mode}" == "--check" ]]; then
-  cargo package -p microclaw-core --locked --allow-dirty --no-verify
-  cargo check -p microclaw-engine --all-features
-  cargo check -p microclaw-sdk --all-features
-  echo "SDK crate metadata and leaf packages are valid at ${workspace_version}."
+  cargo package -p microclaw --locked --allow-dirty --no-verify
+  cargo check -p microclaw --all-features
+  echo "SDK crate metadata and package are valid at ${workspace_version}."
   echo "Run with --execute only from the protected publication workflow."
   exit 0
 fi
 
-cargo package -p microclaw-core --locked
+cargo package -p microclaw --locked --no-verify
 
 if [[ -z "${CARGO_REGISTRY_TOKEN:-}" ]]; then
   echo "CARGO_REGISTRY_TOKEN is required" >&2
@@ -92,4 +90,4 @@ for crate_name in "${crates[@]}"; do
   done
 done
 
-echo "Published MicroClaw SDK crate set ${workspace_version}."
+echo "Published MicroClaw SDK crate ${workspace_version}."

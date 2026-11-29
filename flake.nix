@@ -81,6 +81,8 @@
             cargoLock = {
               lockFile = ./Cargo.lock;
             };
+            # The Server is the root package; its binary is still `microclaw`.
+            cargoBuildFlags = [ "--package" "microclaw-server" ];
             buildFeatures = pkgs.lib.optionals pkgs.stdenv.isLinux [ "journald" "sqlite-vec" ];
             nativeBuildInputs = with pkgs; [
               pkg-config
