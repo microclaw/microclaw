@@ -9,19 +9,18 @@ use tokio::sync::{mpsc, RwLock};
 use tokio_native_tls::TlsConnector as TokioTlsConnector;
 use tracing::{error, info, warn};
 
-use crate::agent_engine::process_with_agent_with_events;
-use crate::agent_engine::should_suppress_user_error;
-use crate::agent_engine::AgentEvent;
-use crate::agent_engine::AgentRequestContext;
-use crate::chat_commands::maybe_handle_plugin_command;
-use crate::chat_commands::{handle_chat_command, is_slash_command, unknown_command_response};
+use crate::channels::capabilities;
+use crate::channels::inbound::{process_inbound, InboundMessage};
+use crate::channels::registry::{ChannelDescriptor, ChannelRuntime};
 use crate::runtime::AppState;
 use crate::setup_def::{ChannelFieldDef, DynamicChannelDef};
 use microclaw::engine::channel::ConversationKind;
-use microclaw::engine::channel_adapter::ChannelAdapter;
-use microclaw::engine::storage::db::call_blocking;
-use microclaw::engine::storage::db::StoredMessage;
+use microclaw::engine::channel_adapter::{ChannelAdapter, ChannelCapabilities};
 use microclaw::protocol::text::floor_char_boundary;
+
+/// Longest text sent in one `PRIVMSG`. An IRC line is at most 512 bytes
+/// including the prefix the server adds, the command and the target.
+const IRC_MAX_TEXT_LEN: usize = 380;
 
 pub const SETUP_DEF: DynamicChannelDef = DynamicChannelDef {
     name: "irc",
@@ -29,7 +28,7 @@ pub const SETUP_DEF: DynamicChannelDef = DynamicChannelDef {
     fields: &[
         ChannelFieldDef {
             yaml_key: "server",
-            label: "IRC server (host or IP)",
+            label: "[experimental] IRC server (host or IP)",
             default: "",
             secret: false,
             required: true,
@@ -245,6 +244,10 @@ impl ChannelAdapter for IrcAdapter {
         "irc"
     }
 
+    fn capabilities(&self) -> ChannelCapabilities {
+        capabilities::IRC.capabilities
+    }
+
     fn chat_type_routes(&self) -> Vec<(&str, ConversationKind)> {
         vec![
             ("irc_group", ConversationKind::Group),
@@ -268,6 +271,36 @@ impl ChannelAdapter for IrcAdapter {
         _caption: Option<&str>,
     ) -> Result<String, String> {
         Err("attachments not supported for irc".to_string())
+    }
+}
+
+/// Registry entry: one runtime when a server and a nick are configured. The
+/// `experimental: true` opt-in is enforced by the registry before `build`.
+pub struct IrcChannel;
+
+pub static DESCRIPTOR: IrcChannel = IrcChannel;
+
+impl ChannelDescriptor for IrcChannel {
+    fn declaration(&self) -> &'static capabilities::ChannelDeclaration {
+        &capabilities::IRC
+    }
+
+    fn build(&self, config: &crate::config::Config) -> Result<Vec<ChannelRuntime>, String> {
+        let Some(cfg) = config.channel_config::<IrcChannelConfig>("irc") else {
+            return Ok(Vec::new());
+        };
+        if cfg.server.trim().is_empty() || cfg.nick.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let adapter = Arc::new(IrcAdapter::new(IRC_MAX_TEXT_LEN));
+        let connection = adapter.clone();
+        Ok(vec![ChannelRuntime::new(
+            "irc",
+            adapter,
+            "IRC bot (experimental)",
+            move |state| async move { start_irc_bot(state, connection).await },
+        )
+        .with_model(cfg.model)])
     }
 }
 
@@ -364,6 +397,7 @@ async fn run_irc_connection(
         sanitize_irc_text(&cfg.real_name_or_default())
     ));
 
+    let bot_username = app_state.config.bot_username_for_channel("irc");
     let mut joined_channels = false;
     while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
         let line = line.trim_end_matches('\r').to_string();
@@ -411,14 +445,10 @@ async fn run_irc_connection(
             continue;
         }
 
+        let inbound = translate_irc_privmsg(&cfg, &bot_username, sender_nick, target, &text);
         let state = app_state.clone();
-        let adapter = adapter.clone();
-        let cfg = cfg.clone();
-        let sender = sender_nick.to_string();
-        let target = target.to_string();
-
         tokio::spawn(async move {
-            handle_irc_message(state, adapter, cfg, sender, target, text).await;
+            process_inbound(state, inbound).await;
         });
     }
 
@@ -434,161 +464,41 @@ type BoxedIo = Box<dyn AsyncReadWrite + Unpin + Send>;
 trait AsyncReadWrite: AsyncRead + AsyncWrite {}
 impl<T: AsyncRead + AsyncWrite> AsyncReadWrite for T {}
 
-async fn handle_irc_message(
-    app_state: Arc<AppState>,
-    adapter: Arc<IrcAdapter>,
-    cfg: IrcChannelConfig,
-    sender_nick: String,
-    target: String,
-    text: String,
-) {
-    let is_group = is_irc_channel_target(&target);
-    let response_target = if is_group {
-        target.clone()
-    } else {
-        sender_nick.clone()
-    };
-    let external_chat_id = response_target.clone();
-    let db_chat_type = if is_group { "irc_group" } else { "irc_dm" };
-    let runtime_chat_type = if is_group { "group" } else { "private" };
-    let title = format!("irc-{external_chat_id}");
-
-    let chat_id = call_blocking(app_state.db.clone(), {
-        let external_chat_id = external_chat_id.clone();
-        let title = title.clone();
-        let db_chat_type = db_chat_type.to_string();
-        move |db| {
-            db.resolve_or_create_chat_id("irc", &external_chat_id, Some(&title), &db_chat_type)
-        }
-    })
-    .await
-    .unwrap_or(0);
-
-    if chat_id == 0 {
-        error!(
-            "IRC: failed to resolve chat ID for target {}",
-            response_target
-        );
-        return;
-    }
-
-    let trimmed = text.trim();
-    let should_respond =
-        !is_group || !cfg.mention_required_bool() || is_irc_mention(&text, cfg.nick.trim());
-    if is_slash_command(trimmed) {
-        if !should_respond && !app_state.config.allow_group_slash_without_mention {
-            return;
-        }
-        if let Some(reply) =
-            handle_chat_command(&app_state, chat_id, "irc", trimmed, Some(&sender_nick)).await
-        {
-            let _ = adapter.send_text(&response_target, &reply).await;
-            return;
-        }
-        if let Some(plugin_response) =
-            maybe_plugin_slash_response(&app_state.config, trimmed, chat_id, "irc").await
-        {
-            let _ = adapter.send_text(&response_target, &plugin_response).await;
-            return;
-        }
-        let _ = adapter
-            .send_text(&response_target, &unknown_command_response())
-            .await;
-        return;
-    }
-
-    let stored = StoredMessage {
-        id: uuid::Uuid::new_v4().to_string(),
-        chat_id,
-        sender_name: sender_nick.clone(),
-        content: text.clone(),
-        is_from_bot: false,
-        timestamp: chrono::Utc::now().to_rfc3339(),
-    };
-    let _ = call_blocking(app_state.db.clone(), move |db| db.store_message(&stored)).await;
-
-    if !should_respond {
-        return;
-    }
-
-    info!(
-        "IRC message from {} in {}: {}",
-        sender_nick,
-        response_target,
-        text.chars().take(100).collect::<String>()
-    );
-
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
-
-    match process_with_agent_with_events(
-        &app_state,
-        AgentRequestContext {
-            caller_channel: "irc",
-            chat_id,
-            chat_type: runtime_chat_type,
+/// Translate one IRC `PRIVMSG` into the channel-neutral inbound message.
+///
+/// A message to a channel target (`#room`) is a group chat addressed to the
+/// bot only when it mentions the nick (unless `mention_required` is off); a
+/// message to the bot's own nick is a private chat with the sender. IRC has
+/// no message ids or timestamps, so there is nothing to dedupe on.
+fn translate_irc_privmsg(
+    cfg: &IrcChannelConfig,
+    bot_username: &str,
+    sender_nick: &str,
+    target: &str,
+    text: &str,
+) -> InboundMessage {
+    let is_group = is_irc_channel_target(target);
+    let external_chat_id = if is_group { target } else { sender_nick };
+    let addressed =
+        !is_group || !cfg.mention_required_bool() || is_irc_mention(text, cfg.nick.trim());
+    InboundMessage {
+        chat_kind: if is_group {
+            ConversationKind::Group
+        } else {
+            ConversationKind::Private
         },
-        None,
-        None,
-        Some(&event_tx),
-    )
-    .await
-    {
-        Ok(response) => {
-            drop(event_tx);
-            let mut used_send_message_tool = false;
-            while let Some(event) = event_rx.recv().await {
-                if let AgentEvent::ToolStart { name, .. } = event {
-                    if name == "send_message" {
-                        used_send_message_tool = true;
-                    }
-                }
-            }
-
-            if used_send_message_tool {
-                if !response.is_empty() {
-                    info!(
-                        "IRC: suppressing final response for chat {} because send_message already delivered output",
-                        chat_id
-                    );
-                }
-            } else if !response.is_empty() {
-                if let Err(e) = adapter.send_text(&response_target, &response).await {
-                    error!("IRC: failed to send response: {e}");
-                }
-                let bot_msg = StoredMessage {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    chat_id,
-                    sender_name: app_state.config.bot_username_for_channel("irc"),
-                    content: response,
-                    is_from_bot: true,
-                    timestamp: chrono::Utc::now().to_rfc3339(),
-                };
-                let _ =
-                    call_blocking(app_state.db.clone(), move |db| db.store_message(&bot_msg)).await;
-            } else {
-                let fallback =
-                    "I couldn't produce a visible reply after an automatic retry. Please try again.";
-                let _ = adapter.send_text(&response_target, fallback).await;
-                let bot_msg = StoredMessage {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    chat_id,
-                    sender_name: app_state.config.bot_username_for_channel("irc"),
-                    content: fallback.to_string(),
-                    is_from_bot: true,
-                    timestamp: chrono::Utc::now().to_rfc3339(),
-                };
-                let _ =
-                    call_blocking(app_state.db.clone(), move |db| db.store_message(&bot_msg)).await;
-            }
-        }
-        Err(e) => {
-            error!("Error processing IRC message: {e}");
-            if !should_suppress_user_error(&e) {
-                let _ = adapter
-                    .send_text(&response_target, &format!("Error: {e}"))
-                    .await;
-            }
-        }
+        chat_title: Some(format!("irc-{external_chat_id}")),
+        sender_id: Some(sender_nick.to_string()),
+        addressed,
+        bot_username: bot_username.to_string(),
+        ..InboundMessage::text_message(
+            "irc",
+            external_chat_id,
+            if is_group { "irc_group" } else { "irc_dm" },
+            sender_nick,
+            "",
+            text.trim(),
+        )
     }
 }
 
@@ -708,13 +618,25 @@ fn nick_from_prefix(prefix: &str) -> Option<&str> {
     }
 }
 
-async fn maybe_plugin_slash_response(
-    config: &crate::config::Config,
-    text: &str,
-    chat_id: i64,
-    channel_name: &str,
-) -> Option<String> {
-    maybe_handle_plugin_command(config, text, chat_id, channel_name).await
+/// Contract-test fixture: a sample platform event run through this channel's
+/// own translation (see `channels/contract_tests.rs`).
+#[cfg(test)]
+pub(crate) fn contract_inbound(
+    sample: &crate::channels::contract_tests::ContractSample,
+) -> Option<InboundMessage> {
+    use crate::channels::contract_tests::BOT_NAME;
+    let cfg: IrcChannelConfig =
+        serde_yaml::from_str(&format!("server: irc.example.invalid\nnick: {BOT_NAME}\n"))
+            .expect("irc config");
+    let text = if sample.group && sample.mention {
+        format!("{BOT_NAME}: {}", sample.text)
+    } else {
+        sample.text.clone()
+    };
+    let target = if sample.group { "#team" } else { BOT_NAME };
+    Some(translate_irc_privmsg(
+        &cfg, BOT_NAME, "alice", target, &text,
+    ))
 }
 
 #[cfg(test)]
@@ -753,28 +675,96 @@ mod tests {
         );
     }
 
+    fn irc_config(yaml: &str) -> IrcChannelConfig {
+        serde_yaml::from_str(yaml).expect("irc config")
+    }
+
+    #[test]
+    fn config_ignores_the_experimental_opt_in_key() {
+        let cfg = irc_config("experimental: true\nserver: irc.example.invalid\nnick: claw\n");
+        assert_eq!(cfg.server, "irc.example.invalid");
+        assert_eq!(cfg.nick, "claw");
+        assert!(cfg.mention_required_bool());
+    }
+
+    #[test]
+    fn setup_labels_mark_the_channel_experimental() {
+        assert!(SETUP_DEF.fields[0].label.starts_with("[experimental] "));
+    }
+
+    #[test]
+    fn adapter_declares_the_table_capabilities() {
+        let adapter = IrcAdapter::new(IRC_MAX_TEXT_LEN);
+        assert_eq!(adapter.capabilities(), capabilities::IRC.capabilities);
+        assert_eq!(
+            capabilities::IRC.capabilities.max_text_len,
+            Some(IRC_MAX_TEXT_LEN)
+        );
+    }
+
+    #[test]
+    fn translate_channel_message_with_a_mention() {
+        let cfg = irc_config("server: s\nnick: Claw\n");
+        let msg = translate_irc_privmsg(&cfg, "claw-bot", "alice", "#room", " claw: hello ");
+        assert_eq!(msg.channel, "irc");
+        assert_eq!(msg.external_chat_id, "#room");
+        assert_eq!(msg.chat_kind, ConversationKind::Group);
+        assert_eq!(msg.db_chat_type, "irc_group");
+        assert_eq!(msg.chat_title.as_deref(), Some("irc-#room"));
+        assert_eq!(msg.sender_id.as_deref(), Some("alice"));
+        assert_eq!(msg.sender_name, "alice");
+        assert_eq!(msg.message_id, "");
+        assert_eq!(msg.timestamp_ms, None);
+        assert_eq!(msg.text, "claw: hello");
+        assert!(msg.addressed);
+        assert_eq!(msg.thread, None);
+        assert_eq!(msg.fallback_chat_id, None);
+        assert_eq!(msg.bot_username, "claw-bot");
+    }
+
+    #[test]
+    fn translate_channel_message_without_a_mention_is_not_addressed() {
+        let cfg = irc_config("server: s\nnick: claw\n");
+        let msg = translate_irc_privmsg(&cfg, "claw", "alice", "#room", "lunch?");
+        assert!(!msg.addressed);
+
+        let cfg = irc_config("server: s\nnick: claw\nmention_required: \"false\"\n");
+        let msg = translate_irc_privmsg(&cfg, "claw", "alice", "#room", "lunch?");
+        assert!(msg.addressed);
+    }
+
+    #[test]
+    fn translate_private_message_replies_to_the_sender() {
+        let cfg = irc_config("server: s\nnick: claw\n");
+        let msg = translate_irc_privmsg(&cfg, "claw", "alice", "claw", "hi");
+        assert_eq!(msg.external_chat_id, "alice");
+        assert_eq!(msg.chat_kind, ConversationKind::Private);
+        assert_eq!(msg.db_chat_type, "irc_dm");
+        assert_eq!(msg.chat_title.as_deref(), Some("irc-alice"));
+        assert!(msg.addressed);
+    }
+
     #[tokio::test]
-    async fn test_irc_plugin_slash_dispatch_helper() {
-        let root = std::env::temp_dir().join(format!("mc_irc_plugin_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(
-            root.join("plugin.yaml"),
-            r#"
-name: ircplug
-enabled: true
-commands:
-  - command: /ircplug
-    response: "irc-ok"
-"#,
-        )
-        .unwrap();
-
-        let mut cfg = crate::config::Config::test_defaults();
-        cfg.plugins.enabled = true;
-        cfg.plugins.dir = Some(root.to_string_lossy().to_string());
-
-        let out = maybe_plugin_slash_response(&cfg, "/ircplug", 1, "irc").await;
-        assert_eq!(out.as_deref(), Some("irc-ok"));
-        let _ = std::fs::remove_dir_all(root);
+    async fn send_text_splits_at_the_adapter_limit_and_strips_newlines() {
+        let adapter = IrcAdapter::new(32);
+        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        adapter.set_command_tx(tx).await;
+        adapter
+            .send_text("#room", "alpha beta gamma delta\nepsilon zeta eta theta")
+            .await
+            .unwrap();
+        adapter.clear_command_tx().await;
+        let mut lines = Vec::new();
+        while let Some(line) = rx.recv().await {
+            lines.push(line);
+        }
+        assert_eq!(
+            lines,
+            [
+                "PRIVMSG #room :alpha beta gamma delta epsilon",
+                "PRIVMSG #room :zeta eta theta"
+            ]
+        );
+        assert!(adapter.send_text("#room", "x").await.is_err());
     }
 }
