@@ -1,0 +1,148 @@
+name: Provider Matrix
+
+# Runs `microclaw canary providers` (release gate G5): a fixed conformance
+# suite against every model provider a key is configured for. The Markdown
+# and JSON reports are uploaded as workflow artifacts and, when the run is
+# for a release tag, attached to that GitHub release.
+#
+# Provider keys are repository secrets. A provider whose secret is missing is
+# reported as `not run (no key)`; it does not fail the job. A failing cell
+# fails the job after the reports have been published.
+#
+# See site/docs/provider-matrix.md.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to test and attach the reports to (empty: test this ref, attach nothing)'
+        required: false
+        default: ''
+        type: string
+      rows:
+        description: 'Comma-separated row ids to run (empty: all rows)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: provider-matrix-${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  provider-matrix:
+    name: Provider Matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      # The tag input on a manual run, the pushed tag on a tag push, otherwise
+      # empty (a manual run on a branch tests that ref and attaches nothing).
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || (github.ref_type == 'tag' && github.ref_name || '') }}
+      MATRIX_ROWS: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.rows || '' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_TAG || github.sha }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --bin microclaw
+
+      - name: Run provider matrix
+        id: matrix
+        shell: bash
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          MOONSHOT_API_KEY: ${{ secrets.MOONSHOT_API_KEY }}
+          DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
+          ZHIPU_API_KEY: ${{ secrets.ZHIPU_API_KEY }}
+          MINIMAX_API_KEY: ${{ secrets.MINIMAX_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          label="${RELEASE_TAG:-${GITHUB_SHA::12}}"
+          mkdir -p provider-matrix
+          json="provider-matrix/provider-matrix-${label}.json"
+          markdown="provider-matrix/provider-matrix-${label}.md"
+          body="$(mktemp)"
+
+          args=(canary providers --json --markdown "${body}")
+          if [[ -n "${MATRIX_ROWS}" ]]; then
+            args+=(--only "${MATRIX_ROWS}")
+          fi
+
+          # Exit code 0: no failing cell (rows without a key are `not run`).
+          # Exit code 1: at least one failing cell; publish the reports, then
+          # fail the job in the last step. Anything else: the harness broke.
+          set +e
+          target/debug/microclaw "${args[@]}" > "${json}"
+          code=$?
+          set -e
+          if [[ "${code}" -ne 0 && "${code}" -ne 1 ]]; then
+            echo "::error::microclaw canary providers exited with ${code}"
+            exit "${code}"
+          fi
+
+          {
+            echo "# MicroClaw provider regression matrix — ${label}"
+            echo
+            cat "${body}"
+          } > "${markdown}"
+          cat "${markdown}" >> "${GITHUB_STEP_SUMMARY}"
+          echo "exit_code=${code}" >> "${GITHUB_OUTPUT}"
+          echo "label=${label}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload reports
+        uses: actions/upload-artifact@v7
+        with:
+          name: provider-matrix-${{ steps.matrix.outputs.label }}
+          path: provider-matrix
+          if-no-files-found: error
+
+      # The release is created by the Release Assets workflow, which builds
+      # every platform first. Wait for it, then attach the two reports the
+      # same way that workflow attaches the reliability scorecard.
+      - name: Attach reports to the GitHub release
+        if: ${{ env.RELEASE_TAG != '' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in $(seq 1 180); do
+            if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+              gh release upload "${RELEASE_TAG}" provider-matrix/* \
+                --repo "${GITHUB_REPOSITORY}" \
+                --clobber
+              exit 0
+            fi
+            echo "Release ${RELEASE_TAG} does not exist yet (attempt ${attempt}/180); waiting 60s"
+            sleep 60
+          done
+          echo "::warning::Release ${RELEASE_TAG} did not appear within 3 hours. The reports are in this run's artifacts; re-run this workflow with tag=${RELEASE_TAG} to attach them."
+
+      - name: Fail on failing cells
+        if: ${{ steps.matrix.outputs.exit_code != '0' }}
+        run: |
+          echo "::error::The provider matrix has failing cells. See the job summary."
+          exit 1

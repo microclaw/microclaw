@@ -8,6 +8,8 @@ All configuration is via `microclaw.config.yaml`.
 
 For anti-drift defaults, use [Generated Config Defaults](./generated-config-defaults) and [Generated Provider Matrix](./generated-provider-matrix), produced from code by `scripts/generate_docs_artifacts.mjs`.
 
+Which providers were tested against a release, and how to test yours with your own key, is on the [Provider Regression Matrix](./provider-matrix) page (`microclaw canary providers`).
+
 ## Required
 
 | Key | Description |

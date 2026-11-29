@@ -118,9 +118,9 @@ impl AnthropicProvider {
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
             if let Ok(api_err) = serde_json::from_str::<AnthropicApiError>(&body) {
-                return Err(MicroClawError::LlmApi(format!(
-                    "{}: {}",
-                    api_err.error.error_type, api_err.error.message
+                return Err(MicroClawError::LlmApi(provider_error_text(
+                    status.as_u16(),
+                    &format!("{}: {}", api_err.error.error_type, api_err.error.message),
                 )));
             }
             return Err(MicroClawError::LlmApi(format!("HTTP {status}: {body}")));
@@ -454,9 +454,9 @@ impl LlmProvider for AnthropicProvider {
 
             let body = response.text().await.unwrap_or_default();
             if let Ok(api_err) = serde_json::from_str::<AnthropicApiError>(&body) {
-                return Err(MicroClawError::LlmApi(format!(
-                    "{}: {}",
-                    api_err.error.error_type, api_err.error.message
+                return Err(MicroClawError::LlmApi(provider_error_text(
+                    status.as_u16(),
+                    &format!("{}: {}", api_err.error.error_type, api_err.error.message),
                 )));
             }
             return Err(MicroClawError::LlmApi(format!("HTTP {status}: {body}")));
@@ -603,6 +603,49 @@ mod tests {
 #[cfg(test)]
 mod context_editing_tests {
     use super::*;
+
+    /// Regression (provider matrix): a rejected key came back as
+    /// `authentication_error: …` with no HTTP status, so
+    /// `classify_run_error` called it retryable.
+    #[tokio::test]
+    async fn auth_error_keeps_http_status() {
+        use crate::engine::codex_auth::tests::serve_responses;
+        use crate::engine::headless::{classify_run_error, provider_status};
+        use crate::protocol::run_protocol::RuntimeErrorCode;
+
+        let body = r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#;
+        for stream in [false, true] {
+            let (url, _requests) = serve_responses(vec![(401, body.into())]);
+            let mut config = Config::test_defaults();
+            config.llm_provider = "anthropic".into();
+            config.model = "claude-sonnet-4-5".into();
+            config.llm_base_url = Some(url);
+            let provider = AnthropicProvider::new(&config);
+            let messages = vec![Message {
+                role: "user".into(),
+                content: MessageContent::Text("hi".into()),
+            }];
+            let result = if stream {
+                provider.send_message_stream("", messages, None, None).await
+            } else {
+                provider.send_message("", messages, None).await
+            };
+            let error = result.expect_err("a 401 must be an error");
+            let text = error.to_string();
+            assert!(
+                text.contains("HTTP 401: authentication_error"),
+                "stream={stream}: {text}"
+            );
+
+            let classified = classify_run_error(&anyhow::Error::new(error));
+            assert_eq!(classified.code, RuntimeErrorCode::Provider);
+            assert!(
+                !classified.retryable,
+                "stream={stream}: a bad key is terminal"
+            );
+            assert_eq!(provider_status(&classified.message), Some(401));
+        }
+    }
 
     #[test]
     fn context_editing_is_opt_in_and_shapes_the_request() {

@@ -56,6 +56,15 @@ pub fn is_context_overflow_error(err: &crate::protocol::error::MicroClawError) -
         || text.contains("exceeds the context window")
 }
 
+/// Text of an error the provider described in its own error body. It leads
+/// with `HTTP <status>` because the status is what tells a terminal failure
+/// (401 bad key, 400 rejected request) from a transient one: without it
+/// `headless::classify_run_error` reports every such error as retryable and
+/// hosts cannot see that a key is invalid.
+pub(crate) fn provider_error_text(status: u16, detail: &str) -> String {
+    format!("HTTP {status}: {detail}")
+}
+
 /// Parse a `Retry-After` header in delta-seconds form (the HTTP-date form is
 /// ignored — providers use seconds in practice).
 fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<std::time::Duration> {

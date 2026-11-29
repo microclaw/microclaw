@@ -5,6 +5,7 @@ pub mod doctor;
 pub mod eval;
 pub mod gateway;
 pub mod outbox;
+pub mod provider_matrix;
 pub mod runtime;
 pub mod scheduler;
 pub mod setup;
