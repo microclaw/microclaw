@@ -1055,12 +1055,20 @@ async fn queued_message_gets_its_own_delivered_reply(case: &'static ChannelCase)
             eventually("the reply to the queued message", || h.replies().len() == 2).await;
             assert_eq!(h.replies(), ["reply 1", "reply 2"], "{base}");
             assert_eq!(h.state.db.count_outbox_pending().unwrap(), 0, "{base}");
-            let from_bot: Vec<String> = h
-                .stored(&second)
-                .into_iter()
-                .filter_map(|(content, from_bot)| from_bot.then_some(content))
-                .collect();
-            assert_eq!(from_bot, ["reply 1", "reply 2"], "{base}: stored replies");
+            // A reply is stored after it is sent, so wait for the second one to
+            // land instead of reading the history the moment it was delivered.
+            let stored_replies = || -> Vec<String> {
+                h.stored(&second)
+                    .into_iter()
+                    .filter_map(|(content, from_bot)| from_bot.then_some(content))
+                    .collect()
+            };
+            eventually("both replies stored", || stored_replies().len() == 2).await;
+            assert_eq!(
+                stored_replies(),
+                ["reply 1", "reply 2"],
+                "{base}: stored replies"
+            );
         }
 
         // The second turn was asked the queued question, exactly once.

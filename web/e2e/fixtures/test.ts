@@ -70,12 +70,17 @@ export const test = base.extend<Fixtures & ServerFixtures>({
   },
 })
 
+// Messages a browser logs at error level about markup it deliberately ignores; they are
+// not page errors. WebKit does not know `interactive-widget` in the viewport meta tag
+// (Chrome on Android uses it to resize the layout for the on-screen keyboard).
+const BROWSER_NOTICES = ['Viewport argument key "interactive-widget" not recognized']
+
 export function attachErrorCollectors(page: Page, errors: BrowserErrors): void {
   page.on('pageerror', (err) => {
     errors.pageErrors.push(err.stack || err.message)
   })
   page.on('console', (msg: ConsoleMessage) => {
-    if (msg.type() === 'error') {
+    if (msg.type() === 'error' && !BROWSER_NOTICES.some((notice) => msg.text().includes(notice))) {
       errors.consoleErrors.push(msg.text())
     }
   })
