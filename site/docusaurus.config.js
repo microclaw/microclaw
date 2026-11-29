@@ -19,6 +19,16 @@ const config = {
     v4: true, // Improve compatibility with the upcoming Docusaurus v4
   },
 
+  // `future.v4` switches the MDX 1 compatibility options off. Keep explicit heading ids
+  // (`### Title {#id}`): the Server prints links to them, for example
+  // https://microclaw.org/docs/upgrade-1.0#default-password, so the anchors must not
+  // depend on the wording of a heading.
+  markdown: {
+    mdx1Compat: {
+      headingIds: true,
+    },
+  },
+
   url: 'https://microclaw.org',
   baseUrl: '/',
   trailingSlash: false,
