@@ -300,7 +300,7 @@ pub fn config_key_issues(raw: &serde_yaml::Value) -> Vec<ConfigKeyIssue> {
         .ok()
         .and_then(|config| serde_yaml::to_value(&config).ok());
     for path in ignored {
-        if !path.contains('.') || already.iter().any(|p| *p == path) {
+        if !path.contains('.') || already.contains(&path) {
             continue;
         }
         let segments: Vec<&str> = path.split('.').collect();

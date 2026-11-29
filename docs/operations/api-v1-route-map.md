@@ -78,8 +78,8 @@ document must be updated together with it.
 
 | Method | 0.31 path | 1.0 path | Notes |
 |---|---|---|---|
-| GET | `/api/config` | `/api/v1/config` | |
-| PUT | `/api/config` | `/api/v1/config` | |
+| GET | `/api/config` | `/api/v1/config` | ID lists (`discord_allowed_channels`, `allowed_channels`, `allowed_groups`, `allowed_user_ids`, `control_chat_ids`) are returned as **strings**. `api_keys` pools are masked like `api_key`. |
+| PUT | `/api/config` | `/api/v1/config` | Body semantics are now defined: absent = unchanged; `null` = remove the key (was: no way to clear); `"***"` in a secret = keep the stored value (was: stored literally in provider presets); a secret omitted from a wholly replaced section is kept; nested keys are written at the right place (was: column 0). ID lists accept integers or digit strings. `400` if the result would not load. |
 | GET | `/api/config/self_check` | `/api/v1/config/self_check` | |
 
 ### Sessions
@@ -99,7 +99,7 @@ document must be updated together with it.
 |---|---|---|---|
 | POST | `/api/send` | `/api/v1/chat` | Synchronous reply. |
 | POST | `/api/chat` | `/api/v1/chat` | Alias removed. |
-| POST | `/api/send_stream` | `/api/v1/chat/stream` | Returns `{"run_id": …}`; read events from the run. |
+| POST | `/api/send_stream` | `/api/v1/chat/stream` | Returns `{"run_id": …}`; read events from the run. New optional body field `interactive_approvals: true` (see Approvals). |
 | POST | `/api/chat_stream` | `/api/v1/chat/stream` | Alias removed. |
 | GET | `/api/stream?run_id=<id>&last_event_id=<n>` | `/api/v1/runs/:run_id/events?last_event_id=<n>` | **SSE.** `run_id` moved from the query string into the path; `last_event_id` stays a query parameter. Event names and payloads unchanged. |
 | GET | `/api/run_status?run_id=<id>` | `/api/v1/runs/:run_id` | `run_id` moved into the path. Response unchanged. |
@@ -121,9 +121,18 @@ document must be updated together with it.
 | Method | 0.31 path | 1.0 path | Notes |
 |---|---|---|---|
 | GET | `/api/tasks` | `/api/v1/tasks` | Each task gains `kind` (`agent` or `exec`), `command`, `consecutive_failures`. |
-| POST | — | `/api/v1/tasks` | **New.** Create a task (`kind: "agent"` or `"exec"`). `exec` needs the `operator.approvals` scope. |
+| POST | — | `/api/v1/tasks` | **New.** Create a task. Body: `session_key` or `chat_id`; `schedule_type`, `schedule_value`; optional `timezone`, `max_runs`, `not_after`; `prompt` (`kind: "agent"`, default; optional `exit_criteria`) or `command` with `kind: "exec"`. Validated by the `schedule_task` tool. `exec` needs the `operator.approvals` scope (or admin). Returns `{ok, task, message}`. |
+| PATCH | — | `/api/v1/tasks/:id` | **New.** Change `prompt` (agent) or `command` (exec; needs `operator.approvals`), `schedule_type`/`schedule_value`, `timezone`, `max_runs`, `not_after` (`null` clears a limit). `409` for a retired task. |
+| DELETE | — | `/api/v1/tasks/:id` | **New.** Delete a task. `409` while it is running. |
 | GET | `/api/tasks/:id/runs` | `/api/v1/tasks/:id/runs` | Each run gains `status` (`running`, `succeeded`, `failed`), `delivery_status` (`none`, `pending`, `delivered`, `delivery_failed`), `delivery_id`, `error`, `kind`, `input_tokens`, `output_tokens`, `llm_requests`. `success` is kept. |
 | POST | `/api/tasks/:id/:action` | `/api/v1/tasks/:id/:action` | `action` is `pause`, `resume` or `cancel`. |
+
+### Approvals
+
+| Method | 0.31 path | 1.0 path | Notes |
+|---|---|---|---|
+| GET | — | `/api/v1/approvals` | **New.** Pending in-run approvals (scope `operator.read`): `{ok, approvals: [{id, session_key, chat_id, channel, tool, summary, preview, created_at, options: [{value, label}]}]}`. Only runs started with `"interactive_approvals": true` on `POST /api/v1/chat/stream` wait in-run; others keep the text path. |
+| POST | — | `/api/v1/approvals/:id` | **New.** Resolve (scope `operator.write`). Body `{"decision": "approve" \| "always" \| "deny"}`. `404` if already answered or the run ended. |
 
 ### Skills
 

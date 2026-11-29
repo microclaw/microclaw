@@ -35,6 +35,21 @@ pub const UPGRADE_DOC_URL: &str = "https://microclaw.org/docs/upgrade-1.0";
 pub const REMOVED_CHANNELS: &[&str] = &[
     "dingtalk", "qq", "whatsapp", "signal", "nostr", "email", "imessage",
 ];
+/// Every finding id [`dry_run`] can print. Each one is a heading anchor in
+/// `site/docs/upgrade-1.0.md` (checked by a test).
+pub const FINDING_IDS: &[&str] = &[
+    "below-baseline",
+    "newer-data",
+    "database-migration",
+    "config-keys",
+    "unknown-config-keys",
+    "config-version",
+    "removed-channels",
+    "no-config",
+    "default-password",
+    "api-clients",
+    "scheduled-tasks",
+];
 const DB_FILE: &str = "microclaw.db";
 const MANIFEST_FILE: &str = "manifest.json";
 
@@ -1081,6 +1096,39 @@ mod tests {
         assert_eq!(rewrite.text, "version: 1\napi_key: k\nmodle: x\n");
         let reparsed: serde_yaml::Value = serde_yaml::from_str(&rewrite.text).unwrap();
         assert_eq!(config_key_issues(&reparsed).len(), 1);
+    }
+
+    #[test]
+    fn every_finding_has_a_heading_in_the_upgrade_guide() {
+        let guide = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("site/docs/upgrade-1.0.md"),
+        )
+        .unwrap();
+        for id in FINDING_IDS {
+            assert!(
+                guide.contains(&format!("{{#{id}}}")),
+                "site/docs/upgrade-1.0.md has no heading for finding `{id}`"
+            );
+        }
+        // And no finding is emitted under an id that is not in the list.
+        let source = include_str!("upgrade.rs");
+        for line in source.lines() {
+            if let Some(rest) = line.trim().strip_prefix("id: \"") {
+                let id = rest.trim_end_matches("\",");
+                assert!(
+                    FINDING_IDS.contains(&id),
+                    "finding id `{id}` is not documented"
+                );
+            }
+        }
+        // Removed keys are all named in the guide.
+        for removed in crate::config::REMOVED_KEYS {
+            assert!(
+                guide.contains(&format!("`{}`", removed.path)),
+                "the guide does not list removed key `{}`",
+                removed.path
+            );
+        }
     }
 
     #[test]

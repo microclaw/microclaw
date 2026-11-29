@@ -549,3 +549,10 @@ web_session_idle_ttl_seconds: 300
 #     segment_pause_ms: 500        # silence inserted between segments
 #     # base_url: ""               # podcast-specific endpoint (falls back to media.tts.base_url)
 #     # api_key: ""                # podcast-specific key (falls back to media.tts.api_key)
+
+# Chat that receives scheduled-task failure notices when the task's own chat
+# cannot be reached. Default: the first control_chat_ids entry.
+# task_failure_fallback_chat_id: 123456789
+
+# Automatic pre-upgrade backups kept in <data_dir>/backups (newest N).
+upgrade_backup_keep: 3

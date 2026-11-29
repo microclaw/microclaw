@@ -9,9 +9,7 @@ This feature is for external systems (webhooks, CI, cron scripts) that need to t
 ## Endpoints
 
 - `POST /api/v1/hooks/agent`
-- `POST /api/v1/hooks/agent` (alias)
 - `POST /api/v1/hooks/wake`
-- `POST /api/v1/hooks/wake` (alias)
 
 ## Auth
 

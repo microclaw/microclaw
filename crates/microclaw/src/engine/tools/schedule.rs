@@ -135,16 +135,10 @@ pub fn first_run_for_schedule(
     tz_name: &str,
 ) -> Result<String, String> {
     let next_run = match schedule_type {
-        "cron" => match compute_next_run(schedule_value, tz_name) {
-            Ok(nr) => nr,
-            Err(e) => return Err(e),
-        },
+        "cron" => compute_next_run(schedule_value, tz_name)?,
         "once" => {
             // Validate and normalize to UTC for consistent SQLite string comparison.
-            let mut dt_utc = match parse_once_schedule_value(schedule_value, tz_name) {
-                Ok(dt) => dt,
-                Err(e) => return Err(e),
-            };
+            let mut dt_utc = parse_once_schedule_value(schedule_value, tz_name)?;
             let now = Utc::now();
             if dt_utc <= now {
                 let lag = now - dt_utc;

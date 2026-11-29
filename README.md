@@ -194,7 +194,7 @@ Start with the [documentation map](docs/README.md). It separates everyday use, e
 | Deploy the secure runtime | [Security guide](docs/security/secure-runtime.md) |
 | Build or contribute | [Development guide](DEVELOP.md) and [contribution guide](CONTRIBUTING.md) |
 | Test changes | [Test guide](TEST.md) |
-| Review releases | [Changelog](CHANGELOG.md) and [upgrade guide](docs/releases/upgrade-guide.md) |
+| Review releases | [Changelog](CHANGELOG.md), [upgrading from 0.31 to 1.0](site/docs/upgrade-1.0.md) and [upgrade guide](docs/releases/upgrade-guide.md) |
 
 Localized README files cover the project overview and quick start. The English technical documentation remains the canonical source so commands and configuration facts have one maintainable home. See the [translation policy](docs/i18n/README.md).
 

@@ -323,3 +323,18 @@ fn test_yaml_empty_string_fields() {
     assert_eq!(config.bot_username, "");
     assert_eq!(config.api_key, "");
 }
+
+#[test]
+fn example_config_has_version_and_only_known_keys() {
+    let text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("microclaw.config.example.yaml"),
+    )
+    .unwrap();
+    let raw: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
+    assert_eq!(
+        microclaw_server::config::config_file_version(&raw),
+        Ok(Some(microclaw_server::config::CONFIG_VERSION_CURRENT))
+    );
+    let issues = microclaw_server::config::config_key_issues(&raw);
+    assert!(issues.is_empty(), "{issues:?}");
+}

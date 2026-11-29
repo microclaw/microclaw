@@ -11,9 +11,7 @@ Use this when you want CI jobs, webhook handlers, or cron scripts to trigger Mic
 ## Endpoints
 
 - `POST /api/v1/hooks/agent`
-- `POST /api/v1/hooks/agent` (alias)
 - `POST /api/v1/hooks/wake`
-- `POST /api/v1/hooks/wake` (alias)
 
 ## Hook Authentication
 

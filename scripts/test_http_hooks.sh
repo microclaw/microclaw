@@ -17,7 +17,7 @@ Notes:
   - Default config path: microclaw.config.yaml
   - The script starts: cargo run -- start --config <path>
   - It validates HTTP hook endpoints:
-    /api/v1/hooks/agent, /api/v1/hooks/agent, /api/v1/hooks/wake
+    /api/v1/hooks/agent, /api/v1/hooks/wake
 EOF
 }
 
@@ -217,13 +217,13 @@ wait_for_run_id openclaw "$BASE_URL/api/v1/hooks/agent" \
 wait_for_run_id microclaw "$BASE_URL/api/v1/hooks/agent" \
   '{"message":"header microclaw test","name":"api-test"}' >/dev/null
 
-echo "[5/11] Validating /api/v1/hooks/agent and /api/v1/hooks/agent"
+echo "[5/11] Validating /api/v1/hooks/agent"
 wait_for_run_id bearer "$BASE_URL/api/v1/hooks/agent" \
   '{"message":"hook agent test","name":"api-test"}' >/dev/null
 wait_for_run_id bearer "$BASE_URL/api/v1/hooks/agent" \
   '{"message":"hook alias test","senderName":"api-test"}' >/dev/null
 
-echo "[6/11] Validating /api/v1/hooks/wake and /api/v1/hooks/wake (mode=now)"
+echo "[6/11] Validating /api/v1/hooks/wake (mode=now)"
 wait_for_run_id bearer "$BASE_URL/api/v1/hooks/wake" \
   '{"text":"hook wake now test","mode":"now"}' >/dev/null
 wait_for_run_id bearer "$BASE_URL/api/v1/hooks/wake" \
