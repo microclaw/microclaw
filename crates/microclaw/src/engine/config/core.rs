@@ -431,7 +431,10 @@ pub struct Config {
     pub control_chat_ids: Vec<i64>,
     #[serde(default)]
     pub discord_bot_token: Option<String>,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "crate::engine::config_persistence::deserialize_u64_id_list"
+    )]
     pub discord_allowed_channels: Vec<u64>,
     #[serde(default)]
     pub discord_no_mention: bool,

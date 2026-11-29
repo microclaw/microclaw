@@ -101,31 +101,11 @@ fn command_available(command: &str) -> bool {
     false
 }
 
-fn merge_yaml_value(
-    target: &mut serde_yaml::Value,
-    incoming: &serde_yaml::Value,
-    parent_key: Option<&str>,
-) {
-    if parent_key.is_some_and(is_sensitive_config_key) {
-        let keep_existing = incoming
-            .as_str()
-            .map(|s| s.trim() == "***")
-            .unwrap_or(false)
-            || incoming
-                .as_sequence()
-                .map(|items| {
-                    !items.is_empty()
-                        && items
-                            .iter()
-                            .all(|item| item.as_str().map(|s| s.trim() == "***").unwrap_or(false))
-                })
-                .unwrap_or(false);
-        if keep_existing {
-            // Frontend redacts secrets in /api/v1/config as "***"; keep existing value when unchanged.
-            return;
-        }
-    }
-
+/// Merge one channel field from a request into the stored channel config.
+/// Mappings merge key by key, a nested `null` removes its key, anything else
+/// replaces the stored value. Masked secrets are resolved before this runs
+/// (`unmask_json_secrets`).
+fn merge_yaml_value(target: &mut serde_yaml::Value, incoming: &serde_yaml::Value) {
     match incoming {
         serde_yaml::Value::Mapping(incoming_map) => {
             if !target.is_mapping() {
@@ -135,17 +115,147 @@ fn merge_yaml_value(
                 return;
             };
             for (k, v) in incoming_map {
-                let key_name = k.as_str();
+                if v.is_null() {
+                    target_map.shift_remove(k);
+                    continue;
+                }
                 let entry = target_map
                     .entry(k.clone())
                     .or_insert(serde_yaml::Value::Null);
-                merge_yaml_value(entry, v, key_name);
+                merge_yaml_value(entry, v);
             }
         }
         _ => {
             *target = incoming.clone();
         }
     }
+}
+
+/// Request fields that are top-level keys of the config file under the same
+/// name. An explicit `null` for one of them removes that key from the file.
+const DIRECT_CONFIG_KEYS: &[&str] = &[
+    "llm_provider",
+    "api_key",
+    "model",
+    "llm_base_url",
+    "llm_user_agent",
+    "provider_presets",
+    "max_tokens",
+    "max_tool_iterations",
+    "openai_compat_body_overrides",
+    "openai_compat_body_overrides_by_provider",
+    "openai_compat_body_overrides_by_model",
+    "max_document_size_mb",
+    "memory_token_budget",
+    "embedding_provider",
+    "embedding_api_key",
+    "embedding_base_url",
+    "embedding_model",
+    "embedding_dim",
+    "souls_dir",
+    "working_dir_isolation",
+    "high_risk_tool_user_confirmation_required",
+    "telegram_bot_token",
+    "bot_username",
+    "discord_bot_token",
+    "discord_allowed_channels",
+    "reflector_enabled",
+    "reflector_interval_mins",
+    "tool_policy",
+    "egress_policy",
+    "token_budget",
+    "heartbeat",
+    "alerts",
+    "trust_report",
+    "show_thinking",
+    "web_enabled",
+    "web_host",
+    "web_port",
+    "web_max_inflight_per_session",
+    "web_max_requests_per_window",
+    "web_rate_window_seconds",
+    "web_run_history_limit",
+    "web_session_idle_ttl_seconds",
+];
+
+/// Request fields stored under `a2a.<name>` in the file.
+const A2A_CONFIG_KEYS: &[&str] = &[
+    "enabled",
+    "public_base_url",
+    "agent_name",
+    "agent_description",
+    "shared_tokens",
+    "peers",
+];
+
+/// `<channel>_bot_username` request fields, stored as
+/// `channels.<channel>.bot_username`.
+const CHANNEL_BOT_USERNAME_KEYS: &[(&str, &str)] = &[
+    ("telegram_bot_username", "telegram"),
+    ("discord_bot_username", "discord"),
+    ("slack_bot_username", "slack"),
+    ("feishu_bot_username", "feishu"),
+    ("web_bot_username", "web"),
+];
+
+/// Sections a request replaces wholesale. A secret the request leaves out of
+/// one of these keeps its stored value.
+const WHOLESALE_SECTIONS: &[&str] = &[
+    "provider_presets",
+    "a2a_peers",
+    "tool_policy",
+    "egress_policy",
+    "token_budget",
+    "heartbeat",
+    "alerts",
+    "trust_report",
+];
+
+/// Where the stored counterpart of a request field lives in the serialized
+/// config, and the key name that decides whether the field itself is a secret.
+fn stored_counterpart<'a>(
+    stored: &'a serde_json::Value,
+    request_key: &'a str,
+) -> (Option<&'a serde_json::Value>, &'a str) {
+    match request_key {
+        "a2a_shared_tokens" => (stored.pointer("/a2a/shared_tokens"), "shared_tokens"),
+        "a2a_peers" => (stored.pointer("/a2a/peers"), "peers"),
+        "channel_configs" => (stored.get("channels"), "channels"),
+        _ => (stored.get(request_key), request_key),
+    }
+}
+
+fn config_path(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|part| part.to_string()).collect()
+}
+
+fn remove_by_path(value: &mut serde_yaml::Value, path: &[String]) {
+    let Some((first, rest)) = path.split_first() else {
+        return;
+    };
+    let Some(map) = value.as_mapping_mut() else {
+        return;
+    };
+    if rest.is_empty() {
+        map.shift_remove(first.as_str());
+    } else if let Some(child) = map.get_mut(first.as_str()) {
+        remove_by_path(child, rest);
+    }
+}
+
+/// Check that the config still loads once `removals` are gone from the file,
+/// so that clearing a required key is refused instead of bricking the next
+/// start.
+fn validate_after_removals(cfg: &Config, removals: &[Vec<String>]) -> Result<(), String> {
+    if removals.is_empty() {
+        return Ok(());
+    }
+    let mut value = serde_yaml::to_value(cfg).map_err(|e| e.to_string())?;
+    for path in removals {
+        remove_by_path(&mut value, path);
+    }
+    let mut reloaded: Config = serde_yaml::from_value(value).map_err(|e| e.to_string())?;
+    reloaded.post_deserialize().map_err(|e| e.to_string())
 }
 
 pub(super) async fn api_get_config(
@@ -723,14 +833,171 @@ fn default_mount_allowlist_path() -> Option<std::path::PathBuf> {
 pub(super) async fn api_update_config(
     headers: HeaderMap,
     State(state): State<WebState>,
-    Json(body): Json<UpdateConfigRequest>,
+    Json(body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     metrics_http_inc(&state).await;
     let identity = require_scope(&state, &headers, AuthScope::Admin).await?;
 
     let path = config_path_for_save()?;
-    let mut cfg = crate::config::Config::load().unwrap_or_else(|_| state.app_state.config.clone());
-    let cfg_before_update = cfg.clone();
+    let cfg_before_update =
+        crate::config::Config::load().unwrap_or_else(|_| state.app_state.config.clone());
+    let ConfigUpdate {
+        config: cfg,
+        removals,
+    } = build_config_update(&cfg_before_update, body)?;
+
+    crate::config_persistence::save_config_delta_with_removals(
+        &path,
+        &cfg_before_update,
+        &cfg,
+        &removals,
+    )
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    audit_log(
+        &state,
+        "operator",
+        &identity.actor,
+        "config.update",
+        Some(&path.to_string_lossy()),
+        "ok",
+        None,
+    )
+    .await;
+
+    Ok(Json(json!({
+        "ok": true,
+        "path": path,
+        "requires_restart": true
+    })))
+}
+
+/// The outcome of a config update request: the config to persist and the
+/// file keys (paths from the document root) to remove.
+struct ConfigUpdate {
+    config: Config,
+    removals: Vec<Vec<String>>,
+}
+
+/// Turn a `PUT /api/v1/config` body into the updated config plus the file keys
+/// to remove.
+///
+/// Field semantics, for every field:
+/// - absent: unchanged;
+/// - `null`: remove the key from the file (the setting falls back to its
+///   default);
+/// - `"***"` in a secret field (anything `GET /api/v1/config` masks): keep the
+///   stored secret; in a secret list, each `"***"` keeps the stored entry at
+///   that position;
+/// - ID lists take integers or strings of digits.
+fn build_config_update(
+    before: &Config,
+    body: serde_json::Value,
+) -> Result<ConfigUpdate, (StatusCode, String)> {
+    let bad_request = |message: String| (StatusCode::BAD_REQUEST, message);
+    let serde_json::Value::Object(mut fields) = body else {
+        return Err(bad_request(
+            "config update must be a JSON object".to_string(),
+        ));
+    };
+    let mut cfg = before.clone();
+
+    // Explicit nulls: remove the key instead of changing its value.
+    let mut removals: Vec<Vec<String>> = Vec::new();
+    let cleared: Vec<String> = fields
+        .iter()
+        .filter(|(_, value)| value.is_null())
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in &cleared {
+        fields.remove(key);
+        if let Some((_, channel)) = CHANNEL_BOT_USERNAME_KEYS
+            .iter()
+            .find(|(field, _)| field == key)
+        {
+            if let Some(map) = cfg
+                .channels
+                .get_mut(*channel)
+                .and_then(|v| v.as_mapping_mut())
+            {
+                map.shift_remove("bot_username");
+            }
+        } else if let Some(a2a_key) = key
+            .strip_prefix("a2a_")
+            .filter(|rest| A2A_CONFIG_KEYS.contains(rest))
+        {
+            removals.push(config_path(&["a2a", a2a_key]));
+        } else if key == "sandbox_credential_env_allowlist" {
+            removals.push(config_path(&["sandbox", "credential_env_allowlist"]));
+        } else if DIRECT_CONFIG_KEYS.contains(&key.as_str()) {
+            removals.push(config_path(&[key]));
+        }
+        // Unknown fields and `channel_configs: null` are ignored, like any
+        // other unknown field.
+    }
+
+    // ID lists: integers or digit strings in, integers on disk.
+    if let Some(ids) = fields.get_mut("discord_allowed_channels") {
+        *ids = parse_id_list(ids)
+            .map_err(|e| bad_request(format!("discord_allowed_channels: {e}")))?;
+    }
+    let mut cleared_channels: Vec<String> = Vec::new();
+    if let Some(serde_json::Value::Object(channels)) = fields.get_mut("channel_configs") {
+        channels.retain(|name, value| {
+            if value.is_null() {
+                cleared_channels.push(name.clone());
+            }
+            !value.is_null()
+        });
+        for (name, value) in channels.iter_mut() {
+            normalize_id_lists(value, numeric_id_list_keys(name))
+                .map_err(|e| bad_request(format!("channel_configs.{name}: {e}")))?;
+        }
+    }
+
+    // Provider aliases are stored trimmed and lower-cased; match them the same
+    // way so a preset finds its stored secrets.
+    if let Some(serde_json::Value::Object(presets)) = fields.get_mut("provider_presets") {
+        *presets = std::mem::take(presets)
+            .into_iter()
+            .filter(|(_, preset)| !preset.is_null())
+            .map(|(alias, preset)| (alias.trim().to_ascii_lowercase(), preset))
+            .collect();
+    }
+
+    // Secrets: the mirror image of the masking done by GET.
+    let stored = serde_yaml::to_value(before)
+        .map(|yaml| yaml_to_json_value(&yaml))
+        .unwrap_or_else(|_| json!({}));
+    fields.retain(|key, value| {
+        let (stored_value, secret_key) = stored_counterpart(&stored, key);
+        unmask_json_secrets(value, stored_value, Some(secret_key))
+    });
+    for section in WHOLESALE_SECTIONS {
+        if let (Some(request), (Some(stored_value), _)) = (
+            fields.get_mut(*section),
+            stored_counterpart(&stored, section),
+        ) {
+            keep_absent_secrets(request, stored_value);
+        }
+    }
+    // A null inside a preset clears that field (after the step above, so an
+    // explicit null is not mistaken for "absent").
+    if let Some(serde_json::Value::Object(presets)) = fields.get_mut("provider_presets") {
+        for preset in presets.values_mut() {
+            if let Some(preset_fields) = preset.as_object_mut() {
+                preset_fields.retain(|_, value| !value.is_null());
+            }
+        }
+    }
+
+    let body: UpdateConfigRequest = serde_json::from_value(serde_json::Value::Object(fields))
+        .map_err(|e| {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("invalid config update: {e}"),
+            )
+        })?;
 
     if let Some(v) = body.llm_provider {
         cfg.llm_provider = v;
@@ -877,25 +1144,37 @@ pub(super) async fn api_update_config(
     set_channel_bot_username("web", body.web_bot_username.as_deref());
 
     if let Some(channel_configs) = body.channel_configs {
-        for (channel_name, fields) in channel_configs {
-            let entry = cfg
-                .channels
-                .entry(channel_name)
-                .or_insert_with(|| serde_yaml::Value::Mapping(Default::default()));
-            if let Some(map) = entry.as_mapping_mut() {
-                for (field_key, json_val) in fields {
-                    if let Some(s) = json_val.as_str() {
-                        if s.trim().is_empty() {
-                            continue;
-                        }
-                    }
-                    let yaml_val = json_to_yaml_value(&json_val);
-                    let key = serde_yaml::Value::String(field_key.clone());
-                    let target = map.entry(key).or_insert(serde_yaml::Value::Null);
-                    merge_yaml_value(target, &yaml_val, Some(&field_key));
+        for (channel_name, channel_fields) in channel_configs {
+            let existing = cfg.channels.get(&channel_name);
+            let existed = existing.is_some();
+            let mut map = match existing {
+                None | Some(serde_yaml::Value::Null) => serde_yaml::Mapping::new(),
+                Some(serde_yaml::Value::Mapping(map)) => map.clone(),
+                // Not a mapping: leave it alone rather than overwrite it.
+                Some(_) => continue,
+            };
+            for (field_key, json_val) in channel_fields {
+                if json_val.is_null() {
+                    map.shift_remove(field_key.as_str());
+                    continue;
                 }
+                if json_val.as_str().is_some_and(|s| s.trim().is_empty()) {
+                    continue;
+                }
+                let target = map
+                    .entry(serde_yaml::Value::String(field_key))
+                    .or_insert(serde_yaml::Value::Null);
+                merge_yaml_value(target, &json_to_yaml_value(&json_val));
+            }
+            // A request that sets nothing must not create an empty channel.
+            if existed || !map.is_empty() {
+                cfg.channels
+                    .insert(channel_name, serde_yaml::Value::Mapping(map));
             }
         }
+    }
+    for channel_name in cleared_channels {
+        cfg.channels.remove(&channel_name);
     }
 
     if let Some(v) = body.reflector_enabled {
@@ -965,30 +1244,463 @@ pub(super) async fn api_update_config(
     }
 
     if let Err(e) = cfg.post_deserialize() {
-        return Err((StatusCode::BAD_REQUEST, e.to_string()));
+        return Err(bad_request(e.to_string()));
+    }
+    validate_after_removals(&cfg, &removals).map_err(|e| {
+        bad_request(format!(
+            "config would be invalid without the cleared keys: {e}"
+        ))
+    })?;
+
+    Ok(ConfigUpdate {
+        config: cfg,
+        removals,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config_persistence::save_config_delta_with_removals;
+
+    const BASE: &str = r#"# main config
+llm_provider: anthropic
+api_key: top-secret # do not share
+channels:
+  web:
+    # served on loopback
+    enabled: true
+"#;
+
+    fn load(yaml: &str) -> Config {
+        let mut cfg: Config = serde_yaml::from_str(yaml).expect("parse config");
+        cfg.post_deserialize().expect("normalize config");
+        cfg
     }
 
-    crate::config_persistence::save_config_delta_preserving_comments(
-        &path,
-        &cfg_before_update,
-        &cfg,
-    )
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    fn yaml(text: &str) -> serde_yaml::Value {
+        serde_yaml::from_str(text).expect("valid yaml")
+    }
 
-    audit_log(
-        &state,
-        "operator",
-        &identity.actor,
-        "config.update",
-        Some(&path.to_string_lossy()),
-        "ok",
-        None,
-    )
-    .await;
+    /// What the endpoint does to a config file holding `original`, minus the
+    /// HTTP and auth plumbing. Returns the new file text.
+    fn try_put(original: &str, body: serde_json::Value) -> Result<String, (StatusCode, String)> {
+        let path = std::env::temp_dir().join(format!(
+            "microclaw-web-config-{}.yaml",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&path, original).expect("write config");
+        let before = load(original);
+        let result = build_config_update(&before, body).map(
+            |ConfigUpdate {
+                 config: after,
+                 removals,
+             }| {
+                save_config_delta_with_removals(&path, &before, &after, &removals).expect("save");
+                std::fs::read_to_string(&path).expect("read config")
+            },
+        );
+        let _ = std::fs::remove_file(&path);
+        if let Ok(saved) = &result {
+            serde_yaml::from_str::<serde_yaml::Value>(saved)
+                .unwrap_or_else(|e| panic!("saved file is not valid YAML ({e}):\n{saved}"));
+        }
+        result
+    }
 
-    Ok(Json(json!({
-        "ok": true,
-        "path": path,
-        "requires_restart": true
-    })))
+    /// Apply the body, check that applying it again changes nothing, and
+    /// return the new file text.
+    fn put(original: &str, body: serde_json::Value) -> String {
+        let saved = try_put(original, body.clone()).expect("update accepted");
+        let again = try_put(&saved, body).expect("repeated update accepted");
+        assert_eq!(again, saved, "repeating the request changed the file");
+        saved
+    }
+
+    #[test]
+    fn test_web_bot_username_is_written_under_its_channel() {
+        let saved = put(BASE, json!({"web_bot_username": "claw"}));
+        assert_eq!(
+            saved,
+            r#"# main config
+llm_provider: anthropic
+api_key: top-secret # do not share
+channels:
+  web:
+    # served on loopback
+    enabled: true
+    bot_username: claw
+"#
+        );
+    }
+
+    #[test]
+    fn test_channel_configs_create_a_nested_channel() {
+        let saved = put(
+            BASE,
+            json!({"channel_configs": {"telegram": {"bot_username": "x"}}}),
+        );
+        assert_eq!(
+            saved,
+            r#"# main config
+llm_provider: anthropic
+api_key: top-secret # do not share
+channels:
+  web:
+    # served on loopback
+    enabled: true
+  telegram:
+    bot_username: x
+"#
+        );
+    }
+
+    #[test]
+    fn test_provider_presets_are_nested_and_not_duplicated() {
+        let body = json!({"provider_presets": {"p1": {
+            "provider": "openai",
+            "api_key": "sk-one",
+            "default_model": "gpt-a",
+            "models": ["gpt-b", "gpt-a"]
+        }}});
+        let saved = put(BASE, body);
+        assert_eq!(
+            yaml(&saved),
+            yaml(
+                r#"
+llm_provider: anthropic
+api_key: top-secret
+channels:
+  web:
+    enabled: true
+provider_presets:
+  p1:
+    provider: openai
+    api_key: sk-one
+    api_keys: []
+    default_model: gpt-a
+    models: [gpt-a, gpt-b]
+"#
+            )
+        );
+        assert!(saved.contains("\nprovider_presets:\n  p1:\n    provider: openai\n"));
+        assert!(!saved.contains("llm_providers"), "{saved}");
+        assert!(saved.contains("# served on loopback"));
+    }
+
+    const WITH_PRESET: &str = r#"llm_provider: anthropic
+api_key: top-secret
+embedding_api_key: embed-secret
+provider_presets:
+  p1:
+    provider: openai
+    api_key: sk-one # primary
+    api_keys:
+      - pool-a
+      - pool-b
+    default_model: gpt-a
+channels:
+  web:
+    enabled: true
+  telegram:
+    enabled: true
+    bot_token: "123:abc"
+    accounts:
+      main:
+        bot_token: "456:def"
+"#;
+
+    #[test]
+    fn test_absent_or_masked_preset_secrets_keep_the_stored_value() {
+        // Absent secrets.
+        let saved = put(
+            WITH_PRESET,
+            json!({"provider_presets": {"p1": {"provider": "openai", "default_model": "gpt-b"}}}),
+        );
+        assert_eq!(saved, WITH_PRESET.replace("gpt-a", "gpt-b"));
+
+        // The masks exactly as GET returns them.
+        let mut masked = redact_config(&load(WITH_PRESET))["provider_presets"].clone();
+        assert_eq!(masked["p1"]["api_key"], json!("***"));
+        assert_eq!(masked["p1"]["api_keys"], json!(["***", "***"]));
+        masked["p1"]["default_model"] = json!("gpt-b");
+        let saved = put(WITH_PRESET, json!({"provider_presets": masked}));
+        assert_eq!(saved, WITH_PRESET.replace("gpt-a", "gpt-b"));
+        assert!(!saved.contains("***"));
+    }
+
+    #[test]
+    fn test_new_and_null_preset_secrets_replace_and_remove() {
+        let saved = put(
+            WITH_PRESET,
+            json!({"provider_presets": {"P1": {
+                "provider": "openai",
+                "default_model": "gpt-a",
+                "api_key": "sk-two",
+                "api_keys": ["***", "pool-c"]
+            }}}),
+        );
+        assert!(saved.contains("    api_key: sk-two # primary\n"), "{saved}");
+        let parsed = yaml(&saved);
+        assert_eq!(
+            parsed["provider_presets"]["p1"]["api_keys"],
+            yaml("[pool-a, pool-c]")
+        );
+
+        let saved = put(
+            WITH_PRESET,
+            json!({"provider_presets": {"p1": {
+                "provider": "openai",
+                "default_model": "gpt-a",
+                "api_key": null,
+                "api_keys": null
+            }}}),
+        );
+        let parsed = yaml(&saved);
+        let p1 = parsed["provider_presets"]["p1"]
+            .as_mapping()
+            .expect("preset");
+        assert!(!p1.contains_key("api_key"), "{saved}");
+        assert_eq!(p1["api_keys"], yaml("[]"));
+        assert!(!saved.contains("sk-one") && !saved.contains("pool-a"));
+
+        // A preset that is left out of the map, or null, is removed.
+        for body in [
+            json!({"provider_presets": {}}),
+            json!({"provider_presets": {"p1": null}}),
+        ] {
+            let saved = put(WITH_PRESET, body);
+            assert_eq!(yaml(&saved)["provider_presets"], yaml("{}"), "{saved}");
+        }
+    }
+
+    #[test]
+    fn test_masked_secrets_elsewhere_are_never_stored_literally() {
+        let saved = put(
+            WITH_PRESET,
+            json!({
+                "api_key": "***",
+                "embedding_api_key": "***",
+                "telegram_bot_token": "***",
+                "discord_bot_token": "***",
+                "a2a_shared_tokens": ["***"],
+                "channel_configs": {"telegram": {
+                    "bot_token": "***",
+                    "app_secret": "***",
+                    "accounts": {"main": {"bot_token": "***"}}
+                }}
+            }),
+        );
+        assert_eq!(saved, WITH_PRESET);
+
+        // A real value still replaces the stored one.
+        let saved = put(
+            WITH_PRESET,
+            json!({
+                "embedding_api_key": "embed-two",
+                "channel_configs": {"telegram": {"accounts": {"main": {"bot_token": "789:ghi"}}}}
+            }),
+        );
+        assert_eq!(
+            saved,
+            WITH_PRESET
+                .replace("embed-secret", "embed-two")
+                .replace("456:def", "789:ghi")
+        );
+    }
+
+    #[test]
+    fn test_null_removes_top_level_and_nested_keys() {
+        let original = r#"llm_provider: anthropic
+api_key: top-secret
+# custom endpoint
+llm_base_url: https://example.invalid/v1
+embedding_api_key: embed-secret
+a2a:
+  agent_name: claw
+  enabled: true
+channels:
+  web:
+    enabled: true
+    bot_username: claw
+  telegram:
+    enabled: true
+    bot_token: "123:abc"
+    bot_username: tg
+    accounts:
+      main:
+        bot_token: "456:def"
+        model: gpt-a
+  slack:
+    enabled: false
+"#;
+        let saved = put(
+            original,
+            json!({
+                "llm_base_url": null,
+                "embedding_api_key": null,
+                "a2a_agent_name": null,
+                "web_bot_username": null,
+                "souls_dir": null,
+                "channel_configs": {
+                    "telegram": {
+                        "bot_username": null,
+                        "accounts": {"main": {"model": null, "bot_token": null}}
+                    },
+                    "slack": null
+                }
+            }),
+        );
+        assert_eq!(
+            saved,
+            r#"llm_provider: anthropic
+api_key: top-secret
+# custom endpoint
+a2a:
+  enabled: true
+channels:
+  web:
+    enabled: true
+  telegram:
+    enabled: true
+    bot_token: "123:abc"
+    accounts:
+      main: {}
+"#
+        );
+    }
+
+    #[test]
+    fn test_clearing_a_required_key_is_rejected() {
+        let (status, message) =
+            try_put(BASE, json!({"api_key": null})).expect_err("api_key is required");
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(message.contains("api_key"), "{message}");
+    }
+
+    #[test]
+    fn test_absent_and_blank_fields_keep_their_meaning() {
+        // Absent: nothing changes at all.
+        assert_eq!(put(WITH_PRESET, json!({})), WITH_PRESET);
+        // Blank strings in channel fields and bot usernames are ignored.
+        let saved = put(
+            WITH_PRESET,
+            json!({
+                "web_bot_username": "  ",
+                "channel_configs": {
+                    "telegram": {"bot_token": "", "bot_username": " "},
+                    "feishu": {"app_id": ""}
+                }
+            }),
+        );
+        assert_eq!(saved, WITH_PRESET);
+        // A blank discord_bot_token still clears it, as before.
+        let original = format!("{WITH_PRESET}discord_bot_token: abc\n");
+        let saved = put(&original, json!({"discord_bot_token": ""}));
+        assert_eq!(saved, WITH_PRESET);
+    }
+
+    #[test]
+    fn test_discord_ids_accept_strings_and_keep_full_precision() {
+        let saved = put(
+            BASE,
+            json!({
+                "discord_allowed_channels": ["1234567890123456789", 42],
+                "channel_configs": {
+                    "discord": {
+                        "allowed_channels": ["9007199254740993", "18446744073709551615"],
+                        "accounts": {"main": {"bot_token": "tok", "allowed_channels": ["1234567890123456789"]}}
+                    },
+                    "telegram": {"allowed_groups": ["-1001234567890"], "allowed_user_ids": [7, "8"]},
+                    "weixin": {"allowed_user_ids": ["12345", "alice@im.wechat"]}
+                }
+            }),
+        );
+        let parsed = yaml(&saved);
+        assert_eq!(
+            parsed["discord_allowed_channels"],
+            yaml("[1234567890123456789, 42]")
+        );
+        assert_eq!(
+            parsed["channels"]["discord"]["allowed_channels"],
+            yaml("[9007199254740993, 18446744073709551615]")
+        );
+        assert_eq!(
+            parsed["channels"]["telegram"],
+            yaml("allowed_groups: [-1001234567890]\nallowed_user_ids: [7, 8]\n")
+        );
+        // Textual ids of other channels stay strings.
+        assert_eq!(
+            parsed["channels"]["weixin"]["allowed_user_ids"],
+            yaml("['12345', alice@im.wechat]")
+        );
+
+        // The channel config reads them, and GET shows them as strings.
+        let reloaded = load(&saved);
+        let discord: crate::channels::discord::DiscordChannelConfig =
+            serde_yaml::from_value(reloaded.channels["discord"].clone()).expect("discord config");
+        assert_eq!(
+            discord.allowed_channels,
+            vec![9007199254740993, 18446744073709551615]
+        );
+        assert_eq!(
+            discord.accounts["main"].allowed_channels,
+            vec![1234567890123456789]
+        );
+        let shown = redact_config(&reloaded);
+        assert_eq!(
+            shown["discord_allowed_channels"],
+            json!(["1234567890123456789", "42"])
+        );
+        assert_eq!(
+            shown["channels"]["discord"]["allowed_channels"],
+            json!(["9007199254740993", "18446744073709551615"])
+        );
+        assert_eq!(
+            shown["channels"]["telegram"]["allowed_groups"],
+            json!(["-1001234567890"])
+        );
+
+        // What GET returned can be sent straight back.
+        let again = try_put(
+            &saved,
+            json!({
+                "discord_allowed_channels": shown["discord_allowed_channels"],
+                "channel_configs": {"discord": {
+                    "allowed_channels": shown["channels"]["discord"]["allowed_channels"]
+                }}
+            }),
+        )
+        .expect("round trip");
+        assert_eq!(again, saved);
+    }
+
+    #[test]
+    fn test_discord_config_reads_string_ids_from_yaml() {
+        let discord: crate::channels::discord::DiscordChannelConfig = serde_yaml::from_str(
+            "bot_token: tok\nallowed_channels: ['1234567890123456789', 5]\naccounts:\n  a:\n    bot_token: t\n    allowed_channels: [\"18446744073709551615\"]\n",
+        )
+        .expect("string ids");
+        assert_eq!(discord.allowed_channels, vec![1234567890123456789, 5]);
+        assert_eq!(
+            discord.accounts["a"].allowed_channels,
+            vec![18446744073709551615]
+        );
+    }
+
+    #[test]
+    fn test_invalid_ids_and_bodies_are_rejected() {
+        for body in [
+            json!({"discord_allowed_channels": ["12ab"]}),
+            json!({"discord_allowed_channels": [1.5]}),
+            json!({"discord_allowed_channels": "123"}),
+            json!({"channel_configs": {"discord": {"allowed_channels": ["nope"]}}}),
+            json!(["not", "an", "object"]),
+        ] {
+            let (status, _) = try_put(BASE, body.clone()).expect_err("rejected");
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        }
+        let (status, _) = try_put(BASE, json!({"max_tokens": "many"})).expect_err("rejected");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
 }
