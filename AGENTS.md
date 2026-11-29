@@ -8,10 +8,10 @@ MicroClaw is a Rust agent runtime with one channel-independent agent loop and ad
 
 The main architectural boundaries are:
 
-- `crates/microclaw-engine/src/agent_engine.rs`: conversation and tool-use loop
-- `crates/microclaw-engine/src/llm/`: provider-independent LLM interface and provider translation
+- `crates/microclaw/src/engine/agent_engine.rs`: conversation and tool-use loop
+- `crates/microclaw/src/engine/llm/`: provider-independent LLM interface and provider translation
 - `src/runtime.rs`: application assembly and channel startup
-- `crates/microclaw-engine/src/tools/`: built-in tool implementations and registration
+- `crates/microclaw/src/engine/tools/`: built-in tool implementations and registration
 - `src/channels/`: ingress and egress adapters
 - `src/web.rs` and `src/web/`: HTTP, SSE, WebSocket, auth, and management APIs
 - `crates/`: reusable core, storage, tools, channels, application, registry, and observability code
@@ -50,9 +50,10 @@ The repository pins Rust in `rust-toolchain.toml`. Use that toolchain rather tha
 
 ### Workspace crates (`crates/`)
 
-- `microclaw-core`: shared errors, LLM types, text utilities, redaction, and injection scanning
-- `microclaw-engine`: Agent loop plus reusable storage, tools, channels, Worker, Skills, and observability services
-- `microclaw-sdk`: stable public facade with protocol-only, runtime, and full Engine feature tiers
+- `microclaw` (`crates/microclaw`): the only library crate, published to crates.io. The Server is the root package `microclaw-server` (binary `microclaw`, not published).
+  - crate root + `src/runtime_api.rs`: stable public facade with protocol-only (`minimal`), runtime (`standard`), and full Engine (`full`) feature tiers
+  - `src/protocol/`: shared errors, LLM types, text utilities, redaction, and injection scanning (always compiled)
+  - `src/engine/`: Agent loop plus reusable storage, tools, channels, Worker, Skills, and observability services (cargo feature `engine`; crate-private unless `server-internals` is enabled, which is exempt from semver and only for the Server)
 
 ### Other important directories
 
@@ -67,11 +68,11 @@ The repository pins Rust in `rust-toolchain.toml`. Use that toolchain rather tha
 ## Where changes belong
 
 - Put channel-neutral behavior in the shared agent/runtime layers, not in `src/channels/*`.
-- Put reusable storage logic under `microclaw-engine::storage`; keep SQL schema changes and migrations together.
-- Put reusable tool execution and safety primitives under `microclaw-engine::tool_runtime`; built-in tools remain in `crates/microclaw-engine/src/tools/`.
+- Put reusable storage logic under `microclaw::engine::storage`; keep SQL schema changes and migrations together.
+- Put reusable tool execution and safety primitives under `microclaw::engine::tool_runtime`; built-in tools remain in `crates/microclaw/src/engine/tools/`.
 - Keep protocol transport details in `a2a`, `acp`, `mcp`, or channel modules and convert them to shared internal types at the boundary.
 - When adding config, update the config type, defaults/setup path, example YAML, self-check behavior when relevant, and generated config documentation.
-- When adding a tool, register it through `crates/microclaw-engine/src/tools/mod.rs`, include its risk/auth behavior, add tests, and regenerate tool docs.
+- When adding a tool, register it through `crates/microclaw/src/engine/tools/mod.rs`, include its risk/auth behavior, add tests, and regenerate tool docs.
 - When adding a web API, consider authentication scope, audit logging, streaming/replay semantics, and matching web-client types.
 - When changing session or task lifecycle, check recovery, concurrency, cancellation, persistence, and all channel delivery paths.
 

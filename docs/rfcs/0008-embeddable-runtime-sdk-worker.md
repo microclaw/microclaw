@@ -3,6 +3,9 @@
 - Status: Implemented
 - Owner: runtime/application
 - Created: 2026-09-03
+- Superseded in part (1.0.0): the `microclaw-core`, `microclaw-engine`, and `microclaw-sdk` crates
+  named below were merged into the single crate `microclaw` (`microclaw::protocol`, the internal
+  engine module, and the crate-root facade). The text below is kept as written.
 
 ## Context
 

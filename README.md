@@ -30,14 +30,14 @@
   <a href="#documentation">Documentation</a>
 </p>
 
-MicroClaw is a self-hosted Rust agent platform with two products that share one Agent Engine. **MicroClaw Server** (`microclaw`) runs continuously for chat channels, Web, APIs, scheduling, and automation. **`microclaw-sdk`** lets other Rust applications run the same channel-independent Agent Engine, tools, policy, memory, skills, and runtime events.
+MicroClaw is a self-hosted Rust agent platform with two products that share one Agent Engine. **MicroClaw Server** (`microclaw`) runs continuously for chat channels, Web, APIs, scheduling, and automation. The **`microclaw` crate** (MicroClaw SDK) lets other Rust applications run the same channel-independent Agent Engine, tools, policy, memory, skills, and runtime events.
 
 It is designed for work that lasts longer than one request: multi-step tool use, resumable sessions, durable delivery, persistent memory, scheduled tasks, and governed extensions all run in the same runtime.
 
 | Entry point | Best for | Availability |
 |---|---|---|
 | MicroClaw Server | Always-on agents, chat channels, Web/API access, scheduled work, and remote automation | macOS, Linux, and Windows |
-| `microclaw-sdk` | Embedding the same Agent Engine, Skills, events, controls, and Workers in a Rust application | Rust 1.93+; `minimal`, `standard`, `full`, and `remote-worker` feature sets |
+| `microclaw` crate (SDK) | Embedding the same Agent Engine, Skills, events, controls, and Workers in a Rust application | Rust 1.93+; `minimal`, `standard`, `full`, and `remote-worker` feature sets |
 
 <p align="center">
   <img src="screenshots/screenshot1.png" alt="MicroClaw conversation view" width="45%" />
@@ -114,21 +114,21 @@ Every message follows the same flow:
   <img src="docs/assets/readme/microclaw-architecture.svg" alt="MicroClaw architecture overview" width="96%" />
 </p>
 
-Server channel adapters translate ingress and delivery events only. Embedded applications consume the same runtime events through `microclaw-sdk`. Neither carries a separate agent loop or provider implementation.
+Server channel adapters translate ingress and delivery events only. Embedded applications consume the same runtime events through the `microclaw` crate. Neither carries a separate agent loop or provider implementation.
 
 ## Embed MicroClaw in Rust
 
-`microclaw-sdk` exposes the shared run lifecycle to other Rust applications. Its `full` preset
+The `microclaw` crate exposes the shared run lifecycle to other Rust applications. Its `full` preset
 includes the configured Agent Engine, Skills, tools, MCP, memory, hooks, Subagents, and Local
 Worker support without pulling in the Server, Web console, or concrete channel adapters.
 
 ```toml
 [dependencies]
-microclaw-sdk = { version = "0.32.0", features = ["full"] }
+microclaw = { version = "0.32.0", features = ["full"] }
 ```
 
 ```rust
-use microclaw_sdk::{FullRuntimeConfig, MicroClaw};
+use microclaw::{FullRuntimeConfig, MicroClaw};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -143,10 +143,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 Use `MicroClaw::builder` for YAML configuration or `MicroClaw::configure` for an entirely
 programmatic setup, inspect the Skill catalog, build an Agent with selected Skills, and
 consume ordered runtime events plus the terminal `RunResult`. See the compiling
-[`configured_skilled_agent`](crates/microclaw-sdk/examples/configured_skilled_agent.rs) example and
+[`configured_skilled_agent`](crates/microclaw/examples/configured_skilled_agent.rs) example and
 the [SDK quickstart](site/docs/sdk-quickstart.md), [concept guide](site/docs/sdk-concepts.md),
-[Skills guide](site/docs/sdk-skills.md), and [Worker guide](site/docs/sdk-workers.md). The public Rust packages are available on crates.io as
-`microclaw-core`, `microclaw-engine`, and `microclaw-sdk`.
+[Skills guide](site/docs/sdk-skills.md), and [Worker guide](site/docs/sdk-workers.md). From 1.0.0 the library is published on crates.io as the single crate `microclaw`; the 0.x crates `microclaw-core`, `microclaw-engine`, and `microclaw-sdk` (last released at `0.31.0`) are deprecated in favour of it.
 
 ## Capabilities
 
@@ -156,7 +155,7 @@ the [SDK quickstart](site/docs/sdk-quickstart.md), [concept guide](site/docs/sdk
 | Continuity | Resumable sessions, context compaction, checkpoints, durable outbound delivery, scheduling, and cancellation | [Concurrency](docs/operations/concurrency-and-responsiveness.md), [task lifecycle](docs/scheduled-task-lifecycle.md) |
 | Memory and learning | File and SQLite memory, semantic recall, temporal knowledge graph, experience evidence, and governed skill evolution | [Long-horizon learning](docs/long-horizon-learning.md), [Learning Foundry](docs/learning-foundry.md) |
 | Extension | Skills, manifest plugins, hooks, MCP, ClawHub, A2A, and ACP | [Plugins](docs/plugins/overview.md), [MCP](docs/integrations/mcp.md), [ClawHub](docs/clawhub/overview.md), [A2A](docs/a2a.md) |
-| Interfaces | Rust SDK, local Web UI, HTTP/SSE/WebSocket APIs, chat adapters, and agent protocols | [SDK](crates/microclaw-sdk/README.md), [Web UI](docs/operations/web-ui.md), [HTTP triggers](docs/operations/http-hook-trigger.md), [ACP](docs/operations/acp-stdio.md) |
+| Interfaces | Rust SDK, local Web UI, HTTP/SSE/WebSocket APIs, chat adapters, and agent protocols | [SDK](crates/microclaw/README.md), [Web UI](docs/operations/web-ui.md), [HTTP triggers](docs/operations/http-hook-trigger.md), [ACP](docs/operations/acp-stdio.md) |
 | Safety and operations | Tool approvals, scoped capability grants, Docker sandboxing, egress policy, secret redaction, metrics, traces, and diagnostics | [Execution model](docs/security/execution-model.md), [secure runtime](docs/security/secure-runtime.md), [runbook](docs/operations/runbook.md) |
 
 ### Channels and providers
@@ -186,7 +185,7 @@ Start with the [documentation map](docs/README.md). It separates everyday use, e
 | Need | Canonical source |
 |---|---|
 | Install, configure, and run | [Getting started](docs/getting-started.md) |
-| Embed the Agent Engine in Rust | [SDK guide](crates/microclaw-sdk/README.md) and [compiling example](crates/microclaw-sdk/examples/configured_skilled_agent.rs) |
+| Embed the Agent Engine in Rust | [SDK guide](crates/microclaw/README.md) and [compiling example](crates/microclaw/examples/configured_skilled_agent.rs) |
 | Publish the Rust SDK crates | [Rust SDK release runbook](docs/operations/rust-sdk-release.md) |
 | Browse examples | [Cookbook](docs/cookbook.md) |
 | See every built-in tool | [Generated tool catalog](docs/generated/tools.md) |

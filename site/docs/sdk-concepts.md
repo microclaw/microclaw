@@ -1,7 +1,7 @@
 ---
 id: sdk-concepts
 title: Agents, runs, and controls
-description: Understand the stable lifecycle contracts exposed by microclaw-sdk.
+description: Understand the stable lifecycle contracts exposed by the microclaw crate.
 ---
 
 # Agents, runs, and controls

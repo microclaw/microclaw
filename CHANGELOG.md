@@ -11,6 +11,25 @@ The format is loosely based on Keep a Changelog. Dates use UTC.
 MicroClaw Code is removed. MicroClaw now ships two products on one Agent
 Engine: the Server and the Rust SDK.
 
+### Changed
+
+- **One library crate: `microclaw`.** `microclaw-core`, `microclaw-engine`
+  and `microclaw-sdk` are merged into the single crate `microclaw`
+  (`crates/microclaw`). Its crate root is the former `microclaw-sdk` API,
+  `microclaw::protocol` is the former `microclaw-core`, and the Agent Engine
+  is an internal module. Depend on `microclaw` and replace
+  `use microclaw_sdk::…` with `use microclaw::…` and `microclaw_core::…`
+  with `microclaw::protocol::…`. The presets `minimal`, `standard` (default),
+  `remote-worker` and `full` are cargo features of that crate;
+  `default-features = false, features = ["minimal"]` compiles no engine
+  dependency. The engine modules are reachable only through the
+  `server-internals` feature, which exists for the MicroClaw Server and is
+  exempt from semver. The three old crates are deprecated.
+- **Server package renamed `microclaw-server`.** The root package (never
+  published) no longer shares the library's name; the binary is still
+  `microclaw`. Build scripts that pass `-p microclaw` / `--package microclaw`
+  for the Server must use `microclaw-server`.
+
 ### Removed
 
 - **MicroClaw Code (`mccode`).** The terminal coding agent

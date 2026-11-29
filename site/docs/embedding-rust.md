@@ -7,14 +7,13 @@ slug: /sdk
 
 # Rust SDK overview
 
-`microclaw-sdk` is the supported facade for embedding MicroClaw in another Rust
+The `microclaw` crate is the supported library for embedding MicroClaw in another Rust
 application. It exposes stable Agent, Run, event, control, Skill, and Worker
 contracts while keeping Server, Web, channel adapters, and desktop UI code out
 of your dependency graph.
 
 :::info[Current distribution]
-The supported public crates are available on crates.io at `0.31.0`:
-`microclaw-core`, `microclaw-engine`, and `microclaw-sdk`.
+From 1.0.0 the library is published on crates.io as the single crate `microclaw`; the 0.x crates `microclaw-core`, `microclaw-engine`, and `microclaw-sdk` (last released at `0.31.0`) are deprecated in favour of it.
 :::
 
 ## Decide whether the SDK is the right entry point
@@ -22,7 +21,7 @@ The supported public crates are available on crates.io at `0.31.0`:
 | Choose | When you need | What owns the process |
 |---|---|---|
 | MicroClaw Server | Channels, Web/API access, schedules, and an always-on service | MicroClaw |
-| `microclaw-sdk` | Agent behavior inside your own Rust product or service | Your application |
+| `microclaw` crate | Agent behavior inside your own Rust product or service | Your application |
 
 Both paths converge on the same provider-neutral Agent Engine. The SDK is
 not a second or simplified agent loop.
@@ -62,5 +61,5 @@ your application deliberately provides its own executor.
    size or depending on lower-level crates directly.
 
 The repository also contains
-[compiling examples](https://github.com/microclaw/microclaw/tree/main/crates/microclaw-sdk/examples)
+[compiling examples](https://github.com/microclaw/microclaw/tree/main/crates/microclaw/examples)
 and a standalone downstream-consumer fixture used by CI.

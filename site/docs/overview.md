@@ -12,7 +12,7 @@ embeddable Agent Engine:
 - **MicroClaw Server** is the always-on runtime for chat channels, the local
   Web console, APIs, schedules, background work, and agent protocols. It ships
   for macOS, Linux, and Windows.
-- **`microclaw-sdk`** lets another Rust application use the same Agent, Run,
+- **The `microclaw` crate** (MicroClaw SDK) lets another Rust application use the same Agent, Run,
   event, control, Skill, and Worker model without importing Server or UI code.
 
 Both share the Agent Engine, provider abstraction, tool registry,

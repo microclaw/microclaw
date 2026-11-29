@@ -30,7 +30,7 @@ Enable the transport without the full Agent Engine using `remote-worker`, or
 use `full`, which already includes it:
 
 ```toml
-microclaw-sdk = {
+microclaw = {
   version = "0.32.0",
   default-features = false,
   features = ["standard", "remote-worker"]
@@ -47,7 +47,7 @@ incremental 250 ms backoff do not fit the host:
 
 ```rust
 use std::time::Duration;
-use microclaw_sdk::{RemoteWorker, RemoteWorkerOptions};
+use microclaw::{RemoteWorker, RemoteWorkerOptions};
 
 let options = RemoteWorkerOptions::default()
     .max_reconnect_attempts(5)

@@ -73,9 +73,9 @@ It instead guarantees:
 The automated regression suite covers:
 
 ```sh
-cargo test -p microclaw-storage active_turn_checkpoint
+cargo test -p microclaw active_turn_checkpoint
 cargo test checkpoint_validation_rejects_dangling_tool_use
-cargo test -p microclaw-storage active_turns
+cargo test -p microclaw active_turns
 ```
 
 For an end-to-end staging drill:

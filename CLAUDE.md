@@ -14,11 +14,11 @@ Rust 2021, Tokio, teloxide 0.17, serenity 0.12, provider-agnostic LLM runtime (A
 
 ## Project layout
 
-Products (both share one Agent Engine): **MicroClaw** (Server, this root crate) and **MicroClaw SDK** (`crates/microclaw-sdk`). MicroClaw Code (`mccode`) was removed in 0.32.0.
+Products (both share one Agent Engine): **MicroClaw** (Server, the root package `microclaw-server`, binary `microclaw`, lib `microclaw_server`, not published) and **MicroClaw SDK** (`crates/microclaw`, the only library crate, published as `microclaw`). MicroClaw Code (`mccode`) was removed in 0.32.0.
 
-- `crates/microclaw-core/` -- stable contracts: run protocol, runtime events, errors, LLM types, text/diff/redaction helpers
-- `crates/microclaw-engine/` -- the Agent Engine: `agent_engine.rs` (agent loop), `tool_executor.rs`, `config/`, `llm/` (anthropic, openai, oai_translate, key_pool, sse, stream, resilience), `tools/` (built-in tools; registry in `tools/mod.rs`), `internal/storage/db/` (SQLite schema + query modules), `internal/tool_runtime/` (risk, auth, sandbox, path guard), `headless.rs`, `skills.rs`, `mcp.rs`, `hooks.rs`, `memory*.rs`
-- `crates/microclaw-sdk/` -- supported embedding facade (`minimal` / `standard` / `full` presets)
+- `crates/microclaw/src/protocol/` -- module `microclaw::protocol`, always compiled; stable contracts: run protocol, runtime events, errors, LLM types, text/diff/redaction helpers
+- `crates/microclaw/src/engine/` -- module `microclaw::engine` (cargo feature `engine`; `pub(crate)` by default, `#[doc(hidden)] pub` with `server-internals`, which is semver-exempt and only for the Server); built-in skills embed from `crates/microclaw/skills/built-in`; the Agent Engine: `agent_engine.rs` (agent loop), `tool_executor.rs`, `config/`, `llm/` (anthropic, openai, oai_translate, key_pool, sse, stream, resilience), `tools/` (built-in tools; registry in `tools/mod.rs`), `internal/storage/db/` (SQLite schema + query modules), `internal/tool_runtime/` (risk, auth, sandbox, path guard), `headless.rs`, `skills.rs`, `mcp.rs`, `hooks.rs`, `memory*.rs`
+- `crates/microclaw/src/lib.rs`, `runtime_api.rs` -- supported embedding facade at the crate root; presets are cargo features (`minimal` = protocol only with no engine dependency, `standard` (default), `remote-worker`, `full`)
 - `src/main.rs` -- Server CLI entry point
 - `src/runtime.rs` -- Server wiring (`AppState`), provider/tool initialization, channel boot
 - `src/setup/` -- interactive Server setup wizard
@@ -43,7 +43,7 @@ Products (both share one Agent Engine): **MicroClaw** (Server, this root crate) 
 - **Platform-extensible core**: Telegram/Discord/Slack/Feishu/Web adapters reuse `process_with_agent`; new platforms integrate through the same core loop
 - **SOUL.md**: optional personality file injected into system prompt. Loaded from `soul_path` config, `data_dir/SOUL.md`, or `./SOUL.md`. Per-chat overrides via `data_dir/runtime/groups/{chat_id}/SOUL.md`
 - **Event tap + progress heartbeat**: non-web channels consume `AgentEvent`s concurrently with the agent loop via `EventTap` (`src/channels/event_tap.rs`); Telegram/Discord/Slack can opt into a throttled edit-in-place heartbeat (`channels.<name>.progress_updates`) with a percent bar (explicit `report_progress` calls win over an iteration/elapsed estimator), a live sub-agent count, and optional message pinning (`pin`, Telegram)
-- **File-edit diffs**: `edit_file`/`write_file` attach a unified diff (`microclaw-core::diff`, `+N -M` stats, `diff_max_lines` cap) to `ToolResult::metadata`; `tool_executor` forwards it as `AgentEvent::FileDiff` → web SSE + ```diff chat messages behind the progress opt-in (`file_diffs_in_chat`)
+- **File-edit diffs**: `edit_file`/`write_file` attach a unified diff (`microclaw::protocol::diff`, `+N -M` stats, `diff_max_lines` cap) to `ToolResult::metadata`; `tool_executor` forwards it as `AgentEvent::FileDiff` → web SSE + ```diff chat messages behind the progress opt-in (`file_diffs_in_chat`)
 - **Interactive approval buttons**: the `ApprovalRequired` option card renders as buttons on Telegram (inline keyboard + callback), Discord (components + interaction), Slack (Block Kit + Socket Mode `interactive` envelopes) and web; a tap stores a synthetic "1"/"2"/"3" reply and re-enters the text approval-parsing path
 - **Reply-quote forwarding**: replying to an earlier message prepends `[quoted from <author>: …]` (shared `quoted_context_prefix` helper) on Telegram/Discord/Weixin
 - **Context management**: `context_window.rs` (pure: per-model windows, token estimates, tool-output pruning, token split, structured summary prompt, fallback digest) driven by `agent_engine::compact_conversation`: pre-turn (tokens vs `ContextBudget`, or `max_session_messages` when > 0), mid-turn pressure (last observed input tokens, at most 2 per turn) and overflow-retry compaction; prune old tool results first, then incremental structured summary that re-injects the user's words and changed files; summarizer failure → mechanical digest; emits `RuntimeEvent::ContextCompacted`; `HeadlessRuntime::context_usage` / SDK `context_usage` back `/context`; the SDK `workspace` builder switches to token-based compaction, larger tool-result inlining, `explore_tool` and `context_budget_hint`; `context_note`/`rewind_context` (opt-in `context_tools`) are handled inside the loop, not the registry; `tools/explore.rs` is a synchronous read-only helper (ReadOnly class, runs in parallel) with project agents from `project_agents_dir`; `HeadlessRuntime::handoff_session` seeds a new session from a focused summary
@@ -54,7 +54,7 @@ Products (both share one Agent Engine): **MicroClaw** (Server, this root crate) 
 - **Per-chat model override**: `/model here <name>` / `/provider here <alias>` scope overrides to one chat (runtime-only, key `channel#chat_id`)
 - **Interrupted-turn recovery**: interactive turns are tracked in the `active_turns` table (with a rolling `progress_text` checkpoint per tool iteration); on restart `src/turn_recovery.rs` notifies chats whose turn was killed mid-run — including how far it got — and retires orphaned sub-agent runs as `interrupted`
 - **Server device pairing**: `src/web/pairing.rs` mints single-use codes (in-memory `PairingHub`) and trades them for hashed device tokens in `paired_devices` (schema v44, `db/pairing.rs`); `middleware.rs` resolves them to `device:<id>` actors with read+write scopes; `POST /api/runs/:run_id/cancel` is the HTTP twin of WS `chat.abort`.
-- **Embedder tool gate**: the engine's `ToolGate` (`crates/microclaw-engine/src/tool_gate.rs`, consulted in `ToolRegistry::execute_with_auth`, set via SDK `MicroClawBuilder::tool_gate`) lets an SDK host allow, ask or deny each tool call; `ToolPolicy::ReadOnly` / `ToolPolicy::WorkspaceWrite` (`is_workspace_tool`), SDK `checkpoint`/`restore_checkpoint`, `ShellSandbox` and `plugin_sources` (engine `extra_agents_dirs` / `extra_skills_dirs` / `extra_mcp_configs`) are the other workspace-host hooks
+- **Embedder tool gate**: the engine's `ToolGate` (`crates/microclaw/src/engine/tool_gate.rs`, consulted in `ToolRegistry::execute_with_auth`, set via SDK `MicroClawBuilder::tool_gate`) lets an SDK host allow, ask or deny each tool call; `ToolPolicy::ReadOnly` / `ToolPolicy::WorkspaceWrite` (`is_workspace_tool`), SDK `checkpoint`/`restore_checkpoint`, `ShellSandbox` and `plugin_sources` (engine `extra_agents_dirs` / `extra_skills_dirs` / `extra_mcp_configs`) are the other workspace-host hooks
 - **Coding tool primitives**: `apply_patch` (`tools/apply_patch.rs`, Codex-style `*** Begin Patch` envelope, all-or-nothing, multi-file `file_diffs` metadata); `glob`/`grep` walk via `tools/workspace_walk.rs` (gitignore-aware); `tools/file_state.rs` `FileStateTable` (shared by a registry's read/write/edit tools) is the stale-read guard; `bash` `run_in_background` + `bash_output`/`bash_input`/`bash_kill` use the registry-owned `ProcessRegistry` (`tools/background_process.rs`), which kills its processes on drop
 - **Delivery outbox**: final replies whose channel send fails are queued in `outbox_messages` and redelivered with backoff by `src/outbox.rs` (supervised loop); depth surfaces in the web Governance tab
 
@@ -92,13 +92,13 @@ MicroClaw supports a `SOUL.md` file that defines the bot's personality, voice, v
 
 ## Adding a tool
 
-1. Create `crates/microclaw-engine/src/tools/my_tool.rs` implementing the `Tool` trait
-2. Add `pub mod my_tool;` to `crates/microclaw-engine/src/tools/mod.rs`
+1. Create `crates/microclaw/src/engine/tools/my_tool.rs` implementing the `Tool` trait
+2. Add `pub mod my_tool;` to `crates/microclaw/src/engine/tools/mod.rs`
 3. Register in `ToolRegistry::new()` with `Box::new(my_tool::MyTool::new(...))`
 
 ## Database
 
-Core persistence is the engine's `Database` wrapper over SQLite. The query layer lives in `crates/microclaw-engine/src/internal/storage/db/` as domain modules (chats, sessions, tasks, subagents, memory, learning/{experience,skills,tracks}, auth, audit, outbox, turns, tool_cache, meta, usage) that each contribute an `impl Database` block behind the single facade; `schema.rs` holds the versioned migrations (frozen text — append new version blocks, never edit old ones).
+Core persistence is the engine's `Database` wrapper over SQLite. The query layer lives in `crates/microclaw/src/engine/internal/storage/db/` as domain modules (chats, sessions, tasks, subagents, memory, learning/{experience,skills,tracks}, auth, audit, outbox, turns, tool_cache, meta, usage) that each contribute an `impl Database` block behind the single facade; `schema.rs` holds the versioned migrations (frozen text — append new version blocks, never edit old ones).
 
 ## Important conventions
 

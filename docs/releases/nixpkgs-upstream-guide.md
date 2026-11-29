@@ -52,8 +52,8 @@ for `by-name` packages). Points that differ from a plain `buildRustPackage`:
   `MICROCLAW_SKIP_WEB_BUILD=1` so `build.rs` only verifies the bundle.
 - **Dependencies.** `Cargo.lock` has only crates.io dependencies;
   `cargoHash` (fetchCargoVendor) vendors them behind one hash.
-  `cargoBuildFlags = [ "--package" "microclaw" ]` builds only the Server
-  binary.
+  `cargoBuildFlags = [ "--package" "microclaw-server" ]` builds only the Server
+  package (its binary is still `microclaw`).
 - **Three hashes** to resolve on every bump: `src.hash`, `cargoHash`,
   `npmDeps.hash`. The script does this by looping on `specified:`/`got:` pairs.
 - Linux-only features `journald` and `sqlite-vec` stay behind

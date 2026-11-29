@@ -4,6 +4,28 @@
 
 Use this guide for rolling upgrades that may include schema/auth/hooks/session/metrics changes.
 
+### SDK and products v1.0.0 (unreleased)
+
+The three public Rust crates are merged into one crate, `microclaw`.
+`microclaw-core`, `microclaw-engine`, and `microclaw-sdk` are deprecated.
+
+- Replace the dependency with
+  `microclaw = { version = "…", features = ["full"] }` (or
+  `default-features = false, features = ["minimal"]` for protocol types only;
+  that configuration compiles no engine dependency).
+- `use microclaw_sdk::…` becomes `use microclaw::…`;
+  `microclaw_core::…` becomes `microclaw::protocol::…`.
+- The Agent Engine is an internal module. Code that imported
+  `microclaw_engine::…` directly must move to the crate-root API. The
+  `server-internals` feature exposes the engine to the MicroClaw Server only
+  and is exempt from semver.
+- The Server's cargo package is now `microclaw-server` (binary still
+  `microclaw`): packagers pass `--package microclaw-server`.
+- Log targets follow the new module paths: engine logs are under
+  `microclaw::engine::…` (was `microclaw_engine::…`) and Server logs under
+  `microclaw_server::…` (was `microclaw::…`). `RUST_LOG=microclaw=debug`
+  still covers both; per-module `RUST_LOG` directives need the new prefix.
+
 ### SDK and products v0.10.0
 
 Server and the three public Rust crates move together to

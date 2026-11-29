@@ -15,14 +15,14 @@ Use the published SDK from crates.io:
 
 ```toml title="Cargo.toml"
 [dependencies]
-microclaw-sdk = { version = "0.32.0", features = ["full"] }
+microclaw = { version = "0.32.0", features = ["full"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
 ## 2. Configure and run an Agent
 
 ```rust title="src/main.rs"
-use microclaw_sdk::{FullRuntimeConfig, MicroClaw};
+use microclaw::{FullRuntimeConfig, MicroClaw};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

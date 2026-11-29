@@ -23,14 +23,14 @@ enter the same Agent Engine through stable SDK and Runtime boundaries.
 ```text
 Server / third-party Rust applications
                      |
-               microclaw-sdk
+        microclaw (crate-root facade)
                      |
-              microclaw-engine
+              microclaw::engine
        Agent Loop + providers + Skills
        tools + policy + memory + MCP
        runtime + Worker + persistence
                      |
-               microclaw-core
+             microclaw::protocol
 ```
 
 Server translates channel ingress and delivery at its adapters. Embedded applications create an `AgentProfile`, submit a
@@ -38,15 +38,16 @@ Server translates channel ingress and delivery at its adapters. Embedded applica
 
 ## Core modules
 
-- `microclaw-core` (`crates/microclaw-core`): stable Agent, Run, Worker, error, LLM, and event contracts.
-- `microclaw-engine` (`crates/microclaw-engine`): the concrete provider-neutral Agent Loop plus runtime, Worker, persistence, channels, observability, Skills, hooks, memory, and tool implementation.
-- `microclaw-sdk` (`crates/microclaw-sdk`): supported embedding facade and `minimal`, `standard`, and `full` feature presets.
-- Internal workspace crates remain as migration boundaries for the applications, but are not public crates.io packages.
-- root `src/`: Server CLI, Web/API, scheduler, gateway, and concrete channel assembly; it re-exports Engine modules temporarily for source compatibility.
+All library code lives in one crate, `microclaw` (`crates/microclaw`), the only package published to crates.io:
+
+- `microclaw::protocol` (`src/protocol/`): stable Agent, Run, Worker, error, LLM, and event contracts. Always compiled.
+- `microclaw::engine` (`src/engine/`): the concrete provider-neutral Agent Loop plus runtime, Worker, persistence, channels, observability, Skills, hooks, memory, and tool implementation. Compiled with the `engine` cargo feature and private to the crate; the `server-internals` feature exposes it to the MicroClaw Server only and is exempt from semver.
+- crate root (`src/lib.rs`, `src/runtime_api.rs`): supported embedding facade; `minimal`, `standard`, and `full` are cargo features.
+- root `src/` (package `microclaw-server`, binary `microclaw`, not published): Server CLI, Web/API, scheduler, gateway, and concrete channel assembly; it re-exports Engine modules temporarily for source compatibility.
 
 ## Product boundaries
 
-| Boundary | MicroClaw Server | `microclaw-sdk` application | Shared core |
+| Boundary | MicroClaw Server | `microclaw` crate application | Shared core |
 |---|---|---|---|
 | Primary role | Always-on service and delivery hub | Agent behavior inside your own product | Agent execution and policy |
 | Interface | Chat adapters, Web UI, HTTP/SSE/WebSocket, A2A/ACP | Rust API: `AgentProfile`, `RunRequest`, events, controls | Provider-neutral messages and runtime events |
