@@ -282,7 +282,7 @@ You: Search the web for "Rust error handling best practices", fetch the first re
 Start an async run:
 
 ```sh
-curl -sS http://127.0.0.1:10961/api/send_stream \
+curl -sS http://127.0.0.1:10961/api/v1/chat/stream \
   -H "Authorization: Bearer $MICROCLAW_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"session_key":"ops-bot","sender_name":"automation","message":"summarize the current repo"}'
@@ -291,7 +291,7 @@ curl -sS http://127.0.0.1:10961/api/send_stream \
 Then connect to SSE:
 
 ```sh
-curl -N "http://127.0.0.1:10961/api/stream?run_id=<RUN_ID>" \
+curl -N "http://127.0.0.1:10961/api/v1/runs/<RUN_ID>/events" \
   -H "Authorization: Bearer $MICROCLAW_API_KEY"
 ```
 

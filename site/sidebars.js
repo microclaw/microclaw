@@ -33,7 +33,9 @@ const sidebars = {
             'channel-setup-slack',
             'channel-setup-feishu-lark',
             'channel-setup-weixin',
+            'channel-setup-webhook',
             'channel-setup-irc',
+            'generated-channel-capabilities',
           ],
         },
         'configuration',
@@ -48,6 +50,9 @@ const sidebars = {
       items: [
         'sdk-quickstart',
         'sdk-concepts',
+        'sdk-tools',
+        'sdk-sessions',
+        'sdk-workspace',
         'sdk-skills',
         'sdk-delegation',
         'sdk-workers',
@@ -57,7 +62,7 @@ const sidebars = {
     {
       type: 'category',
       label: 'Usage',
-      items: ['usage', 'commands', 'plugins', 'web-operator-api', 'http-hook-trigger', 'skills', 'learning-foundry', 'tools', 'memory', 'scheduler'],
+      items: ['usage', 'upgrade-1.0', 'commands', 'plugins', 'web-operator-api', 'http-hook-trigger', 'skills', 'learning-foundry', 'tools', 'memory', 'scheduler'],
     },
     {
       type: 'category',
@@ -83,6 +88,7 @@ const sidebars = {
         'generated-tools',
         'generated-config-defaults',
         'generated-provider-matrix',
+        'provider-matrix',
         'license',
         'security-policy',
         'support-policy',

@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::config::{Config, SandboxBackend, SandboxMode};
 use crate::mcp::McpConfig;
-use microclaw_engine::tool_runtime::sandbox::{
+use microclaw::engine::tool_runtime::sandbox::{
     runtime_available_for_backend, selected_runtime_cli,
 };
 
@@ -206,7 +206,7 @@ pub fn run_cli(args: &[String]) -> anyhow::Result<()> {
 
 fn build_delivery_report() -> anyhow::Result<DoctorReport> {
     let config = Config::load()?;
-    let db = microclaw_engine::storage::db::Database::new(&config.runtime_data_dir())?;
+    let db = microclaw::engine::storage::db::Database::new(&config.runtime_data_dir())?;
     let health = db.outbound_delivery_health()?;
     let mut report = DoctorReport::new();
 
@@ -491,6 +491,7 @@ fn build_report() -> DoctorReport {
     check_context_layers(&mut report);
     check_bash_dangerous_patterns(&mut report);
     check_secure_runtime_policy(&mut report);
+    check_active_shell_sandbox(&mut report);
     check_path(&mut report);
     check_shell(&mut report);
     check_browser_dependency(&mut report);
@@ -515,6 +516,7 @@ fn build_sandbox_report() -> DoctorReport {
     check_acp_subagent_config(&mut report);
     check_web_fetch_validation(&mut report);
     check_secure_runtime_policy(&mut report);
+    check_active_shell_sandbox(&mut report);
     check_sandbox_config(&mut report);
     check_docker_runtime(&mut report);
     check_sandbox_image(&mut report);
@@ -1562,6 +1564,191 @@ fn check_mcp_dependencies(report: &mut DoctorReport) {
     }
 }
 
+/// Which mechanism confines shell commands right now, in one word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActiveSandbox {
+    Seatbelt,
+    Bubblewrap,
+    Landlock,
+    Docker,
+    Podman,
+    None,
+}
+
+impl ActiveSandbox {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Seatbelt => "Seatbelt",
+            Self::Bubblewrap => "bubblewrap",
+            Self::Landlock => "Landlock",
+            Self::Docker => "Docker",
+            Self::Podman => "Podman",
+            Self::None => "none",
+        }
+    }
+}
+
+/// What the machine offers, gathered once so the decision is a pure function.
+struct SandboxFacts<'a> {
+    /// `darwin`, `linux`, `windows` or `unknown`.
+    platform: &'a str,
+    mode_all: bool,
+    backend: SandboxBackend,
+    local: Option<microclaw::engine::tool_runtime::local_sandbox::LocalSandboxKind>,
+    docker_cli: bool,
+    podman_cli: bool,
+    approvals_on: bool,
+}
+
+/// State plainly which shell sandbox is active (Seatbelt / bubblewrap /
+/// Landlock / Docker / Podman / none), and what to do when it is none.
+fn describe_active_shell_sandbox(
+    facts: &SandboxFacts<'_>,
+) -> (ActiveSandbox, CheckStatus, String, Option<String>) {
+    use microclaw::engine::tool_runtime::local_sandbox::LocalSandboxKind;
+    let windows = facts.platform == "windows";
+    let local_kind = |kind: LocalSandboxKind| match kind {
+        LocalSandboxKind::Seatbelt => ActiveSandbox::Seatbelt,
+        LocalSandboxKind::Bubblewrap => ActiveSandbox::Bubblewrap,
+        LocalSandboxKind::Landlock => ActiveSandbox::Landlock,
+    };
+    let container = match facts.backend {
+        SandboxBackend::Podman if facts.podman_cli => Some(ActiveSandbox::Podman),
+        SandboxBackend::Auto | SandboxBackend::Docker if facts.docker_cli => {
+            Some(ActiveSandbox::Docker)
+        }
+        _ => None,
+    };
+    let approvals = if facts.approvals_on {
+        "approval mode is on (high_risk_tool_user_confirmation_required: true): shell commands on approval channels wait for a human"
+    } else {
+        "approval mode is OFF (high_risk_tool_user_confirmation_required: false)"
+    };
+    let windows_note = "Windows has no OS-level shell sandbox in MicroClaw (no Seatbelt, bubblewrap or Landlock equivalent yet).";
+    let windows_alternatives = "Alternatives on Windows: the Docker backend (`sandbox.mode: all`, `sandbox.backend: docker`, with Docker Desktop running) and approval mode (`high_risk_tool_user_confirmation_required: true`, the default).";
+
+    let active = if !facts.mode_all {
+        ActiveSandbox::None
+    } else if facts.backend == SandboxBackend::Local {
+        if windows {
+            ActiveSandbox::None
+        } else {
+            facts.local.map(local_kind).unwrap_or(ActiveSandbox::None)
+        }
+    } else {
+        container.unwrap_or(ActiveSandbox::None)
+    };
+
+    if active != ActiveSandbox::None {
+        let mut detail = format!("active: {}", active.label());
+        match active {
+            ActiveSandbox::Landlock => detail.push_str(
+                " (write confinement only: it cannot hide credential directories; install bubblewrap for the full sandbox)",
+            ),
+            ActiveSandbox::Docker | ActiveSandbox::Podman => {
+                detail.push_str(" (shell commands run in a container)")
+            }
+            _ => detail.push_str(" (OS sandbox: read-only root, writable workspace, credential directories hidden)"),
+        }
+        if windows {
+            detail.push_str(&format!(". {windows_note}"));
+        }
+        let status = if active == ActiveSandbox::Landlock {
+            CheckStatus::Warn
+        } else {
+            CheckStatus::Pass
+        };
+        return (active, status, detail, None);
+    }
+
+    // No sandbox: say why, and what is available here.
+    let mut detail = String::from(
+        "active: none — shell commands run directly on this machine with the bot's user rights",
+    );
+    let fix;
+    let status;
+    if windows {
+        detail.push_str(&format!(". {windows_note} {approvals}."));
+        if facts.mode_all && facts.backend == SandboxBackend::Local {
+            detail.push_str(" `sandbox.backend: local` is not available on Windows.");
+        }
+        fix = Some(if facts.docker_cli {
+            format!("{windows_alternatives} Docker was found on PATH.")
+        } else {
+            format!("{windows_alternatives} Docker was not found on PATH.")
+        });
+        status = if facts.mode_all {
+            CheckStatus::Fail
+        } else {
+            CheckStatus::Warn
+        };
+    } else if facts.mode_all {
+        detail.push_str(match facts.backend {
+            SandboxBackend::Local => {
+                "; sandbox.backend is `local` but no working OS sandbox was found"
+            }
+            SandboxBackend::Podman => {
+                "; sandbox.backend is `podman` but podman was not found on PATH"
+            }
+            _ => "; sandbox.mode is `all` but docker was not found on PATH",
+        });
+        detail.push_str(&format!(". {approvals}."));
+        fix = Some(match facts.platform {
+            "linux" => {
+                "Install bubblewrap (`bwrap`) and set `sandbox.backend: local`, or install Docker."
+                    .to_string()
+            }
+            "darwin" => {
+                "Set `sandbox.backend: local` (Seatbelt ships with macOS), or install Docker."
+                    .to_string()
+            }
+            _ => "Install Docker, or keep approval mode on.".to_string(),
+        });
+        status = CheckStatus::Fail;
+    } else {
+        let available = match facts.local {
+            Some(kind) => format!(
+                "{} is available here: `sandbox.mode: all` with `sandbox.backend: local`",
+                local_kind(kind).label()
+            ),
+            None if facts.docker_cli => {
+                "Docker is available here: `sandbox.mode: all` with `sandbox.backend: docker`".to_string()
+            }
+            None => "no sandbox mechanism was found on this machine (bubblewrap on Linux, Seatbelt on macOS, or Docker)".to_string(),
+        };
+        detail.push_str(&format!(" (sandbox.mode is `off`). {approvals}."));
+        fix = Some(format!(
+            "{available}. Quick switch: `microclaw setup --enable-sandbox`."
+        ));
+        status = CheckStatus::Warn;
+    }
+    (active, status, detail, fix)
+}
+
+fn check_active_shell_sandbox(report: &mut DoctorReport) {
+    let config = Config::load().ok();
+    let (mode_all, backend, approvals_on) = match &config {
+        Some(config) => (
+            matches!(config.sandbox.mode, SandboxMode::All),
+            config.sandbox.backend,
+            config.high_risk_tool_user_confirmation_required,
+        ),
+        None => (false, SandboxBackend::Auto, true),
+    };
+    let platform = report.platform.clone();
+    let facts = SandboxFacts {
+        platform: &platform,
+        mode_all,
+        backend,
+        local: microclaw::engine::tool_runtime::local_sandbox::detect(),
+        docker_cli: command_exists("docker"),
+        podman_cli: command_exists("podman"),
+        approvals_on,
+    };
+    let (_, status, detail, fix) = describe_active_shell_sandbox(&facts);
+    report.push("sandbox.active", "Shell sandbox", status, detail, fix);
+}
+
 fn check_sandbox_config(report: &mut DoctorReport) {
     let config = match Config::load() {
         Ok(cfg) => cfg,
@@ -1614,7 +1801,7 @@ fn check_docker_runtime(report: &mut DoctorReport) {
         SandboxBackend::Docker => &["docker"],
         SandboxBackend::Podman => &["podman"],
         SandboxBackend::Local => {
-            let detected = microclaw_engine::tool_runtime::local_sandbox::detect();
+            let detected = microclaw::engine::tool_runtime::local_sandbox::detect();
             report.push(
                 "sandbox.local",
                 "Local OS sandbox",
@@ -2090,6 +2277,139 @@ mod tests {
         assert!(!normalized.ends_with('/'));
     }
 
+    fn facts(platform: &str, mode_all: bool, backend: SandboxBackend) -> SandboxFacts<'_> {
+        SandboxFacts {
+            platform,
+            mode_all,
+            backend,
+            local: None,
+            docker_cli: false,
+            podman_cli: false,
+            approvals_on: true,
+        }
+    }
+
+    #[test]
+    fn test_active_sandbox_is_named_on_each_platform() {
+        use microclaw::engine::tool_runtime::local_sandbox::LocalSandboxKind;
+        for (platform, kind, expected) in [
+            (
+                "darwin",
+                LocalSandboxKind::Seatbelt,
+                ActiveSandbox::Seatbelt,
+            ),
+            (
+                "linux",
+                LocalSandboxKind::Bubblewrap,
+                ActiveSandbox::Bubblewrap,
+            ),
+            ("linux", LocalSandboxKind::Landlock, ActiveSandbox::Landlock),
+        ] {
+            let mut f = facts(platform, true, SandboxBackend::Local);
+            f.local = Some(kind);
+            let (active, status, detail, _) = describe_active_shell_sandbox(&f);
+            assert_eq!(active, expected);
+            assert!(
+                detail.starts_with(&format!("active: {}", expected.label())),
+                "{detail}"
+            );
+            assert_ne!(status, CheckStatus::Fail);
+        }
+        let mut docker = facts("linux", true, SandboxBackend::Auto);
+        docker.docker_cli = true;
+        assert_eq!(
+            describe_active_shell_sandbox(&docker).0,
+            ActiveSandbox::Docker
+        );
+        let mut podman = facts("linux", true, SandboxBackend::Podman);
+        podman.podman_cli = true;
+        assert_eq!(
+            describe_active_shell_sandbox(&podman).0,
+            ActiveSandbox::Podman
+        );
+
+        // Off: none, with what this machine could use.
+        let mut off = facts("darwin", false, SandboxBackend::Auto);
+        off.local = Some(LocalSandboxKind::Seatbelt);
+        let (active, status, detail, fix) = describe_active_shell_sandbox(&off);
+        assert_eq!(active, ActiveSandbox::None);
+        assert_eq!(status, CheckStatus::Warn);
+        assert!(detail.starts_with("active: none"), "{detail}");
+        assert!(fix.unwrap().contains("Seatbelt is available here"));
+
+        // Requested but missing: a failure, not a silent downgrade.
+        let (active, status, detail, _) =
+            describe_active_shell_sandbox(&facts("linux", true, SandboxBackend::Local));
+        assert_eq!((active, status), (ActiveSandbox::None, CheckStatus::Fail));
+        assert!(detail.contains("no working OS sandbox"), "{detail}");
+    }
+
+    #[test]
+    fn test_windows_sandbox_statement_names_the_gap_and_the_alternatives() {
+        let (active, status, detail, fix) =
+            describe_active_shell_sandbox(&facts("windows", false, SandboxBackend::Auto));
+        assert_eq!(active, ActiveSandbox::None);
+        assert_eq!(status, CheckStatus::Warn);
+        assert!(detail.starts_with("active: none"), "{detail}");
+        assert!(
+            detail.contains("Windows has no OS-level shell sandbox"),
+            "{detail}"
+        );
+        assert!(detail.contains("approval mode is on"), "{detail}");
+        let fix = fix.unwrap();
+        assert!(fix.contains("Docker backend"), "{fix}");
+        assert!(fix.contains("approval mode"), "{fix}");
+
+        // backend: local cannot work on Windows even if requested.
+        let mut local = facts("windows", true, SandboxBackend::Local);
+        local.approvals_on = false;
+        let (active, status, detail, _) = describe_active_shell_sandbox(&local);
+        assert_eq!((active, status), (ActiveSandbox::None, CheckStatus::Fail));
+        assert!(detail.contains("not available on Windows"), "{detail}");
+        assert!(detail.contains("approval mode is OFF"), "{detail}");
+
+        // Docker on Windows is a real sandbox, and the gap is still stated.
+        let mut docker = facts("windows", true, SandboxBackend::Docker);
+        docker.docker_cli = true;
+        let (active, status, detail, _) = describe_active_shell_sandbox(&docker);
+        assert_eq!((active, status), (ActiveSandbox::Docker, CheckStatus::Pass));
+        assert!(
+            detail.contains("Windows has no OS-level shell sandbox"),
+            "{detail}"
+        );
+    }
+
+    #[test]
+    fn test_reports_state_the_active_shell_sandbox() {
+        let _guard = env_lock();
+        let path = std::env::temp_dir().join(format!(
+            "microclaw_doctor_active_{}.yaml",
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        Config::test_defaults()
+            .save_yaml(path.to_string_lossy().as_ref())
+            .unwrap();
+        std::env::set_var("MICROCLAW_CONFIG", &path);
+        let full = build_report();
+        let sandbox = build_sandbox_report();
+        std::env::remove_var("MICROCLAW_CONFIG");
+        let _ = std::fs::remove_file(path);
+        for report in [full, sandbox] {
+            let check = report
+                .checks
+                .iter()
+                .find(|c| c.id == "sandbox.active")
+                .expect("sandbox.active check");
+            assert!(check.detail.starts_with("active: "), "{}", check.detail);
+            let json = serde_json::to_value(&report).unwrap();
+            assert!(json["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["id"] == "sandbox.active"));
+        }
+    }
+
     #[test]
     fn test_build_sandbox_report_has_mode_check() {
         let _guard = env_lock();
@@ -2273,11 +2593,11 @@ mod tests {
         cfg.web_fetch_url_validation.feed_sync.enabled = true;
         cfg.web_fetch_url_validation.feed_sync.fail_open = false;
         cfg.web_fetch_url_validation.feed_sync.sources = vec![
-            microclaw_engine::tool_runtime::web_fetch::WebFetchFeedSource {
+            microclaw::engine::tool_runtime::web_fetch::WebFetchFeedSource {
                 enabled: true,
-                mode: microclaw_engine::tool_runtime::web_fetch::WebFetchFeedMode::Denylist,
+                mode: microclaw::engine::tool_runtime::web_fetch::WebFetchFeedMode::Denylist,
                 url: "notaurl".to_string(),
-                format: microclaw_engine::tool_runtime::web_fetch::WebFetchFeedFormat::Lines,
+                format: microclaw::engine::tool_runtime::web_fetch::WebFetchFeedFormat::Lines,
                 refresh_interval_secs: 60,
                 timeout_secs: 5,
             },

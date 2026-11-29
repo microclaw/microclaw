@@ -2,12 +2,14 @@
 //!
 //! Channel adapters deliver the final agent reply themselves (with their own
 //! formatting). When that direct send fails — a Telegram outage, a Slack 5xx —
-//! the adapter enqueues the plain text into `outbox_messages` instead of
-//! dropping it. This supervised loop drains the queue with exponential
-//! backoff, delivering through the shared channel-registry funnel (which also
-//! stores the message in chat history on success). After `MAX_ATTEMPTS` the
-//! row is marked `failed` and kept for post-mortem; it is never silently
-//! deleted.
+//! the inbound pipeline queues it instead of dropping it: one row per part
+//! the channel split the reply into, with the parts that did arrive already
+//! marked delivered. This supervised loop drains the queue with exponential
+//! backoff, part by part and in order (a part is due only after the one
+//! before it arrived), so a retry resumes at the part that failed and never
+//! repeats a delivered one. The full message is stored in chat history once
+//! its last part is out. After `MAX_ATTEMPTS` the part and the ones behind it
+//! are marked `failed` and kept for post-mortem; nothing is silently deleted.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,8 +17,8 @@ use std::time::Duration;
 use tracing::{info, warn};
 
 use crate::runtime::AppState;
-use microclaw_engine::channel::send_persisted_outbox_chunk;
-use microclaw_engine::storage::db::call_blocking;
+use microclaw::engine::channel::{send_persisted_outbox_chunk, OutboxChunkSend};
+use microclaw::engine::storage::db::call_blocking;
 
 const FLUSH_INTERVAL_SECS: u64 = 10;
 const MAX_ATTEMPTS: i64 = 8;
@@ -28,9 +30,31 @@ fn backoff_secs(attempts: i64) -> i64 {
     (1_i64 << attempts.clamp(0, 10)).min(MAX_BACKOFF_SECS)
 }
 
-/// One drain pass. Returns how many rows were processed (delivered or
+/// A part of a split reply becomes due only once the part before it has
+/// been delivered, so one flush walks a multi-part delivery in this many
+/// passes at most; what is left waits for the next tick.
+const MAX_PASSES_PER_FLUSH: usize = 32;
+
+/// Drain what is due. Returns how many rows were processed (delivered or
 /// rescheduled). Extracted from the loop for testability.
 pub async fn flush_outbox_once(state: &Arc<AppState>, max_batch: usize) -> usize {
+    let mut processed = 0usize;
+    for _ in 0..MAX_PASSES_PER_FLUSH {
+        let (handled, delivered) = flush_due_rows(state, max_batch).await;
+        processed += handled;
+        // Only a delivered part can make the next part of its message due.
+        if delivered == 0 {
+            break;
+        }
+    }
+    // Scheduled runs whose queued reply just reached a final state: record
+    // delivered / delivery_failed and report exhausted deliveries.
+    crate::task_notify::settle_task_run_deliveries(state).await;
+    processed
+}
+
+/// One pass over the due rows: `(processed, delivered)`.
+async fn flush_due_rows(state: &Arc<AppState>, max_batch: usize) -> (usize, usize) {
     let now = chrono::Utc::now().to_rfc3339();
     let rows = match call_blocking(state.db.clone(), move |db| {
         db.list_due_outbox_messages(&now, max_batch)
@@ -40,11 +64,12 @@ pub async fn flush_outbox_once(state: &Arc<AppState>, max_batch: usize) -> usize
         Ok(rows) => rows,
         Err(e) => {
             warn!("outbox: failed to list due messages: {e}");
-            return 0;
+            return (0, 0);
         }
     };
 
     let mut processed = 0usize;
+    let mut delivered = 0usize;
     for row in rows {
         let bot_username = state.config.bot_username_for_channel(&row.channel);
         let delivery = send_persisted_outbox_chunk(
@@ -55,14 +80,15 @@ pub async fn flush_outbox_once(state: &Arc<AppState>, max_batch: usize) -> usize
         )
         .await;
         match delivery {
-            Ok(true) => {
+            Ok(OutboxChunkSend::Delivered { .. }) => {
+                delivered += 1;
                 info!(
                     "outbox: delivered chunk {}/{} to chat {} via {} after {} failed attempt(s)",
                     row.chunk_index + 1,
                     row.total_chunks,
                     row.chat_id,
                     row.channel,
-                    row.attempts + 1
+                    row.attempts
                 );
                 if row.chunk_index + 1 < row.total_chunks {
                     if let Some(delay) = state
@@ -74,7 +100,7 @@ pub async fn flush_outbox_once(state: &Arc<AppState>, max_batch: usize) -> usize
                     }
                 }
             }
-            Ok(false) => continue,
+            Ok(OutboxChunkSend::NotClaimed) => continue,
             Err(err) => {
                 let next_attempts = row.attempts + 1;
                 let terminal = next_attempts >= MAX_ATTEMPTS;
@@ -102,7 +128,7 @@ pub async fn flush_outbox_once(state: &Arc<AppState>, max_batch: usize) -> usize
         }
         processed += 1;
     }
-    processed
+    (processed, delivered)
 }
 
 /// Spawn the supervised background flush loop.

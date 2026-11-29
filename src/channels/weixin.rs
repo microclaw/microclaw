@@ -1,4 +1,12 @@
-use std::collections::HashMap;
+//! Weixin (iLink bot API) channel adapter.
+//!
+//! Inbound: the native long-poll loop (`ilink/bot/getupdates`) and the
+//! webhook route both normalize a platform message, translate it into an
+//! [`InboundMessage`] and hand it to the shared inbound pipeline.
+//! Outbound: the [`ChannelAdapter`] actions on [`WeixinAdapter`].
+//! The rest is login/CLI, account storage and CDN media crypto.
+
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,26 +24,29 @@ use qrcode::QrCode;
 use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
 
-use crate::agent_engine::process_with_agent_with_events;
-use crate::agent_engine::{AgentEvent, AgentRequestContext};
+use crate::channels::capabilities;
+use crate::channels::inbound::{process_inbound, InboundDisposition, InboundMessage, ReplyQuote};
+use crate::channels::registry::{ChannelDescriptor, ChannelRuntime};
 use crate::channels::startup_guard::{
     mark_channel_started, parse_epoch_ms_from_seconds_str, parse_epoch_ms_from_str,
-    should_drop_pre_start_message, should_drop_recent_duplicate_message,
+    should_drop_pre_start_message,
 };
-use crate::chat_commands::{handle_chat_command, is_slash_command, unknown_command_response};
 use crate::config::Config;
 use crate::runtime::AppState;
 use crate::setup_def::{ChannelFieldDef, DynamicChannelDef};
-use microclaw_core::text::split_text;
-use microclaw_engine::channel::{deliver_and_store_bot_message, ConversationKind};
-use microclaw_engine::channel_adapter::ChannelAdapter;
-use microclaw_engine::storage::db::{call_blocking, StoredMessage};
+use microclaw::engine::channel::ConversationKind;
+use microclaw::engine::channel_adapter::{ChannelAdapter, ChannelCapabilities, OutboundContext};
+use microclaw::protocol::text::split_text;
 
 const CHANNEL_KEY: &str = "weixin";
 /// Max bytes per outbound Weixin text item. The ilink `sendmessage` API
 /// silently truncates anything longer, so long replies are split into
 /// multiple messages at newline boundaries (see `split_text`).
 const WEIXIN_TEXT_MAX_LEN: usize = 2048;
+/// Pause between consecutive `sendmessage` calls of one logical message;
+/// ilink may accept the first item and silently drop later ones in a burst.
+const WEIXIN_CHUNK_DELAY_MS: u64 = 250;
+const WEIXIN_DM_CHAT_TYPE: &str = "weixin_dm";
 const DEFAULT_BASE_URL: &str = "https://ilinkai.weixin.qq.com";
 const DEFAULT_CDN_BASE_URL: &str = "https://novac2c.cdn.weixin.qq.com/c2c";
 const DEFAULT_WEBHOOK_PATH: &str = "/weixin/messages";
@@ -49,7 +60,6 @@ const MAX_CONSECUTIVE_FAILURES: usize = 3;
 const CONFIG_CACHE_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 const CONFIG_CACHE_INITIAL_RETRY_MS: u64 = 2_000;
 const CONFIG_CACHE_MAX_RETRY_MS: u64 = 60 * 60 * 1000;
-const TYPING_KEEPALIVE_MS: u64 = 5_000;
 const SESSION_EXPIRED_ERRCODE: i64 = -14;
 const MSG_TYPE_USER: i32 = 1;
 const MSG_TYPE_BOT: i32 = 2;
@@ -390,6 +400,42 @@ struct NormalizedWeixinInbound {
     timestamp: Option<String>,
     context_token: String,
     items: Vec<WeixinWebhookMessageItem>,
+    /// The message this one quotes, when the text came from `items`.
+    reply_quote: Option<ReplyQuote>,
+}
+
+pub struct WeixinChannel;
+
+pub static DESCRIPTOR: WeixinChannel = WeixinChannel;
+
+impl ChannelDescriptor for WeixinChannel {
+    fn declaration(&self) -> &'static capabilities::ChannelDeclaration {
+        &capabilities::WEIXIN
+    }
+
+    fn build(&self, config: &Config) -> Result<Vec<ChannelRuntime>, String> {
+        Ok(build_weixin_runtime_contexts(config)
+            .into_iter()
+            .map(|runtime| {
+                let adapter = Arc::new(WeixinAdapter::from_runtime(&runtime));
+                let summary = format!("Weixin adapter '{}'", runtime.channel_name);
+                let model = runtime.model.clone();
+                ChannelRuntime::new(
+                    runtime.channel_name.clone(),
+                    adapter,
+                    summary,
+                    move |state| async move {
+                        start_weixin_bot(state, runtime).await;
+                    },
+                )
+                .with_model(model)
+            })
+            .collect())
+    }
+
+    fn webhook_routes(&self, router: Router, state: Arc<AppState>) -> Router {
+        register_weixin_webhook(router, state)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -871,37 +917,102 @@ fn typing_ticket_cache_key(channel_name: &str, external_chat_id: &str) -> String
     format!("{channel_name}:{external_chat_id}")
 }
 
+/// What to do about a chat's typing ticket right now.
+#[derive(Debug, PartialEq, Eq)]
+enum TypingTicketLookup {
+    /// A ticket is cached and still fresh.
+    Cached(String),
+    /// The last `getconfig` gave no ticket; do not ask again yet.
+    Backoff,
+    /// Nothing usable is cached: call `getconfig`.
+    Fetch,
+}
+
+/// The typing indicator is refreshed every few seconds while a turn runs, so
+/// both a cached ticket and a recent miss must be answered from memory.
+fn lookup_typing_ticket(entry: Option<&TypingTicketCacheEntry>, now_ms: u64) -> TypingTicketLookup {
+    match entry {
+        Some(entry) if now_ms < entry.next_fetch_at_ms => {
+            let ticket = entry.typing_ticket.trim();
+            if ticket.is_empty() {
+                TypingTicketLookup::Backoff
+            } else {
+                TypingTicketLookup::Cached(ticket.to_string())
+            }
+        }
+        _ => TypingTicketLookup::Fetch,
+    }
+}
+
+/// Record a `getconfig` call that produced no ticket: wait `retry_delay_ms`
+/// before the next call and double the delay (capped).
+fn record_typing_ticket_miss(
+    entries: &mut HashMap<String, TypingTicketCacheEntry>,
+    cache_key: String,
+    now_ms: u64,
+) {
+    let entry = entries.entry(cache_key).or_insert(TypingTicketCacheEntry {
+        typing_ticket: String::new(),
+        next_fetch_at_ms: 0,
+        retry_delay_ms: CONFIG_CACHE_INITIAL_RETRY_MS,
+    });
+    entry.next_fetch_at_ms = now_ms + entry.retry_delay_ms;
+    entry.retry_delay_ms = entry
+        .retry_delay_ms
+        .saturating_mul(2)
+        .min(CONFIG_CACHE_MAX_RETRY_MS);
+}
+
+/// The ticket a typing indicator was last sent with, without any network
+/// call (used to cancel the indicator).
+fn peek_typing_ticket(channel_name: &str, external_chat_id: &str) -> Option<String> {
+    let cache_key = typing_ticket_cache_key(channel_name, external_chat_id);
+    typing_ticket_registry().lock().ok().and_then(|guard| {
+        guard
+            .get(&cache_key)
+            .map(|entry| entry.typing_ticket.trim().to_string())
+            .filter(|ticket| !ticket.is_empty())
+    })
+}
+
 async fn get_cached_typing_ticket(
     client: &reqwest::Client,
-    runtime: &WeixinRuntimeContext,
+    channel_name: &str,
     account: &NativeWeixinAccount,
     external_chat_id: &str,
     context_token: Option<&str>,
 ) -> Option<String> {
-    let cache_key = typing_ticket_cache_key(&runtime.channel_name, external_chat_id);
+    let cache_key = typing_ticket_cache_key(channel_name, external_chat_id);
     let now_ms = now_epoch_ms();
 
-    if let Ok(guard) = typing_ticket_registry().lock() {
-        if let Some(entry) = guard.get(&cache_key) {
-            if now_ms < entry.next_fetch_at_ms && !entry.typing_ticket.trim().is_empty() {
-                return Some(entry.typing_ticket.clone());
-            }
-        }
+    let lookup = typing_ticket_registry()
+        .lock()
+        .map(|guard| lookup_typing_ticket(guard.get(&cache_key), now_ms))
+        .unwrap_or(TypingTicketLookup::Fetch);
+    match lookup {
+        TypingTicketLookup::Cached(ticket) => return Some(ticket),
+        TypingTicketLookup::Backoff => return None,
+        TypingTicketLookup::Fetch => {}
     }
 
     match get_config(client, account, external_chat_id, context_token).await {
         Ok(response) if response.ret == 0 => {
             let typing_ticket = response.typing_ticket.trim().to_string();
-            let next_fetch_at_ms = now_ms + CONFIG_CACHE_TTL_MS;
             if let Ok(mut guard) = typing_ticket_registry().lock() {
-                guard.insert(
-                    cache_key,
-                    TypingTicketCacheEntry {
-                        typing_ticket: typing_ticket.clone(),
-                        next_fetch_at_ms,
-                        retry_delay_ms: CONFIG_CACHE_INITIAL_RETRY_MS,
-                    },
-                );
+                if typing_ticket.is_empty() {
+                    // The account has no typing ticket for this chat.
+                    guard.remove(&cache_key);
+                    record_typing_ticket_miss(&mut guard, cache_key, now_ms);
+                } else {
+                    guard.insert(
+                        cache_key,
+                        TypingTicketCacheEntry {
+                            typing_ticket: typing_ticket.clone(),
+                            next_fetch_at_ms: now_ms + CONFIG_CACHE_TTL_MS,
+                            retry_delay_ms: CONFIG_CACHE_INITIAL_RETRY_MS,
+                        },
+                    );
+                }
             }
             if typing_ticket.is_empty() {
                 None
@@ -911,37 +1022,23 @@ async fn get_cached_typing_ticket(
         }
         Ok(response) => {
             if let Ok(mut guard) = typing_ticket_registry().lock() {
-                let entry = guard.entry(cache_key).or_insert(TypingTicketCacheEntry {
-                    typing_ticket: String::new(),
-                    next_fetch_at_ms: now_ms + CONFIG_CACHE_INITIAL_RETRY_MS,
-                    retry_delay_ms: CONFIG_CACHE_INITIAL_RETRY_MS,
-                });
-                entry.next_fetch_at_ms = now_ms + entry.retry_delay_ms;
-                entry.retry_delay_ms =
-                    (entry.retry_delay_ms.saturating_mul(2)).min(CONFIG_CACHE_MAX_RETRY_MS);
+                record_typing_ticket_miss(&mut guard, cache_key, now_ms);
             }
             warn!(
                 "Weixin getconfig returned ret={} for '{}': {}",
                 response.ret,
-                runtime.channel_name,
+                channel_name,
                 response.errmsg.unwrap_or_default()
             );
             None
         }
         Err(err) => {
             if let Ok(mut guard) = typing_ticket_registry().lock() {
-                let entry = guard.entry(cache_key).or_insert(TypingTicketCacheEntry {
-                    typing_ticket: String::new(),
-                    next_fetch_at_ms: now_ms + CONFIG_CACHE_INITIAL_RETRY_MS,
-                    retry_delay_ms: CONFIG_CACHE_INITIAL_RETRY_MS,
-                });
-                entry.next_fetch_at_ms = now_ms + entry.retry_delay_ms;
-                entry.retry_delay_ms =
-                    (entry.retry_delay_ms.saturating_mul(2)).min(CONFIG_CACHE_MAX_RETRY_MS);
+                record_typing_ticket_miss(&mut guard, cache_key, now_ms);
             }
             warn!(
                 "Weixin getconfig failed for '{}'/{}: {}",
-                runtime.channel_name, external_chat_id, err
+                channel_name, external_chat_id, err
             );
             None
         }
@@ -1219,24 +1316,102 @@ async fn poll_qr_status(
     })
 }
 
+fn base_info() -> serde_json::Value {
+    serde_json::json!({ "channel_version": env!("CARGO_PKG_VERSION") })
+}
+
+fn build_get_updates_body(get_updates_buf: &str) -> serde_json::Value {
+    serde_json::json!({
+        "get_updates_buf": get_updates_buf,
+        "base_info": base_info(),
+    })
+}
+
+fn build_get_upload_url_body(request: &GetUploadUrlRequest<'_>) -> serde_json::Value {
+    serde_json::json!({
+        "filekey": request.filekey,
+        "media_type": request.media_type,
+        "to_user_id": request.to_user_id,
+        "rawsize": request.rawsize,
+        "rawfilemd5": request.rawfilemd5,
+        "filesize": request.filesize,
+        "no_need_thumb": true,
+        "aeskey": request.aeskey_hex,
+        "base_info": base_info(),
+    })
+}
+
+fn build_get_config_body(ilink_user_id: &str, context_token: Option<&str>) -> serde_json::Value {
+    serde_json::json!({
+        "ilink_user_id": ilink_user_id,
+        "context_token": context_token.filter(|value| !value.trim().is_empty()),
+        "base_info": base_info(),
+    })
+}
+
+fn build_send_typing_body(
+    ilink_user_id: &str,
+    typing_ticket: &str,
+    status: i32,
+) -> serde_json::Value {
+    serde_json::json!({
+        "ilink_user_id": ilink_user_id,
+        "typing_ticket": typing_ticket,
+        "status": status,
+        "base_info": base_info(),
+    })
+}
+
+/// A finished bot message carrying exactly one item. `client_id` is the
+/// message's idempotency key on the platform side.
+fn build_item_message_body(
+    to_user_id: &str,
+    item: serde_json::Value,
+    context_token: &str,
+    client_id: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "msg": {
+            "from_user_id": "",
+            "to_user_id": to_user_id,
+            "client_id": client_id,
+            "message_type": MSG_TYPE_BOT,
+            "message_state": MSG_STATE_FINISH,
+            "item_list": [item],
+            "context_token": context_token,
+        },
+        "base_info": base_info(),
+    })
+}
+
+fn build_text_message_body(
+    to_user_id: &str,
+    text: &str,
+    context_token: &str,
+    client_id: &str,
+) -> serde_json::Value {
+    build_item_message_body(
+        to_user_id,
+        serde_json::json!({
+            "type": MSG_ITEM_TEXT,
+            "text_item": { "text": text, "content_type": "markdown" }
+        }),
+        context_token,
+        client_id,
+    )
+}
+
 async fn get_updates(
     client: &reqwest::Client,
     account: &NativeWeixinAccount,
     get_updates_buf: &str,
     timeout_ms: u64,
 ) -> Result<WeixinGetUpdatesResp, String> {
-    let body = serde_json::json!({
-        "get_updates_buf": get_updates_buf,
-        "base_info": {
-            "channel_version": env!("CARGO_PKG_VERSION")
-        }
-    })
-    .to_string();
     let raw = api_post(
         client,
         &account.base_url,
         "ilink/bot/getupdates",
-        body,
+        build_get_updates_body(get_updates_buf).to_string(),
         Some(&account.token),
         timeout_ms,
     )
@@ -1249,25 +1424,11 @@ async fn get_upload_url(
     account: &NativeWeixinAccount,
     request: GetUploadUrlRequest<'_>,
 ) -> Result<WeixinGetUploadUrlResp, String> {
-    let body = serde_json::json!({
-        "filekey": request.filekey,
-        "media_type": request.media_type,
-        "to_user_id": request.to_user_id,
-        "rawsize": request.rawsize,
-        "rawfilemd5": request.rawfilemd5,
-        "filesize": request.filesize,
-        "no_need_thumb": true,
-        "aeskey": request.aeskey_hex,
-        "base_info": {
-            "channel_version": env!("CARGO_PKG_VERSION")
-        }
-    })
-    .to_string();
     let raw = api_post(
         client,
         &account.base_url,
         "ilink/bot/getuploadurl",
-        body,
+        build_get_upload_url_body(&request).to_string(),
         Some(&account.token),
         DEFAULT_API_TIMEOUT_MS,
     )
@@ -1281,19 +1442,11 @@ async fn get_config(
     ilink_user_id: &str,
     context_token: Option<&str>,
 ) -> Result<WeixinGetConfigResp, String> {
-    let body = serde_json::json!({
-        "ilink_user_id": ilink_user_id,
-        "context_token": context_token.filter(|value| !value.trim().is_empty()),
-        "base_info": {
-            "channel_version": env!("CARGO_PKG_VERSION")
-        }
-    })
-    .to_string();
     let raw = api_post(
         client,
         &account.base_url,
         "ilink/bot/getconfig",
-        body,
+        build_get_config_body(ilink_user_id, context_token).to_string(),
         Some(&account.token),
         DEFAULT_API_TIMEOUT_MS,
     )
@@ -1301,27 +1454,18 @@ async fn get_config(
     serde_json::from_str(&raw).map_err(|e| format!("Failed to parse getconfig response: {e}"))
 }
 
-async fn send_typing(
+async fn send_typing_native(
     client: &reqwest::Client,
     account: &NativeWeixinAccount,
     ilink_user_id: &str,
     typing_ticket: &str,
     status: i32,
 ) -> Result<(), String> {
-    let body = serde_json::json!({
-        "ilink_user_id": ilink_user_id,
-        "typing_ticket": typing_ticket,
-        "status": status,
-        "base_info": {
-            "channel_version": env!("CARGO_PKG_VERSION")
-        }
-    })
-    .to_string();
     let _ = api_post(
         client,
         &account.base_url,
         "ilink/bot/sendtyping",
-        body,
+        build_send_typing_body(ilink_user_id, typing_ticket, status).to_string(),
         Some(&account.token),
         DEFAULT_API_TIMEOUT_MS,
     )
@@ -1361,31 +1505,11 @@ async fn send_text_message_native_with_client_id(
     context_token: &str,
     client_id: &str,
 ) -> Result<(), String> {
-    let body = serde_json::json!({
-        "msg": {
-            "from_user_id": "",
-            "to_user_id": to_user_id,
-            "client_id": client_id,
-            "message_type": MSG_TYPE_BOT,
-            "message_state": MSG_STATE_FINISH,
-            "item_list": [
-                {
-                    "type": MSG_ITEM_TEXT,
-                    "text_item": { "text": text, "content_type": "markdown" }
-                }
-            ],
-            "context_token": context_token,
-        },
-        "base_info": {
-            "channel_version": env!("CARGO_PKG_VERSION")
-        }
-    })
-    .to_string();
     let _ = api_post(
         client,
         &account.base_url,
         "ilink/bot/sendmessage",
-        body,
+        build_text_message_body(to_user_id, text, context_token, client_id).to_string(),
         Some(&account.token),
         DEFAULT_API_TIMEOUT_MS,
     )
@@ -1401,26 +1525,17 @@ async fn send_single_item_message_native(
     context_token: &str,
 ) -> Result<String, String> {
     let client_id = generate_client_id();
-    let body = serde_json::json!({
-        "msg": {
-            "from_user_id": "",
-            "to_user_id": to_user_id,
-            "client_id": client_id,
-            "message_type": MSG_TYPE_BOT,
-            "message_state": MSG_STATE_FINISH,
-            "item_list": [item],
-            "context_token": context_token,
-        },
-        "base_info": {
-            "channel_version": env!("CARGO_PKG_VERSION")
-        }
-    })
-    .to_string();
+    let body = build_item_message_body(
+        to_user_id,
+        serde_json::json!(item),
+        context_token,
+        &client_id,
+    );
     let _ = api_post(
         client,
         &account.base_url,
         "ilink/bot/sendmessage",
-        body,
+        body.to_string(),
         Some(&account.token),
         DEFAULT_API_TIMEOUT_MS,
     )
@@ -1544,30 +1659,11 @@ async fn send_attachment_native(
 
 fn summarize_weixin_item(item: &WeixinWebhookMessageItem) -> Option<String> {
     match item.r#type {
-        1 => {
-            let text = item
-                .text_item
-                .as_ref()
-                .map(|text| text.text.trim().to_string())
-                .filter(|text| !text.is_empty())?;
-            if let Some(reference) = item.ref_msg.as_ref() {
-                // Prefer the full referenced content over its title.
-                let excerpt = if reference.desc.trim().is_empty() {
-                    reference.title.trim()
-                } else {
-                    reference.desc.trim()
-                };
-                let author = if reference.display_name.trim().is_empty() {
-                    None
-                } else {
-                    Some(reference.display_name.trim())
-                };
-                if let Some(prefix) = microclaw_core::text::quoted_context_prefix(author, excerpt) {
-                    return Some(format!("{prefix}{text}"));
-                }
-            }
-            Some(text)
-        }
+        1 => item
+            .text_item
+            .as_ref()
+            .map(|text| text.text.trim().to_string())
+            .filter(|text| !text.is_empty()),
         2 => Some("[image]".to_string()),
         3 => item
             .voice_item
@@ -1593,6 +1689,37 @@ fn summarize_weixin_items(items: &[WeixinWebhookMessageItem]) -> String {
         .filter_map(summarize_weixin_item)
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The message an inbound reply quotes: the `ref_msg` of the first non-empty
+/// text item that has one. The inbound pipeline turns it into the
+/// `[quoted from …]` prefix.
+fn weixin_reply_quote(items: &[WeixinWebhookMessageItem]) -> Option<ReplyQuote> {
+    items.iter().find_map(|item| {
+        if item.r#type != MSG_ITEM_TEXT {
+            return None;
+        }
+        item.text_item
+            .as_ref()
+            .filter(|text| !text.text.trim().is_empty())?;
+        let reference = item.ref_msg.as_ref()?;
+        // Prefer the full referenced content over its title.
+        let excerpt = if reference.desc.trim().is_empty() {
+            reference.title.trim()
+        } else {
+            reference.desc.trim()
+        };
+        if excerpt.is_empty() {
+            return None;
+        }
+        let author = Some(reference.display_name.trim())
+            .filter(|name| !name.is_empty())
+            .map(ToOwned::to_owned);
+        Some(ReplyQuote {
+            author,
+            text: excerpt.to_string(),
+        })
+    })
 }
 
 trait EmptyStringFallback {
@@ -1628,14 +1755,16 @@ fn normalize_weixin_inbound(payload: &WeixinWebhookPayload) -> Option<Normalized
         .trim()
         .to_string()
         .if_empty_then(|| Some(nested?.from_user_id.trim().to_string()))?;
-    let text = {
+    // A bridge that sends `text` has already flattened the message; the
+    // items (and their quote) describe it only when `text` is absent.
+    let (text, reply_quote) = {
         let direct = payload.text.trim();
         if !direct.is_empty() {
-            direct.to_string()
+            (direct.to_string(), None)
         } else if !items.is_empty() {
-            summarize_weixin_items(&items)
+            (summarize_weixin_items(&items), weixin_reply_quote(&items))
         } else {
-            String::new()
+            (String::new(), None)
         }
     };
     if text.trim().is_empty() {
@@ -1668,6 +1797,7 @@ fn normalize_weixin_inbound(payload: &WeixinWebhookPayload) -> Option<Normalized
         timestamp: payload.timestamp.clone(),
         context_token,
         items,
+        reply_quote,
     })
 }
 
@@ -1695,6 +1825,7 @@ fn normalize_polled_message(message: &WeixinWireMessage) -> Option<NormalizedWei
         timestamp: None,
         context_token: message.context_token.trim().to_string(),
         items: message.item_list.clone(),
+        reply_quote: weixin_reply_quote(&message.item_list),
     })
 }
 
@@ -1909,6 +2040,18 @@ pub struct WeixinAdapter {
     cdn_base_url: String,
     state_root: PathBuf,
     http_client: reqwest::Client,
+    /// Chats whose typing indicator is shown and not yet cancelled.
+    typing_active: Mutex<HashSet<String>>,
+}
+
+/// The `client_id` of part `index` (0-based) of a chunk that had to be split
+/// into `total` native messages. A chunk that fits keeps its key unchanged.
+fn chunk_client_id(idempotency_key: &str, index: usize, total: usize) -> String {
+    if total <= 1 {
+        idempotency_key.to_string()
+    } else {
+        format!("{idempotency_key}:{}", index + 1)
+    }
 }
 
 impl WeixinAdapter {
@@ -1920,6 +2063,7 @@ impl WeixinAdapter {
             cdn_base_url: runtime.cdn_base_url.clone(),
             state_root: runtime.state_root.clone(),
             http_client: reqwest::Client::new(),
+            typing_active: Mutex::new(HashSet::new()),
         }
     }
 
@@ -1930,6 +2074,17 @@ impl WeixinAdapter {
             &self.name,
             external_chat_id,
         )
+    }
+
+    /// Every outbound message must carry the context token of the chat's
+    /// latest inbound message.
+    fn require_context_token(&self, external_chat_id: &str) -> Result<String, String> {
+        self.resolve_context_token(external_chat_id).ok_or_else(|| {
+            format!(
+                "weixin requires a cached context_token for target '{}'; wait for an inbound message before replying",
+                external_chat_id
+            )
+        })
     }
 
     fn load_native_account(&self) -> Result<NativeWeixinAccount, String> {
@@ -1965,48 +2120,26 @@ impl WeixinAdapter {
             cdn_base_url: self.cdn_base_url.clone(),
         })
     }
-}
 
-#[async_trait::async_trait]
-impl ChannelAdapter for WeixinAdapter {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn chat_type_routes(&self) -> Vec<(&str, ConversationKind)> {
-        vec![("weixin_dm", ConversationKind::Private)]
-    }
-
-    fn text_chunk_limit_bytes(&self) -> Option<usize> {
-        Some(WEIXIN_TEXT_MAX_LEN)
-    }
-
-    fn text_chunk_delay(&self) -> Option<Duration> {
-        Some(Duration::from_millis(250))
-    }
-
-    async fn send_text_chunk(
+    /// Send one text item, retrying with the same `client_id` so a retry of
+    /// a request the platform did receive is not delivered twice.
+    async fn send_text_item_with_retry(
         &self,
+        account: &NativeWeixinAccount,
         external_chat_id: &str,
         text: &str,
-        idempotency_key: &str,
+        context_token: &str,
+        client_id: &str,
     ) -> Result<(), String> {
-        let context_token = self.resolve_context_token(external_chat_id).ok_or_else(|| {
-            format!(
-                "weixin requires a cached context_token for target '{}'; wait for an inbound message before replying",
-                external_chat_id
-            )
-        })?;
-        let account = self.load_native_account()?;
         let mut last_error = None;
         for attempt in 1..=3 {
             match send_text_message_native_with_client_id(
                 &self.http_client,
-                &account,
+                account,
                 external_chat_id,
                 text,
-                &context_token,
-                idempotency_key,
+                context_token,
+                client_id,
             )
             .await
             {
@@ -2020,19 +2153,102 @@ impl ChannelAdapter for WeixinAdapter {
                 }
             }
         }
-        Err(format!(
-            "Weixin text chunk failed after 3 attempts: {}",
-            last_error.unwrap_or_else(|| "unknown error".to_string())
-        ))
+        Err(last_error.unwrap_or_else(|| "unknown error".to_string()))
+    }
+
+    /// Clear the typing indicator `send_typing` showed for this chat. Best
+    /// effort and free when no indicator is shown.
+    async fn cancel_typing(&self, external_chat_id: &str) {
+        let was_active = self
+            .typing_active
+            .lock()
+            .map(|mut active| active.remove(external_chat_id))
+            .unwrap_or(false);
+        if !was_active {
+            return;
+        }
+        let Some(typing_ticket) = peek_typing_ticket(&self.name, external_chat_id) else {
+            return;
+        };
+        let Ok(account) = self.load_native_account() else {
+            return;
+        };
+        let _ = send_typing_native(
+            &self.http_client,
+            &account,
+            external_chat_id,
+            &typing_ticket,
+            TYPING_STATUS_CANCEL,
+        )
+        .await;
+    }
+}
+
+#[async_trait::async_trait]
+impl ChannelAdapter for WeixinAdapter {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn capabilities(&self) -> ChannelCapabilities {
+        capabilities::WEIXIN.capabilities
+    }
+
+    fn chat_type_routes(&self) -> Vec<(&str, ConversationKind)> {
+        vec![(WEIXIN_DM_CHAT_TYPE, ConversationKind::Private)]
+    }
+
+    fn text_chunk_limit_bytes(&self) -> Option<usize> {
+        Some(WEIXIN_TEXT_MAX_LEN)
+    }
+
+    fn text_chunk_delay(&self) -> Option<Duration> {
+        Some(Duration::from_millis(WEIXIN_CHUNK_DELAY_MS))
+    }
+
+    /// `ilink/bot/sendmessage` with `idempotency_key` as the `client_id`.
+    /// A chunk longer than one native text item (the caller did not split
+    /// it) is split here instead of being truncated by the platform.
+    async fn send_text_chunk(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        idempotency_key: &str,
+    ) -> Result<(), String> {
+        let context_token = self.require_context_token(external_chat_id)?;
+        let account = self.load_native_account()?;
+        let parts = split_text(text, WEIXIN_TEXT_MAX_LEN);
+        let total = parts.len();
+        for (index, part) in parts.iter().enumerate() {
+            let client_id = chunk_client_id(idempotency_key, index, total);
+            self.send_text_item_with_retry(
+                &account,
+                external_chat_id,
+                part,
+                &context_token,
+                &client_id,
+            )
+            .await
+            .map_err(|err| {
+                if total == 1 {
+                    format!("Weixin text chunk failed after 3 attempts: {err}")
+                } else {
+                    format!(
+                        "Weixin text chunk {}/{} failed after 3 attempts: {err}",
+                        index + 1,
+                        total
+                    )
+                }
+            })?;
+            if index + 1 < total {
+                tokio::time::sleep(Duration::from_millis(WEIXIN_CHUNK_DELAY_MS)).await;
+            }
+        }
+        Ok(())
     }
 
     async fn send_text(&self, external_chat_id: &str, text: &str) -> Result<(), String> {
-        let context_token = self.resolve_context_token(external_chat_id).ok_or_else(|| {
-            format!(
-                "weixin requires a cached context_token for target '{}'; wait for an inbound message before replying",
-                external_chat_id
-            )
-        })?;
+        let context_token = self.require_context_token(external_chat_id)?;
         let account = self.load_native_account()?;
         // The ilink sendmessage API truncates over-long text items, so split
         // long replies into multiple messages like the other channel adapters.
@@ -2079,10 +2295,79 @@ impl ChannelAdapter for WeixinAdapter {
             // Avoid bursting several sendmessage calls back-to-back; ilink may
             // accept the first item and silently drop later items under load.
             if chunk_index + 1 < total_chunks {
-                tokio::time::sleep(Duration::from_millis(250)).await;
+                tokio::time::sleep(Duration::from_millis(WEIXIN_CHUNK_DELAY_MS)).await;
             }
         }
         Ok(())
+    }
+
+    /// The final reply of a turn: clear the typing indicator, then send the
+    /// text as one `sendmessage` per 2048-byte part. `Err` when any part was
+    /// not accepted, so the caller can queue the reply for redelivery.
+    async fn send_reply(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        _ctx: &OutboundContext,
+    ) -> Result<(), String> {
+        self.cancel_typing(external_chat_id).await;
+        self.send_text_chunk(external_chat_id, text, &generate_client_id())
+            .await
+    }
+
+    async fn send_reply_tracked(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        _ctx: &OutboundContext,
+        delivery_id: &str,
+    ) -> Result<(), microclaw::engine::channel_adapter::PartialDelivery> {
+        self.cancel_typing(external_chat_id).await;
+        microclaw::engine::channel_adapter::send_parts_in_order(
+            split_text(text, WEIXIN_TEXT_MAX_LEN),
+            |index, part| async move {
+                if index > 0 {
+                    tokio::time::sleep(Duration::from_millis(WEIXIN_CHUNK_DELAY_MS)).await;
+                }
+                let key = format!("{delivery_id}:{}", index + 1);
+                self.send_text_chunk(external_chat_id, &part, &key).await
+            },
+        )
+        .await
+    }
+
+    /// `ilink/bot/sendtyping` (status "typing"). The typing ticket comes
+    /// from `ilink/bot/getconfig` once per chat and is cached, as is a
+    /// failed lookup, so the repeated calls during a turn cost one request.
+    async fn send_typing(
+        &self,
+        external_chat_id: &str,
+        _ctx: &OutboundContext,
+    ) -> Result<(), String> {
+        let account = self.load_native_account()?;
+        let context_token = self.resolve_context_token(external_chat_id);
+        let Some(typing_ticket) = get_cached_typing_ticket(
+            &self.http_client,
+            &self.name,
+            &account,
+            external_chat_id,
+            context_token.as_deref(),
+        )
+        .await
+        else {
+            return Ok(());
+        };
+        if let Ok(mut active) = self.typing_active.lock() {
+            active.insert(external_chat_id.to_string());
+        }
+        send_typing_native(
+            &self.http_client,
+            &account,
+            external_chat_id,
+            &typing_ticket,
+            TYPING_STATUS_TYPING,
+        )
+        .await
     }
 
     async fn send_attachment(
@@ -2091,12 +2376,7 @@ impl ChannelAdapter for WeixinAdapter {
         file_path: &Path,
         caption: Option<&str>,
     ) -> Result<String, String> {
-        let context_token = self.resolve_context_token(external_chat_id).ok_or_else(|| {
-            format!(
-                "weixin requires a cached context_token for target '{}'; wait for an inbound message before replying",
-                external_chat_id
-            )
-        })?;
+        let context_token = self.require_context_token(external_chat_id)?;
         let account = self.load_native_account()?;
         send_attachment_native(
             &self.http_client,
@@ -2337,11 +2617,64 @@ async fn enrich_weixin_inbound_text(
     }
 }
 
-async fn process_weixin_inbound_message(
-    app_state: Arc<AppState>,
-    runtime_ctx: WeixinRuntimeContext,
+fn weixin_sender_allowed(allowed_user_ids: &[String], sender: &str) -> bool {
+    allowed_user_ids.is_empty() || allowed_user_ids.iter().any(|id| id == sender)
+}
+
+/// Platform send time: `timestamp_ms`, else the webhook's `timestamp` string
+/// read as epoch milliseconds, else as epoch seconds.
+fn weixin_inbound_timestamp_ms(timestamp_ms: Option<i64>, timestamp: Option<&str>) -> Option<i64> {
+    timestamp_ms.or_else(|| {
+        timestamp
+            .and_then(parse_epoch_ms_from_str)
+            .or_else(|| timestamp.and_then(parse_epoch_ms_from_seconds_str))
+    })
+}
+
+/// The channel-neutral form of a Weixin message. iLink bots only receive
+/// direct chats, so the sender is the chat and the bot is always addressed.
+fn build_weixin_inbound_message(
+    runtime: &WeixinRuntimeContext,
+    sender: &str,
+    message_id: String,
+    timestamp_ms: Option<i64>,
+    text: String,
+    reply_quote: Option<ReplyQuote>,
+) -> InboundMessage {
+    InboundMessage {
+        channel: runtime.channel_name.clone(),
+        external_chat_id: sender.to_string(),
+        chat_kind: ConversationKind::Private,
+        db_chat_type: WEIXIN_DM_CHAT_TYPE.to_string(),
+        chat_title: Some(format!("weixin-{sender}")),
+        sender_id: Some(sender.to_string()),
+        sender_name: sender.to_string(),
+        message_id,
+        timestamp_ms,
+        text,
+        // Images, voice and video arrive as `[image]` / transcript /
+        // `[video]` placeholders in the text; files are saved and described
+        // by a `[document] …` note in the text.
+        images: Vec::new(),
+        attachments: Vec::new(),
+        reply_quote,
+        addressed: true,
+        thread: None,
+        voice: false,
+        disposition: InboundDisposition::Process,
+        fallback_chat_id: None,
+        bot_username: runtime.bot_username.clone(),
+    }
+}
+
+/// Translate a normalized Weixin message (polled or from the webhook) into
+/// an [`InboundMessage`]: allow-list, context-token persistence for the
+/// reply, file download. Returns `None` when the message must be ignored.
+async fn translate_weixin_inbound(
+    config: &Config,
+    runtime: &WeixinRuntimeContext,
     normalized: NormalizedWeixinInbound,
-) {
+) -> Option<InboundMessage> {
     let NormalizedWeixinInbound {
         sender,
         text,
@@ -2350,283 +2683,63 @@ async fn process_weixin_inbound_message(
         timestamp,
         context_token,
         items,
+        reply_quote,
     } = normalized;
     let sender = sender.trim().to_string();
-    let command_text = text.trim().to_string();
-    if sender.is_empty() || command_text.is_empty() {
-        return;
+    let base_text = text.trim().to_string();
+    if sender.is_empty() || base_text.is_empty() {
+        return None;
     }
-    if !runtime_ctx.allowed_user_ids.is_empty()
-        && !runtime_ctx.allowed_user_ids.iter().any(|id| id == &sender)
-    {
-        return;
+    if !weixin_sender_allowed(&runtime.allowed_user_ids, &sender) {
+        return None;
     }
 
-    if let Err(err) = persist_context_token(&runtime_ctx, &sender, &context_token) {
+    if let Err(err) = persist_context_token(runtime, &sender, &context_token) {
         warn!(
             "Weixin: failed to persist context token for {}: {}",
             sender, err
         );
     }
 
-    let external_chat_id = sender.clone();
-    let chat_id = call_blocking(app_state.db.clone(), {
-        let channel_name = runtime_ctx.channel_name.clone();
-        let title = format!("weixin-{external_chat_id}");
-        let external_chat_id = external_chat_id.clone();
-        move |db| {
-            db.resolve_or_create_chat_id(
-                &channel_name,
-                &external_chat_id,
-                Some(&title),
-                "weixin_dm",
-            )
-        }
-    })
-    .await
-    .unwrap_or(0);
-    if chat_id == 0 {
-        error!("Weixin: failed to resolve chat id for {}", external_chat_id);
-        return;
-    }
-
-    let inbound_message_id = if message_id.trim().is_empty() {
+    let message_id = if message_id.trim().is_empty() {
         uuid::Uuid::new_v4().to_string()
     } else {
-        message_id.clone()
+        message_id
     };
-    let inbound_ts_ms = timestamp_ms.or_else(|| {
-        timestamp
-            .as_deref()
-            .and_then(parse_epoch_ms_from_str)
-            .or_else(|| {
-                timestamp
-                    .as_deref()
-                    .and_then(parse_epoch_ms_from_seconds_str)
-            })
-    });
-    if should_drop_pre_start_message(
-        &runtime_ctx.channel_name,
-        &inbound_message_id,
-        inbound_ts_ms,
-    ) {
-        return;
-    }
-    if should_drop_recent_duplicate_message(&runtime_ctx.channel_name, &inbound_message_id) {
-        return;
-    }
+    let timestamp_ms = weixin_inbound_timestamp_ms(timestamp_ms, timestamp.as_deref());
 
-    let text = enrich_weixin_inbound_text(
-        &app_state.config,
-        &runtime_ctx,
-        &external_chat_id,
-        &inbound_message_id,
-        &command_text,
-        &items,
-    )
-    .await;
+    // The pipeline decides what is dropped; this only avoids downloading the
+    // files of a message it is going to drop as older than the channel start.
+    let text = if should_drop_pre_start_message(&runtime.channel_name, &message_id, timestamp_ms) {
+        base_text
+    } else {
+        enrich_weixin_inbound_text(config, runtime, &sender, &message_id, &base_text, &items).await
+    };
     info!(
-        "Weixin: received message chat_id={} message_id={} sender={} text={}",
-        chat_id,
-        inbound_message_id,
+        "Weixin: received message channel={} message_id={} sender={} text={}",
+        runtime.channel_name,
+        message_id,
         sender,
         truncate_for_log(&text, 300)
     );
 
-    if is_slash_command(&command_text) {
-        let adapter = WeixinAdapter::from_runtime(&runtime_ctx);
-        if let Some(reply) = handle_chat_command(
-            &app_state,
-            chat_id,
-            &runtime_ctx.channel_name,
-            &command_text,
-            Some(&sender),
-        )
-        .await
-        {
-            let _ = adapter.send_text(&sender, &reply).await;
-            return;
-        }
-        let _ = adapter
-            .send_text(&sender, &unknown_command_response())
-            .await;
-        return;
-    }
+    Some(build_weixin_inbound_message(
+        runtime,
+        &sender,
+        message_id,
+        timestamp_ms,
+        text,
+        reply_quote,
+    ))
+}
 
-    let stored = StoredMessage {
-        id: inbound_message_id.clone(),
-        chat_id,
-        sender_name: sender.to_string(),
-        content: text.to_string(),
-        is_from_bot: false,
-        timestamp: chrono::Utc::now().to_rfc3339(),
-    };
-    let inserted = call_blocking(app_state.db.clone(), move |db| {
-        db.store_message_if_new(&stored)
-    })
-    .await
-    .unwrap_or(false);
-    if !inserted {
-        info!(
-            "Weixin: skipping duplicate message chat_id={} message_id={}",
-            chat_id, inbound_message_id
-        );
-        return;
-    }
-
-    let typing_account = WeixinAdapter::from_runtime(&runtime_ctx)
-        .load_native_account()
-        .ok();
-    let typing_ticket = if let Some(account) = typing_account.as_ref() {
-        get_cached_typing_ticket(
-            &reqwest::Client::new(),
-            &runtime_ctx,
-            account,
-            &sender,
-            Some(&context_token),
-        )
-        .await
-    } else {
-        None
-    };
-    let typing_state = if let (Some(account), Some(typing_ticket)) = (typing_account, typing_ticket)
-    {
-        let task_account = account.clone();
-        let task_ticket = typing_ticket.clone();
-        let client = reqwest::Client::new();
-        let sender_id = sender.to_string();
-        let runtime_channel = runtime_ctx.channel_name.clone();
-        let task = tokio::spawn(async move {
-            let _ = send_typing(
-                &client,
-                &task_account,
-                &sender_id,
-                &task_ticket,
-                TYPING_STATUS_TYPING,
-            )
-            .await;
-            loop {
-                tokio::time::sleep(Duration::from_millis(TYPING_KEEPALIVE_MS)).await;
-                if let Err(err) = send_typing(
-                    &client,
-                    &task_account,
-                    &sender_id,
-                    &task_ticket,
-                    TYPING_STATUS_TYPING,
-                )
-                .await
-                {
-                    warn!(
-                        "Weixin typing keepalive failed for '{}' / '{}': {}",
-                        runtime_channel, sender_id, err
-                    );
-                    break;
-                }
-            }
-        });
-        Some((task, account, typing_ticket))
-    } else {
-        None
-    };
-
-    let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
-    // Live event tap: echo MidTurnInjection acks and detect send_message
-    // tool usage concurrently with the running agent loop.
-    let injection_ack: Option<crate::channels::event_tap::InjectionAck> =
-        if app_state.config.mid_turn_injection_echo {
-            let runtime_for_tap = runtime_ctx.clone();
-            let sender_for_tap = sender.clone();
-            Some(Box::new(move |count| {
-                let runtime = runtime_for_tap.clone();
-                let sender = sender_for_tap.clone();
-                Box::pin(async move {
-                    let text = crate::channels::event_tap::mid_turn_injection_ack_text(count);
-                    let adapter = WeixinAdapter::from_runtime(&runtime);
-                    if let Err(e) = adapter.send_text(&sender, &text).await {
-                        warn!("Weixin: failed to send mid-turn injection ack: {e}");
-                    }
-                })
-            }))
-        } else {
-            None
-        };
-    let mut tap = crate::channels::event_tap::EventTap::spawn(event_rx, injection_ack);
-    match process_with_agent_with_events(
-        &app_state,
-        AgentRequestContext {
-            caller_channel: &runtime_ctx.channel_name,
-            chat_id,
-            chat_type: "private",
-        },
-        None,
-        None,
-        Some(&event_tx),
-    )
-    .await
-    {
-        Ok(response) => {
-            if let Some((task, account, typing_ticket)) = typing_state {
-                task.abort();
-                let _ = send_typing(
-                    &reqwest::Client::new(),
-                    &account,
-                    &sender,
-                    &typing_ticket,
-                    TYPING_STATUS_CANCEL,
-                )
-                .await;
-            }
-            drop(event_tx);
-            while tap.replay_rx.recv().await.is_some() {}
-            let used_send_message_tool = tap
-                .join
-                .await
-                .map(|r| r.used_send_message_tool)
-                .unwrap_or(false);
-            if used_send_message_tool {
-                if !response.is_empty() {
-                    info!(
-                        "Weixin: suppressing final response for chat {} because send_message already delivered output",
-                        chat_id
-                    );
-                }
-            } else if !response.is_empty() {
-                if let Err(e) = deliver_and_store_bot_message(
-                    &app_state.channel_registry,
-                    app_state.db.clone(),
-                    &runtime_ctx.bot_username,
-                    chat_id,
-                    &response,
-                )
-                .await
-                {
-                    error!("Weixin: failed to accept response for delivery: {e}");
-                }
-            } else {
-                let _ = deliver_and_store_bot_message(
-                    &app_state.channel_registry,
-                    app_state.db.clone(),
-                    &runtime_ctx.bot_username,
-                    chat_id,
-                    "I couldn't produce a visible reply after an automatic retry. Please try again.",
-                )
-                .await;
-            }
-        }
-        Err(e) => {
-            if let Some((task, account, typing_ticket)) = typing_state {
-                task.abort();
-                let _ = send_typing(
-                    &reqwest::Client::new(),
-                    &account,
-                    &sender,
-                    &typing_ticket,
-                    TYPING_STATUS_CANCEL,
-                )
-                .await;
-            }
-            error!("Weixin: error processing message: {e}");
-        }
+async fn handle_weixin_inbound(
+    app_state: Arc<AppState>,
+    runtime: &WeixinRuntimeContext,
+    normalized: NormalizedWeixinInbound,
+) {
+    if let Some(inbound) = translate_weixin_inbound(&app_state.config, runtime, normalized).await {
+        process_inbound(app_state, inbound).await;
     }
 }
 
@@ -2702,12 +2815,7 @@ async fn start_native_poll_loop(
                 }
                 for message in response.msgs {
                     if let Some(normalized) = normalize_polled_message(&message) {
-                        process_weixin_inbound_message(
-                            app_state.clone(),
-                            runtime.clone(),
-                            normalized,
-                        )
-                        .await;
+                        handle_weixin_inbound(app_state.clone(), &runtime, normalized).await;
                     }
                 }
             }
@@ -2792,7 +2900,7 @@ async fn weixin_webhook_handler(
     let Some(normalized) = normalize_weixin_inbound(&payload) else {
         return axum::http::StatusCode::BAD_REQUEST;
     };
-    process_weixin_inbound_message(app_state, runtime_ctx, normalized).await;
+    handle_weixin_inbound(app_state, &runtime_ctx, normalized).await;
     axum::http::StatusCode::OK
 }
 
@@ -2987,6 +3095,50 @@ pub fn logout_via_cli(config: &Config, account_id: Option<&str>) -> Result<Strin
     ))
 }
 
+/// Contract-test fixture: a sample platform event run through this channel's
+/// own translation (see `channels/contract_tests.rs`).
+#[cfg(test)]
+pub(crate) fn contract_inbound(
+    scratch: &Path,
+    sample: &crate::channels::contract_tests::ContractSample,
+) -> Option<InboundMessage> {
+    if sample.group {
+        // iLink bots only receive direct chats.
+        return None;
+    }
+    let runtime = WeixinRuntimeContext {
+        channel_name: "weixin".to_string(),
+        account_id: String::new(),
+        local_account_key: "default".to_string(),
+        allowed_user_ids: Vec::new(),
+        webhook_token: String::new(),
+        bot_username: crate::channels::contract_tests::BOT_NAME.to_string(),
+        model: None,
+        base_url: DEFAULT_BASE_URL.to_string(),
+        cdn_base_url: DEFAULT_CDN_BASE_URL.to_string(),
+        state_root: scratch.join("weixin-state"),
+    };
+    let payload: WeixinWebhookPayload = serde_json::from_value(serde_json::json!({
+        "from_user_id": "alice@im.wechat",
+        "message_id": format!("wx-{}", sample.seq),
+        "timestamp_ms": sample.timestamp_ms,
+        "context_token": "ctx-contract",
+        "item_list": [{ "type": 1, "text_item": { "text": sample.text } }],
+    }))
+    .expect("weixin payload json");
+    let normalized = normalize_weixin_inbound(&payload)?;
+    let timestamp_ms =
+        weixin_inbound_timestamp_ms(normalized.timestamp_ms, normalized.timestamp.as_deref());
+    Some(build_weixin_inbound_message(
+        &runtime,
+        &normalized.sender,
+        normalized.message_id.clone(),
+        timestamp_ms,
+        normalized.text.clone(),
+        normalized.reply_quote.clone(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -2996,7 +3148,7 @@ mod tests {
     use crate::config::Config;
     use axum::http::{HeaderMap, HeaderValue};
     use axum::{routing::get, Router};
-    use microclaw_engine::channel_adapter::ChannelAdapter;
+    use microclaw::engine::channel_adapter::ChannelAdapter;
 
     fn unique_temp_dir() -> PathBuf {
         let root = std::env::temp_dir().join(format!("mc_weixin_test_{}", uuid::Uuid::new_v4()));
@@ -3364,6 +3516,627 @@ weixin:
         assert!(text.contains("download_failed="));
         assert!(!text.contains("saved_path="));
 
+        let _ = fs::remove_dir_all(root);
+    }
+
+    fn test_runtime(channel_name: &str, root: &Path) -> WeixinRuntimeContext {
+        WeixinRuntimeContext {
+            channel_name: channel_name.to_string(),
+            account_id: String::new(),
+            local_account_key: "default".to_string(),
+            allowed_user_ids: Vec::new(),
+            webhook_token: String::new(),
+            bot_username: "wx-bot".to_string(),
+            model: None,
+            base_url: DEFAULT_BASE_URL.to_string(),
+            cdn_base_url: DEFAULT_CDN_BASE_URL.to_string(),
+            state_root: root.to_path_buf(),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_translate_webhook_payload_into_inbound_message() {
+        let root = unique_temp_dir();
+        let runtime = test_runtime("weixin.translate-webhook", &root);
+        let payload: WeixinWebhookPayload = serde_json::from_value(serde_json::json!({
+            "account_id": "translate-webhook",
+            "message": {
+                "from_user_id": "alice@im.wechat",
+                "message_id": 7001,
+                "create_time_ms": 1_700_000_000_123_i64,
+                "context_token": "ctx-webhook",
+                "message_type": 1,
+                "item_list": [{
+                    "type": 1,
+                    "text_item": { "text": "  what does this mean?  " },
+                    "ref_msg": {
+                        "title": "short title",
+                        "desc": "the deploy failed",
+                        "display_name": "Bob"
+                    }
+                }]
+            }
+        }))
+        .unwrap();
+
+        let normalized = normalize_weixin_inbound(&payload).unwrap();
+        let inbound = translate_weixin_inbound(&Config::test_defaults(), &runtime, normalized)
+            .await
+            .unwrap();
+
+        assert_eq!(inbound.channel, "weixin.translate-webhook");
+        assert_eq!(inbound.external_chat_id, "alice@im.wechat");
+        assert_eq!(inbound.chat_kind, ConversationKind::Private);
+        assert_eq!(inbound.db_chat_type, "weixin_dm");
+        assert_eq!(
+            inbound.chat_title.as_deref(),
+            Some("weixin-alice@im.wechat")
+        );
+        assert_eq!(inbound.sender_id.as_deref(), Some("alice@im.wechat"));
+        assert_eq!(inbound.sender_name, "alice@im.wechat");
+        assert_eq!(inbound.message_id, "7001");
+        assert_eq!(inbound.timestamp_ms, Some(1_700_000_000_123));
+        assert_eq!(inbound.text, "what does this mean?");
+        assert_eq!(
+            inbound.reply_quote,
+            Some(ReplyQuote {
+                author: Some("Bob".to_string()),
+                text: "the deploy failed".to_string(),
+            })
+        );
+        assert!(inbound.addressed);
+        assert!(!inbound.voice);
+        assert_eq!(inbound.thread, None);
+        assert_eq!(inbound.disposition, InboundDisposition::Process);
+        assert_eq!(inbound.bot_username, "wx-bot");
+        assert!(inbound.images.is_empty() && inbound.attachments.is_empty());
+        // History stores exactly the text (the pipeline adds the quote).
+        assert_eq!(inbound.stored_content(), "what does this mean?");
+        // The reply needs the context token of this message.
+        assert_eq!(
+            get_cached_context_token("weixin.translate-webhook", "alice@im.wechat").as_deref(),
+            Some("ctx-webhook")
+        );
+        assert_eq!(
+            load_account_data(&root, "default")
+                .unwrap()
+                .context_tokens
+                .get("alice@im.wechat")
+                .map(String::as_str),
+            Some("ctx-webhook")
+        );
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn test_translate_flat_webhook_payload_uses_text_and_string_timestamp() {
+        let root = unique_temp_dir();
+        let runtime = test_runtime("weixin.translate-flat", &root);
+        let payload: WeixinWebhookPayload = serde_json::from_value(serde_json::json!({
+            "from_user_id": "carol@im.wechat",
+            "text": "/status",
+            "message_id": "bridge-1",
+            "timestamp": "1700000000456",
+            "context_token": "ctx-flat",
+            "item_list": [{
+                "type": 1,
+                "text_item": { "text": "ignored" },
+                "ref_msg": { "title": "quoted" }
+            }]
+        }))
+        .unwrap();
+
+        let normalized = normalize_weixin_inbound(&payload).unwrap();
+        let inbound = translate_weixin_inbound(&Config::test_defaults(), &runtime, normalized)
+            .await
+            .unwrap();
+        assert_eq!(inbound.text, "/status");
+        assert_eq!(inbound.message_id, "bridge-1");
+        assert_eq!(inbound.timestamp_ms, Some(1_700_000_000_456));
+        // A bridge-provided `text` wins over the items, quote included.
+        assert_eq!(inbound.reply_quote, None);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn test_translate_polled_message_into_inbound_message() {
+        let root = unique_temp_dir();
+        let runtime = test_runtime("weixin.translate-polled", &root);
+        let message: WeixinWireMessage = serde_json::from_value(serde_json::json!({
+            "from_user_id": " bob@im.wechat ",
+            "message_id": "wx-9",
+            "create_time_ms": 1_700_000_000_999_i64,
+            "context_token": "ctx-polled",
+            "message_type": 1,
+            "message_state": 2,
+            "item_list": [
+                { "type": 1, "text_item": { "text": "hello bot" } },
+                { "type": 2, "image_item": {} },
+                { "type": 3, "voice_item": { "text": "" } }
+            ]
+        }))
+        .unwrap();
+
+        let normalized = normalize_polled_message(&message).unwrap();
+        let inbound = translate_weixin_inbound(&Config::test_defaults(), &runtime, normalized)
+            .await
+            .unwrap();
+
+        assert_eq!(inbound.channel, "weixin.translate-polled");
+        assert_eq!(inbound.external_chat_id, "bob@im.wechat");
+        assert_eq!(inbound.chat_kind, ConversationKind::Private);
+        assert_eq!(inbound.db_chat_type, "weixin_dm");
+        assert_eq!(inbound.sender_id.as_deref(), Some("bob@im.wechat"));
+        assert_eq!(inbound.sender_name, "bob@im.wechat");
+        assert_eq!(inbound.message_id, "wx-9");
+        assert_eq!(inbound.timestamp_ms, Some(1_700_000_000_999));
+        assert_eq!(inbound.text, "hello bot\n[image]\n[voice]");
+        assert_eq!(inbound.reply_quote, None);
+        assert!(inbound.addressed);
+        assert_eq!(inbound.stored_content(), "hello bot\n[image]\n[voice]");
+        assert_eq!(
+            get_cached_context_token("weixin.translate-polled", "bob@im.wechat").as_deref(),
+            Some("ctx-polled")
+        );
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn test_translate_enforces_allow_list_and_fills_missing_message_id() {
+        let root = unique_temp_dir();
+        let mut runtime = test_runtime("weixin.translate-allow", &root);
+        runtime.allowed_user_ids = vec!["alice@im.wechat".to_string()];
+        let normalized = |sender: &str| NormalizedWeixinInbound {
+            sender: sender.to_string(),
+            text: "hi".to_string(),
+            message_id: String::new(),
+            timestamp_ms: None,
+            timestamp: None,
+            context_token: "ctx".to_string(),
+            items: Vec::new(),
+            reply_quote: None,
+        };
+
+        let cfg = Config::test_defaults();
+        assert!(
+            translate_weixin_inbound(&cfg, &runtime, normalized("mallory@im.wechat"))
+                .await
+                .is_none()
+        );
+        // A rejected sender's context token is not kept.
+        assert_eq!(
+            get_cached_context_token("weixin.translate-allow", "mallory@im.wechat"),
+            None
+        );
+
+        let inbound = translate_weixin_inbound(&cfg, &runtime, normalized("alice@im.wechat"))
+            .await
+            .unwrap();
+        assert!(uuid::Uuid::parse_str(&inbound.message_id).is_ok());
+        assert_eq!(inbound.timestamp_ms, None);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn test_weixin_sender_allowed() {
+        assert!(weixin_sender_allowed(&[], "anyone"));
+        let allowed = vec!["alice".to_string(), "bob".to_string()];
+        assert!(weixin_sender_allowed(&allowed, "bob"));
+        assert!(!weixin_sender_allowed(&allowed, "carol"));
+    }
+
+    #[test]
+    fn test_weixin_inbound_timestamp_ms_prefers_numeric_field() {
+        assert_eq!(weixin_inbound_timestamp_ms(Some(5), Some("9")), Some(5));
+        assert_eq!(
+            weixin_inbound_timestamp_ms(None, Some(" 1700000000000 ")),
+            Some(1_700_000_000_000)
+        );
+        assert_eq!(weixin_inbound_timestamp_ms(None, Some("yesterday")), None);
+        assert_eq!(weixin_inbound_timestamp_ms(None, None), None);
+    }
+
+    #[test]
+    fn test_weixin_reply_quote_extraction() {
+        let text_item =
+            |text: &str, reference: Option<WeixinWebhookRefMessage>| WeixinWebhookMessageItem {
+                r#type: 1,
+                text_item: Some(WeixinWebhookTextItem {
+                    text: text.to_string(),
+                }),
+                ref_msg: reference,
+                ..Default::default()
+            };
+        let reference = |title: &str, desc: &str, name: &str| WeixinWebhookRefMessage {
+            title: title.to_string(),
+            desc: desc.to_string(),
+            display_name: name.to_string(),
+        };
+
+        // `desc` wins over `title`; a blank author is dropped.
+        assert_eq!(
+            weixin_reply_quote(&[text_item("why?", Some(reference("title", " full ", " ")))]),
+            Some(ReplyQuote {
+                author: None,
+                text: "full".to_string(),
+            })
+        );
+        assert_eq!(
+            weixin_reply_quote(&[text_item("why?", Some(reference("title", "", "Bob")))]),
+            Some(ReplyQuote {
+                author: Some("Bob".to_string()),
+                text: "title".to_string(),
+            })
+        );
+        // No quote without referenced content, without text, or on a
+        // non-text item.
+        assert_eq!(
+            weixin_reply_quote(&[text_item("why?", Some(reference("", " ", "Bob")))]),
+            None
+        );
+        assert_eq!(
+            weixin_reply_quote(&[text_item("  ", Some(reference("title", "", "")))]),
+            None
+        );
+        assert_eq!(weixin_reply_quote(&[text_item("plain", None)]), None);
+        let mut image = text_item("x", Some(reference("title", "", "")));
+        image.r#type = 2;
+        assert_eq!(weixin_reply_quote(&[image]), None);
+
+        // The summary no longer embeds the quote: the pipeline prepends it.
+        assert_eq!(
+            summarize_weixin_items(&[text_item("why?", Some(reference("title", "", "Bob")))]),
+            "why?"
+        );
+    }
+
+    #[test]
+    fn test_lookup_typing_ticket_honors_ttl_and_backoff() {
+        let entry = |ticket: &str, next_fetch_at_ms: u64| TypingTicketCacheEntry {
+            typing_ticket: ticket.to_string(),
+            next_fetch_at_ms,
+            retry_delay_ms: CONFIG_CACHE_INITIAL_RETRY_MS,
+        };
+        assert_eq!(lookup_typing_ticket(None, 10), TypingTicketLookup::Fetch);
+        assert_eq!(
+            lookup_typing_ticket(Some(&entry("t1", 100)), 99),
+            TypingTicketLookup::Cached("t1".to_string())
+        );
+        assert_eq!(
+            lookup_typing_ticket(Some(&entry("t1", 100)), 100),
+            TypingTicketLookup::Fetch
+        );
+        // A recent miss is not retried on every typing refresh.
+        assert_eq!(
+            lookup_typing_ticket(Some(&entry("", 100)), 99),
+            TypingTicketLookup::Backoff
+        );
+        assert_eq!(
+            lookup_typing_ticket(Some(&entry("", 100)), 100),
+            TypingTicketLookup::Fetch
+        );
+    }
+
+    #[test]
+    fn test_record_typing_ticket_miss_doubles_the_delay_up_to_the_cap() {
+        let mut entries = HashMap::new();
+        record_typing_ticket_miss(&mut entries, "k".to_string(), 1_000);
+        let entry = entries.get("k").unwrap();
+        assert_eq!(entry.typing_ticket, "");
+        assert_eq!(
+            entry.next_fetch_at_ms,
+            1_000 + CONFIG_CACHE_INITIAL_RETRY_MS
+        );
+        assert_eq!(entry.retry_delay_ms, CONFIG_CACHE_INITIAL_RETRY_MS * 2);
+
+        record_typing_ticket_miss(&mut entries, "k".to_string(), 10_000);
+        let entry = entries.get("k").unwrap();
+        assert_eq!(
+            entry.next_fetch_at_ms,
+            10_000 + CONFIG_CACHE_INITIAL_RETRY_MS * 2
+        );
+
+        for _ in 0..40 {
+            record_typing_ticket_miss(&mut entries, "k".to_string(), 10_000);
+        }
+        assert_eq!(
+            entries.get("k").unwrap().retry_delay_ms,
+            CONFIG_CACHE_MAX_RETRY_MS
+        );
+
+        // An expired ticket survives a failed refresh.
+        entries.insert(
+            "stale".to_string(),
+            TypingTicketCacheEntry {
+                typing_ticket: "old".to_string(),
+                next_fetch_at_ms: 0,
+                retry_delay_ms: CONFIG_CACHE_INITIAL_RETRY_MS,
+            },
+        );
+        record_typing_ticket_miss(&mut entries, "stale".to_string(), 50);
+        assert_eq!(
+            lookup_typing_ticket(entries.get("stale"), 51),
+            TypingTicketLookup::Cached("old".to_string())
+        );
+    }
+
+    #[test]
+    fn test_chunk_client_id() {
+        assert_eq!(chunk_client_id("delivery-1:2", 0, 1), "delivery-1:2");
+        assert_eq!(chunk_client_id("delivery-1:2", 0, 3), "delivery-1:2:1");
+        assert_eq!(chunk_client_id("delivery-1:2", 2, 3), "delivery-1:2:3");
+    }
+
+    #[test]
+    fn test_request_body_builders() {
+        let version = env!("CARGO_PKG_VERSION");
+        assert_eq!(
+            build_text_message_body("alice@im.wechat", "hi **there**", "ctx-1", "cid-1"),
+            serde_json::json!({
+                "msg": {
+                    "from_user_id": "",
+                    "to_user_id": "alice@im.wechat",
+                    "client_id": "cid-1",
+                    "message_type": 2,
+                    "message_state": 2,
+                    "item_list": [{
+                        "type": 1,
+                        "text_item": { "text": "hi **there**", "content_type": "markdown" }
+                    }],
+                    "context_token": "ctx-1"
+                },
+                "base_info": { "channel_version": version }
+            })
+        );
+
+        let file_item = WeixinWebhookMessageItem {
+            r#type: 4,
+            file_item: Some(WeixinWebhookFileItem {
+                file_name: "a.pdf".to_string(),
+                len: "12".to_string(),
+                media: Some(WeixinCdnMedia {
+                    encrypt_query_param: "enc".to_string(),
+                    aes_key: "a2V5".to_string(),
+                    encrypt_type: 1,
+                }),
+            }),
+            ..Default::default()
+        };
+        let body = build_item_message_body("bob", serde_json::json!(file_item), "ctx-2", "cid-2");
+        assert_eq!(body["msg"]["to_user_id"], "bob");
+        assert_eq!(body["msg"]["client_id"], "cid-2");
+        assert_eq!(body["msg"]["context_token"], "ctx-2");
+        assert_eq!(body["msg"]["message_type"], MSG_TYPE_BOT);
+        assert_eq!(body["msg"]["item_list"].as_array().unwrap().len(), 1);
+        let item = &body["msg"]["item_list"][0];
+        assert_eq!(item["type"], 4);
+        assert_eq!(item["file_item"]["file_name"], "a.pdf");
+        assert_eq!(item["file_item"]["len"], "12");
+        assert_eq!(item["file_item"]["media"]["encrypt_query_param"], "enc");
+        assert_eq!(item["file_item"]["media"]["aes_key"], "a2V5");
+
+        assert_eq!(
+            build_send_typing_body("alice", "ticket", TYPING_STATUS_CANCEL),
+            serde_json::json!({
+                "ilink_user_id": "alice",
+                "typing_ticket": "ticket",
+                "status": 2,
+                "base_info": { "channel_version": version }
+            })
+        );
+        assert_eq!(
+            build_get_config_body("alice", Some("ctx"))["context_token"],
+            "ctx"
+        );
+        assert!(build_get_config_body("alice", Some("  "))["context_token"].is_null());
+        assert!(build_get_config_body("alice", None)["context_token"].is_null());
+        assert_eq!(
+            build_get_updates_body("buf-1"),
+            serde_json::json!({
+                "get_updates_buf": "buf-1",
+                "base_info": { "channel_version": version }
+            })
+        );
+        assert_eq!(
+            build_get_upload_url_body(&GetUploadUrlRequest {
+                filekey: "fk",
+                media_type: 3,
+                to_user_id: "alice",
+                rawsize: 10,
+                rawfilemd5: "md5",
+                filesize: 16,
+                aeskey_hex: "00ff",
+            }),
+            serde_json::json!({
+                "filekey": "fk",
+                "media_type": 3,
+                "to_user_id": "alice",
+                "rawsize": 10,
+                "rawfilemd5": "md5",
+                "filesize": 16,
+                "no_need_thumb": true,
+                "aeskey": "00ff",
+                "base_info": { "channel_version": version }
+            })
+        );
+    }
+
+    #[test]
+    fn test_descriptor_builds_one_runtime_per_account() {
+        let mut cfg = Config::test_defaults();
+        cfg.data_dir = unique_temp_dir().to_string_lossy().to_string();
+        cfg.channels = serde_yaml::from_str(
+            r#"
+weixin:
+  enabled: true
+  default_account: ops
+  accounts:
+    main:
+      enabled: true
+    ops:
+      enabled: true
+      model: "gpt-4.1"
+"#,
+        )
+        .unwrap();
+
+        assert_eq!(DESCRIPTOR.declaration(), &capabilities::WEIXIN);
+        let runtimes = DESCRIPTOR.build(&cfg).unwrap();
+        let names: Vec<&str> = runtimes.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["weixin.main", "weixin"]);
+        assert_eq!(runtimes[0].model, None);
+        assert_eq!(runtimes[1].model.as_deref(), Some("gpt-4.1"));
+        assert_eq!(runtimes[0].summary, "Weixin adapter 'weixin.main'");
+        for runtime in &runtimes {
+            assert_eq!(runtime.adapter.name(), runtime.name);
+            assert_eq!(
+                runtime.adapter.capabilities(),
+                capabilities::WEIXIN.capabilities
+            );
+            assert_eq!(
+                runtime.adapter.chat_type_routes(),
+                vec![("weixin_dm", ConversationKind::Private)]
+            );
+        }
+
+        let _ = fs::remove_dir_all(cfg.data_dir);
+    }
+
+    #[tokio::test]
+    async fn test_send_reply_fails_without_context_token() {
+        let root = unique_temp_dir();
+        let adapter = WeixinAdapter::from_runtime(&test_runtime("weixin.reply-no-token", &root));
+        let err = adapter
+            .send_reply("user@im.wechat", "hello", &OutboundContext::default())
+            .await
+            .unwrap_err();
+        assert!(err.contains("context_token"), "{err}");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    type RecordedCalls = Arc<Mutex<Vec<(&'static str, serde_json::Value)>>>;
+
+    /// A stand-in for the ilink API that records every request body.
+    fn mock_ilink_api(calls: RecordedCalls) -> Router {
+        let record = |endpoint: &'static str, reply: serde_json::Value| {
+            let calls = calls.clone();
+            axum::routing::post(move |Json(body): Json<serde_json::Value>| {
+                let calls = calls.clone();
+                let reply = reply.clone();
+                async move {
+                    calls.lock().unwrap().push((endpoint, body));
+                    Json(reply)
+                }
+            })
+        };
+        Router::new()
+            .route(
+                "/ilink/bot/getconfig",
+                record(
+                    "getconfig",
+                    serde_json::json!({ "ret": 0, "typing_ticket": "ticket-1" }),
+                ),
+            )
+            .route(
+                "/ilink/bot/sendtyping",
+                record("sendtyping", serde_json::json!({ "ret": 0 })),
+            )
+            .route(
+                "/ilink/bot/sendmessage",
+                record("sendmessage", serde_json::json!({ "ret": 0 })),
+            )
+    }
+
+    #[tokio::test]
+    async fn test_adapter_typing_and_reply_requests_against_mock_api() {
+        let calls: RecordedCalls = Arc::new(Mutex::new(Vec::new()));
+        let (addr, handle) = spawn_test_server(mock_ilink_api(calls.clone())).await;
+
+        let root = unique_temp_dir();
+        let runtime = test_runtime("weixin.mock-outbound", &root);
+        save_account_data(
+            &root,
+            "default",
+            &StoredWeixinAccount {
+                token: "bot-token".to_string(),
+                base_url: format!("http://{addr}"),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        persist_context_token(&runtime, "alice@im.wechat", "ctx-a").unwrap();
+        let adapter = WeixinAdapter::from_runtime(&runtime);
+        let ctx = OutboundContext::default();
+        let take = || std::mem::take(&mut *calls.lock().unwrap());
+
+        // The pipeline refreshes typing every few seconds: one getconfig,
+        // then only sendtyping.
+        adapter.send_typing("alice@im.wechat", &ctx).await.unwrap();
+        adapter.send_typing("alice@im.wechat", &ctx).await.unwrap();
+        let recorded = take();
+        let endpoints: Vec<&str> = recorded.iter().map(|(endpoint, _)| *endpoint).collect();
+        assert_eq!(endpoints, ["getconfig", "sendtyping", "sendtyping"]);
+        assert_eq!(recorded[0].1["ilink_user_id"], "alice@im.wechat");
+        assert_eq!(recorded[0].1["context_token"], "ctx-a");
+        assert_eq!(recorded[1].1["typing_ticket"], "ticket-1");
+        assert_eq!(recorded[1].1["status"], TYPING_STATUS_TYPING);
+
+        // The reply cancels typing first, then sends one item per 2048 bytes.
+        let line = format!("{}\n", "x".repeat(99));
+        let reply = line.repeat(30);
+        adapter
+            .send_reply("alice@im.wechat", &reply, &ctx)
+            .await
+            .unwrap();
+        let recorded = take();
+        let endpoints: Vec<&str> = recorded.iter().map(|(endpoint, _)| *endpoint).collect();
+        assert_eq!(endpoints, ["sendtyping", "sendmessage", "sendmessage"]);
+        assert_eq!(recorded[0].1["status"], TYPING_STATUS_CANCEL);
+        assert_eq!(recorded[0].1["typing_ticket"], "ticket-1");
+        let texts: Vec<&str> = recorded[1..]
+            .iter()
+            .map(|(_, body)| {
+                body["msg"]["item_list"][0]["text_item"]["text"]
+                    .as_str()
+                    .unwrap()
+            })
+            .collect();
+        assert!(texts.iter().all(|text| text.len() <= WEIXIN_TEXT_MAX_LEN));
+        assert_eq!(texts.concat(), reply);
+        let client_ids: Vec<&str> = recorded[1..]
+            .iter()
+            .map(|(_, body)| body["msg"]["client_id"].as_str().unwrap())
+            .collect();
+        assert_ne!(client_ids[0], client_ids[1]);
+        assert!(client_ids[0].starts_with("microclaw-weixin:"));
+        for (_, body) in &recorded[1..] {
+            assert_eq!(body["msg"]["to_user_id"], "alice@im.wechat");
+            assert_eq!(body["msg"]["context_token"], "ctx-a");
+        }
+
+        // No typing indicator is shown now, so the next reply sends no cancel.
+        adapter
+            .send_reply("alice@im.wechat", "short", &ctx)
+            .await
+            .unwrap();
+        let recorded = take();
+        let endpoints: Vec<&str> = recorded.iter().map(|(endpoint, _)| *endpoint).collect();
+        assert_eq!(endpoints, ["sendmessage"]);
+
+        // A chunk passes its idempotency key to the platform as client_id.
+        adapter
+            .send_text_chunk("alice@im.wechat", "chunk", "delivery-9:1")
+            .await
+            .unwrap();
+        let recorded = take();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].1["msg"]["client_id"], "delivery-9:1");
+
+        handle.abort();
         let _ = fs::remove_dir_all(root);
     }
 }

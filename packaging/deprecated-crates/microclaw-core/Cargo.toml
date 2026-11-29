@@ -1,0 +1,30 @@
+# Final release of the pre-1.0 crate name `microclaw-core`. It only carries a deprecation notice
+# that points to the `microclaw` crate. Published once, by scripts/publish_deprecated_crates.sh,
+# after `microclaw` 1.0.0 is on crates.io. This directory is excluded from the workspace.
+[package]
+name = "microclaw-core"
+version = "0.32.0"
+edition = "2021"
+rust-version = "1.56"
+license = "MIT"
+authors = ["MicroClaw contributors"]
+description = "Deprecated: use the `microclaw` crate. Final release of the MicroClaw run protocol and shared types under its pre-1.0 name."
+homepage = "https://microclaw.ai"
+repository = "https://github.com/microclaw/microclaw"
+documentation = "https://docs.rs/microclaw"
+readme = "README.md"
+keywords = ["deprecated", "microclaw"]
+include = ["Cargo.toml", "README.md", "LICENSE", "src/lib.rs"]
+
+[badges]
+maintenance = { status = "deprecated" }
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+
+# Standalone: not a member of the repository workspace. The root manifest also lists this
+# directory under `exclude`, but with a root package (`members = ["."]`) cargo only honours
+# this table.
+[workspace]

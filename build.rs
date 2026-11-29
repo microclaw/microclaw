@@ -38,6 +38,9 @@ fn ensure_web_assets() {
     let skip_web_build = env::var_os("MICROCLAW_SKIP_WEB_BUILD").is_some();
 
     if skip_web_build {
+        // The bundle was built outside this script (CI, `npm run build`), so a
+        // change to it must refresh the copy embedded in the binary.
+        println!("cargo:rerun-if-changed=web/dist");
         if !has_required_web_assets(source_dist) {
             panic!(
                 "web assets are missing, but MICROCLAW_SKIP_WEB_BUILD is set; \

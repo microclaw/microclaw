@@ -1,0 +1,480 @@
+/* Buttons, inputs, badges, notices, cards, disclosures. */
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+  min-width: 0;
+}
+
+.row.wrap {
+  flex-wrap: wrap;
+}
+
+.row.between {
+  justify-content: space-between;
+}
+
+.row.end {
+  justify-content: flex-end;
+}
+
+.stack {
+  display: grid;
+  gap: var(--pad);
+}
+
+.grid {
+  display: grid;
+  gap: var(--pad);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (min-width: 720px) {
+  .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* --- buttons --- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: var(--control);
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: ButtonFace;
+  color: ButtonText;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.btn:hover:not(:disabled) {
+  background: color-mix(in srgb, CanvasText 8%, ButtonFace);
+}
+
+.btn:active:not(:disabled) {
+  background: color-mix(in srgb, CanvasText 14%, ButtonFace);
+}
+
+.btn:disabled {
+  color: GrayText;
+  cursor: default;
+}
+
+.btn-primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 88%, CanvasText);
+}
+
+.btn-primary:active:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 78%, CanvasText);
+}
+
+.btn-primary:disabled {
+  border-color: var(--border);
+  background: var(--surface-2);
+}
+
+.btn-danger {
+  color: var(--danger);
+}
+
+.btn-ghost {
+  border-color: transparent;
+  background: transparent;
+  color: inherit;
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.btn-ghost:active:not(:disabled) {
+  background: var(--pressed);
+}
+
+.btn-small {
+  font-size: var(--text-small);
+  padding: 0 10px;
+}
+
+.btn-icon {
+  width: var(--control);
+  padding: 0;
+  flex: none;
+}
+
+/* --- fields --- */
+.field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  align-content: start;
+}
+
+.field > label {
+  font-size: var(--text-small);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.help {
+  color: var(--fg-muted);
+  font-size: var(--text-small);
+  font-weight: 400;
+}
+
+.input {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--control);
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: Field;
+  color: FieldText;
+  font-size: var(--text-input);
+}
+
+.input::placeholder,
+textarea::placeholder {
+  color: GrayText;
+}
+
+.input:disabled {
+  color: GrayText;
+}
+
+.input-inline {
+  width: auto;
+}
+
+.code-large {
+  font-size: 20px;
+  letter-spacing: 0.2em;
+}
+
+.switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pad);
+  min-height: var(--control);
+  cursor: pointer;
+}
+
+.switch-text {
+  display: grid;
+  min-width: 0;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.switch input {
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 40px;
+  height: 24px;
+  margin: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--surface-2);
+  cursor: pointer;
+}
+
+.switch input::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--fg-muted);
+  transition: transform 0.12s;
+}
+
+.switch input:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.switch input:checked::after {
+  transform: translateX(16px);
+  background: var(--on-accent);
+}
+
+/* --- badges and notices --- */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--fg-muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.notice {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+}
+
+.tone-accent {
+  --tone: var(--accent);
+}
+
+.tone-ok {
+  --tone: var(--ok);
+}
+
+.tone-warn {
+  --tone: var(--warn);
+}
+
+.tone-danger {
+  --tone: var(--danger);
+}
+
+.badge[class*='tone-'],
+.notice[class*='tone-'] {
+  border-color: color-mix(in srgb, var(--tone) 45%, transparent);
+  color: var(--tone);
+}
+
+.notice[class*='tone-'] {
+  background: color-mix(in srgb, var(--tone) 9%, Canvas);
+  color: var(--fg);
+  border-left: 3px solid var(--tone);
+}
+
+/* --- cards --- */
+.card {
+  display: grid;
+  gap: var(--pad);
+  padding: var(--pad);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  min-width: 0;
+}
+
+.card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--gap);
+}
+
+.card-titles {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 12em;
+}
+
+.card-titles p {
+  font-size: var(--text-small);
+}
+
+.subcard {
+  display: grid;
+  gap: var(--pad);
+  padding: var(--pad);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  min-width: 0;
+}
+
+.list {
+  display: grid;
+  gap: var(--gap);
+}
+
+.list:empty {
+  display: none;
+}
+
+.item,
+.task {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  min-width: 0;
+}
+
+.task-prompt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.runs {
+  display: grid;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.runs li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.run-summary {
+  flex: 1 1 100%;
+  overflow-wrap: anywhere;
+}
+
+.report {
+  max-height: 260px;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  font-size: 12px;
+}
+
+/* --- disclosure --- */
+.disclosure {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  min-width: 0;
+}
+
+.disclosure > summary,
+.steps > summary,
+.think > summary {
+  cursor: pointer;
+}
+
+.disclosure > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap);
+  min-height: var(--control);
+  padding: 0 var(--pad);
+  font-weight: 600;
+  list-style: none;
+}
+
+.disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.disclosure-title::before {
+  content: '›';
+  display: inline-block;
+  width: 1em;
+  margin-right: 4px;
+  text-align: center;
+  color: var(--fg-muted);
+  transition: transform 0.12s;
+}
+
+.disclosure[open] > summary .disclosure-title::before {
+  transform: rotate(90deg);
+}
+
+.disclosure-body {
+  display: grid;
+  gap: var(--pad);
+  padding: var(--pad);
+  border-top: 1px solid var(--border);
+}
+
+.steps {
+  font-size: var(--text-small);
+  color: var(--fg-muted);
+}
+
+.steps ol {
+  margin-top: 6px;
+  padding-left: 1.4em;
+  list-style: decimal;
+}
+
+/* --- key/value rows --- */
+.kv {
+  display: grid;
+  gap: 4px;
+  font-size: var(--text-small);
+}
+
+.kv-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: var(--gap);
+}
+
+.kv dt {
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+
+.kv dd {
+  overflow-wrap: anywhere;
+}
+
+/* --- tasks: forms, command text, run rows --- */
+textarea.input {
+  padding: 8px 10px;
+  resize: vertical;
+  line-height: 1.4;
+}
+
+.card-head > .row {
+  flex-wrap: wrap;
+}
+
+.task-command {
+  font-family: var(--mono);
+  font-size: var(--text-small);
+}
+
+.run-error {
+  color: var(--danger);
+}
+
+.approval-item {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.approval-item code {
+  overflow-wrap: anywhere;
+}

@@ -8,7 +8,13 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $BinName = 'microclaw.exe'
-$ApiUrl = "https://api.github.com/repos/$Repo/releases/latest"
+# $env:MICROCLAW_VERSION = '0.31.0' installs that release instead of the latest one.
+$PinnedVersion = if ($env:MICROCLAW_VERSION) { $env:MICROCLAW_VERSION.Trim().TrimStart('v') } else { '' }
+if ($PinnedVersion -and ($PinnedVersion -notmatch '^[0-9A-Za-z.+-]+$')) {
+  throw "MICROCLAW_VERSION is not a version: $($env:MICROCLAW_VERSION)"
+}
+$ApiUrl = if ($PinnedVersion) { "https://api.github.com/repos/$Repo/releases/tags/v$PinnedVersion" } else { "https://api.github.com/repos/$Repo/releases/latest" }
+$ReleaseLabel = if ($PinnedVersion) { "release v$PinnedVersion" } else { 'the latest GitHub release' }
 $skipRunFromEnv = $false
 if ($env:MICROCLAW_INSTALL_SKIP_RUN) {
   $skipRunFromEnv = @('1', 'true', 'yes') -contains $env:MICROCLAW_INSTALL_SKIP_RUN.Trim().ToLowerInvariant()
@@ -104,7 +110,7 @@ Write-Info "Installing microclaw for windows/$arch..."
 $release = Invoke-RestMethod -Uri $ApiUrl -Headers @{ 'User-Agent' = 'microclaw-install-script' }
 $assetUrl = Select-AssetUrl -release $release -arch $arch
 if (-not $assetUrl) {
-  throw "No prebuilt binary found for windows/$arch in the latest GitHub release."
+  throw "No prebuilt binary found for windows/$arch in $ReleaseLabel."
 }
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null

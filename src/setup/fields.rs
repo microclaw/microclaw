@@ -87,7 +87,8 @@ impl SetupApp {
 
     pub(crate) fn is_field_visible(&self, key: &str) -> bool {
         match key {
-            "WEB_HOOKS_TOKEN"
+            "WEB_PASSWORD"
+            | "WEB_HOOKS_TOKEN"
             | "WEB_HOOKS_DEFAULT_SESSION_KEY"
             | "WEB_HOOKS_ALLOW_REQUEST_SESSION_KEY"
             | "WEB_HOOKS_ALLOWED_SESSION_KEY_PREFIXES" => self.channel_enabled("web"),
@@ -140,10 +141,18 @@ impl SetupApp {
                     {
                         return false;
                     }
+                    let single = dynamic_channel_is_single_connection(ch);
                     if key == dynamic_bot_count_field_key(ch) {
-                        return true;
+                        return !single;
                     }
                     for slot in 1..=MAX_BOT_SLOTS {
+                        if single
+                            && (key == dynamic_slot_id_field_key(ch, slot)
+                                || key == dynamic_slot_enabled_field_key(ch, slot))
+                        {
+                            // One connection, no account id or per-account switch.
+                            return false;
+                        }
                         if key == dynamic_slot_id_field_key(ch, slot)
                             || key == dynamic_slot_enabled_field_key(ch, slot)
                             || key == dynamic_slot_soul_path_field_key(ch, slot)
@@ -380,6 +389,7 @@ impl SetupApp {
             "TELEGRAM_ACCOUNT_ID" | "DISCORD_ACCOUNT_ID" => default_account_id().to_string(),
             "TELEGRAM_BOT_TOKEN"
             | "BOT_USERNAME"
+            | "WEB_PASSWORD"
             | "WEB_HOOKS_TOKEN"
             | "WEB_HOOKS_ALLOWED_SESSION_KEY_PREFIXES"
             | "A2A_PUBLIC_BASE_URL"
@@ -529,6 +539,7 @@ impl SetupApp {
             | "SUBAGENTS_ACP_DEFAULT_TARGET"
             | "SUBAGENTS_ACP_TARGETS_JSON" => "Sub-agents",
             "ENABLED_CHANNELS"
+            | "WEB_PASSWORD"
             | "WEB_HOOKS_TOKEN"
             | "WEB_HOOKS_DEFAULT_SESSION_KEY"
             | "WEB_HOOKS_ALLOW_REQUEST_SESSION_KEY"
@@ -589,8 +600,12 @@ impl SetupApp {
                 "Comma-separated channel names to enable now. You can configure more later.",
                 "Example: web,feishu,telegram",
             ),
+            "WEB_PASSWORD" => (
+                "Operator password for the Web console (min 8 chars). Stored hashed in the database, not in the config file. Leave blank to keep the current password; the default password only works from this machine.",
+                "Example: a long passphrase",
+            ),
             "WEB_HOOKS_TOKEN" => (
-                "Bearer token used to authenticate /hooks/* and /api/hooks/* requests.",
+                "Bearer token used to authenticate /api/v1/hooks/* requests.",
                 "Example: my-hooks-secret",
             ),
             "WEB_HOOKS_DEFAULT_SESSION_KEY" => (
@@ -622,7 +637,7 @@ impl SetupApp {
                 "Example: Routes work to specialized agents",
             ),
             "A2A_SHARED_TOKENS" => (
-                "Inbound bearer tokens accepted by /api/a2a/message (csv/JSON array).",
+                "Inbound bearer tokens accepted by /api/v1/a2a/message (csv/JSON array).",
                 "Example: shared-a2a-token,backup-token",
             ),
             "A2A_PEERS_JSON" => (
@@ -850,6 +865,7 @@ impl SetupApp {
             _ if key == llm_provider_profiles_key() => ORDER_MODEL_BASE + 6,
             // 2) Channel (dynamic channel fields are placed in the branch above)
             "ENABLED_CHANNELS" => ORDER_CHANNEL_BASE,
+            "WEB_PASSWORD" => ORDER_CHANNEL_BASE + 1,
             "WEB_HOOKS_TOKEN" => ORDER_CHANNEL_BASE + 1,
             "WEB_HOOKS_DEFAULT_SESSION_KEY" => ORDER_CHANNEL_BASE + 2,
             "WEB_HOOKS_ALLOW_REQUEST_SESSION_KEY" => ORDER_CHANNEL_BASE + 3,

@@ -17,6 +17,8 @@ This project keeps `src/llm.rs` model-agnostic.
 - Keep runtime diagnostics explicit:
   - `agent_engine` iteration logs should include `tool_calls` when `stop_reason="tool_use"`.
   - If `stop_reason="tool_use"` but no tool calls are parsed, log a warning and end the turn safely.
+  - An error the provider describes in its error body is reported as `HTTP <status>: <detail>` (`provider_error_text`). The status is what `classify_run_error` uses to tell a terminal failure (401 bad key, 400 rejected request) from a retryable one.
+- Verify provider behaviour with `microclaw canary providers` (see `site/docs/provider-matrix.md`); fix a failing cell in the provider code, not in the harness.
 
 ## Why
 

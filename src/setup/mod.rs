@@ -25,12 +25,9 @@ use crate::codex_auth::{
 };
 use crate::config::{Config, LlmProviderProfile, SandboxBackend, SandboxMode};
 use crate::http_client::llm_user_agent;
-use microclaw_core::error::MicroClawError;
-use microclaw_core::text::floor_char_boundary;
+use microclaw::protocol::error::MicroClawError;
+use microclaw::protocol::text::floor_char_boundary;
 
-use crate::channels::{
-    dingtalk, email, feishu, imessage, irc, nostr, qq, signal, slack, weixin, whatsapp,
-};
 use crate::setup_def::{ChannelFieldDef, DynamicChannelDef};
 
 pub mod app;
@@ -47,10 +44,10 @@ pub mod validate;
 pub mod values;
 pub mod wizard;
 
-pub use microclaw_engine::setup::{
+pub use microclaw::engine::setup::{
     default_base_url_for_provider, provider_catalog, ProviderCatalogEntry,
 };
-pub(crate) use microclaw_engine::setup::{
+pub(crate) use microclaw::engine::setup::{
     default_model_for_provider, find_provider_preset, normalize_setup_provider_id,
     provider_display, provider_protocol, ProviderPreset, ProviderProtocol, PROVIDER_PRESETS,
 };

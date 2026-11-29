@@ -23,11 +23,10 @@ No other runtime dependencies. SQLite is bundled via `rusqlite`.
 
 ```
 crates/
-    microclaw-core/      # Shared error/types/text modules
-    microclaw-storage/   # SQLite + memory + usage reporting
-    microclaw-tools/     # Tool runtime primitives + sandbox
-    microclaw-channels/  # Channel abstraction boundary
-    microclaw-app/       # App support modules (logging/skills/transcribe)
+    microclaw/           # The one library crate (published as `microclaw`)
+        src/lib.rs       # Public embedding facade (+ runtime_api.rs)
+        src/protocol/    # Shared error/types/text modules, run protocol
+        src/engine/      # Agent loop, storage, tools, channels, runtime services
 
 src/
     main.rs              # CLI entrypoint
@@ -98,9 +97,9 @@ The same core loop is reused across adapters. Adding a new platform should prima
 | Type | Location | Description |
 |------|----------|-------------|
 | `AppState` | `runtime.rs` | Shared runtime state for all adapters |
-| `Database` | `microclaw_storage::db` | SQLite wrapper with `Mutex<Connection>` |
+| `Database` | `microclaw::engine::storage::db` | SQLite wrapper with `Mutex<Connection>` |
 | `ToolRegistry` | `tools/mod.rs` | Holds all `Box<dyn Tool>`, dispatches by name |
-| `Tool` trait | `microclaw_tools::runtime` | `name()`, `definition()`, `execute()` |
+| `Tool` trait | `microclaw::engine::tool_runtime::runtime` | `name()`, `definition()`, `execute()` |
 | `LlmProvider` | `llm.rs` | Provider abstraction for Anthropic and OpenAI-compatible APIs |
 | `MemoryManager` | `memory.rs` | AGENTS.md file memory reader/writer |
 
@@ -181,7 +180,7 @@ The same core loop is reused across adapters. Adding a new platform should prima
 use async_trait::async_trait;
 use serde_json::json;
 use crate::tools::{schema_object, Tool, ToolResult};
-use microclaw_core::llm_types::ToolDefinition;
+use microclaw::protocol::llm_types::ToolDefinition;
 
 pub struct MyTool;
 

@@ -23,7 +23,7 @@ cargo deny check advisories bans licenses
 
 ## Black-Box Functional Tests
 
-Since MicroClaw is a multi-platform bot with external dependencies (LLM APIs, Telegram/Discord/WhatsApp APIs, DuckDuckGo), many features require live interaction testing.
+Since MicroClaw is a multi-platform bot with external dependencies (LLM APIs, Telegram/Discord/Feishu APIs, DuckDuckGo), many features require live interaction testing.
 
 ### Prerequisites
 
@@ -373,22 +373,23 @@ Since MicroClaw is a multi-platform bot with external dependencies (LLM APIs, Te
 | 23.5 | /reset command | Send `/reset` | Discord chat session cleared |
 | 23.6 | /skills command | Send `/skills` | Lists available skills |
 | 23.7 | /archive command | Send `/archive` | Archives current session |
-| 23.8 | allowed_channels whitelist | Configure discord_allowed_channels | Only responds in allowed channels |
+| 23.8 | allowed_channels whitelist | Configure channels.discord.allowed_channels | Only responds in allowed channels |
 | 23.9 | Ignore other bots | Another bot sends a message | Bot does not respond |
 
 ---
 
-## 24. WhatsApp Platform
+## 24. Generic Webhook Channel
 
 | # | User Story | Steps | Expected |
 |---|-----------|-------|----------|
-| 24.1 | Webhook verification (valid) | GET `/webhook` with correct verify_token | Returns challenge |
-| 24.2 | Webhook verification (invalid) | GET `/webhook` with wrong verify_token | Rejected |
-| 24.3 | Text message processing | Send text via WhatsApp | Bot responds |
-| 24.4 | Non-text message | Send image/audio | Silently skipped, no crash |
-| 24.5 | /reset command | Send `/reset` | Session cleared |
-| 24.6 | Response splitting | Trigger long response | Split at 4096-char boundaries |
-| 24.7 | Send failure | WhatsApp API unreachable | Error logged; HTTP 200 still returned |
+| 24.1 | Inbound message | POST the documented body to `/api/v1/channels/webhook/<account>/messages` with the Bearer token | `202`; the reply is POSTed to `outbound_url` |
+| 24.2 | Wrong token | POST with a wrong or missing token | `401`; nothing is processed |
+| 24.3 | Duplicate | POST the same `message_id` twice | Second POST gets `202` and is dropped; one reply |
+| 24.4 | Slash command | POST `text: "/status"` | Command reply arrives at `outbound_url`; the agent does not run |
+| 24.5 | Group without mention | POST `chat_type: "group"` without `addressed` | Stored, not answered |
+| 24.6 | Outbound failure | Stop the bridge, send a message | Reply is queued in the outbox and delivered after the bridge is back |
+| 24.7 | Outbound command | Configure `outbound_command` | Command runs with `MICROCLAW_WEBHOOK_TEXT` / `MICROCLAW_WEBHOOK_CHAT_ID` |
+| 24.8 | Removed channel section | Add `channels.dingtalk` to the config | Load fails with a message naming the `webhook` channel |
 
 ---
 

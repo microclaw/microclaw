@@ -1,0 +1,19 @@
+# A MicroClaw 0.31.0 configuration, as the upgrade tests expect to find it.
+# No secrets: the API key and tokens are placeholders.
+llm_provider: "anthropic"
+api_key: "fixture-placeholder-key"
+model: "claude-sonnet-4-5"
+data_dir: "./microclaw.data"
+working_dir: "./microclaw.work"
+timezone: "Asia/Shanghai"
+web_host: "0.0.0.0"
+web_port: 10961
+web_auth_token: "fixture-legacy-token"
+bot_username: "fixture_bot"
+channels:
+  web:
+    enabled: true
+  dingtalk:
+    enabled: true
+    webhook_path: "/dingtalk/messages"
+    robot_webhook_url: "http://127.0.0.1:9/robot"

@@ -4,6 +4,44 @@
 
 Use this guide for rolling upgrades that may include schema/auth/hooks/session/metrics changes.
 
+### Server v1.0.0 (unreleased): upgrading from 0.31
+
+Step-by-step guide: [site/docs/upgrade-1.0.md](../../site/docs/upgrade-1.0.md)
+(published as <https://microclaw.org/docs/upgrade-1.0>). In short:
+
+- `microclaw upgrade --dry-run` lists what changes for your config and data
+  (exit 0 nothing, 1 action needed, 2 cannot upgrade); `--migrate` backs up
+  and applies the mechanical part; `--rollback` restores the backup.
+- Upgrades start from 0.31.0 (schema v44); older data directories are refused.
+- All HTTP routes moved under `/api/v1`: see
+  [the route map](../operations/api-v1-route-map.md).
+- Unknown config keys are errors; `timezone`, `web_auth_token` and
+  `channels.web.auth_token` are removed.
+- The default Web password works from loopback only.
+- Scheduled runs have recorded states and failure notices; `kind: exec` tasks.
+
+### SDK and products v1.0.0 (unreleased)
+
+The three public Rust crates are merged into one crate, `microclaw`.
+`microclaw-core`, `microclaw-engine`, and `microclaw-sdk` are deprecated.
+
+- Replace the dependency with
+  `microclaw = { version = "…", features = ["full"] }` (or
+  `default-features = false, features = ["minimal"]` for protocol types only;
+  that configuration compiles no engine dependency).
+- `use microclaw_sdk::…` becomes `use microclaw::…`;
+  `microclaw_core::…` becomes `microclaw::protocol::…`.
+- The Agent Engine is an internal module. Code that imported
+  `microclaw_engine::…` directly must move to the crate-root API. The
+  `server-internals` feature exposes the engine to the MicroClaw Server only
+  and is exempt from semver.
+- The Server's cargo package is now `microclaw-server` (binary still
+  `microclaw`): packagers pass `--package microclaw-server`.
+- Log targets follow the new module paths: engine logs are under
+  `microclaw::engine::…` (was `microclaw_engine::…`) and Server logs under
+  `microclaw_server::…` (was `microclaw::…`). `RUST_LOG=microclaw=debug`
+  still covers both; per-module `RUST_LOG` directives need the new prefix.
+
 ### SDK and products v0.10.0
 
 Server and the three public Rust crates move together to

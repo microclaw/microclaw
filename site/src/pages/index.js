@@ -7,7 +7,7 @@ import styles from './index.module.css';
 import {getHomeMessages} from '../home-i18n';
 
 const PATH_COMMANDS = {
-  sdk: 'cargo add microclaw-sdk --features full',
+  sdk: 'cargo add microclaw --features full',
   server: {
     macos: 'curl -fsSL https://microclaw.org/install.sh | bash',
     linux: 'curl -fsSL https://microclaw.org/install.sh | bash',

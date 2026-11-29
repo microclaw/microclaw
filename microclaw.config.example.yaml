@@ -1,5 +1,9 @@
 # MicroClaw configuration
 # Copy this file to microclaw.config.yaml and fill in the required values.
+
+# Config format version (1 = MicroClaw 1.x). Unknown keys are an error.
+version: 1
+
 # LLM provider (anthropic, openai-codex, ollama, openai, openrouter, deepseek, google, etc.)
 llm_provider: "anthropic"
 # API key for LLM provider (optional for ollama; openai-codex supports OAuth or api_key)
@@ -80,7 +84,7 @@ working_dir: "./tmp"
 high_risk_tool_user_confirmation_required: true
 working_dir_isolation: "chat"
 # IANA timezone for scheduling (e.g. "US/Eastern", "Europe/London")
-timezone: "UTC"
+# override_timezone: "UTC"   # default: the system timezone
 
 # Web-search backend used by the `web_search` and `deep_research` tools.
 # Defaults to DuckDuckGo (no API key). A backend selected without its
@@ -307,7 +311,8 @@ channels:
     # Live progress heartbeat during long agent turns (off by default).
     # First trigger sends a "⏳ Working…" message, later updates edit it in
     # place, and it flips to "✅ Done" when the turn finishes. Supported on
-    # telegram / discord / slack (same block shape under each channel).
+    # every channel that can edit a message: telegram, discord, slack, feishu
+    # (same block shape under each channel).
     # progress_updates:
     #   enabled: true
     #   groups: false                # also emit in group chats (default: private only)
@@ -338,22 +343,50 @@ channels:
   #   # webhook_path: "/feishu/events"
   #   # verification_token: ""
   #   # encrypt_key: ""
-  # whatsapp:
-  #   enabled: false
-  #   access_token: "EAA..."
-  #   phone_number_id: "1234567890"
-  #   webhook_verify_token: ""
-  #   webhook_path: "/whatsapp/webhook"
-  #   # Optional sender allowlist
-  #   # allowed_user_ids: ["15551234567"]
-  #   # Optional Graph API version override
-  #   # api_version: "v21.0"
+  #   topic_mode: false              # reply inside the thread of the inbound message
+  #   ack_reaction: false            # react to each inbound message as a read receipt
+  #   progress_updates:              # same shape as channels.telegram.progress_updates
+  #     enabled: true
+  # weixin:
+  #   enabled: false                 # log in with `microclaw weixin login`; see docs
+  #   # No message edit or buttons in the Weixin API: no progress heartbeat,
+  #   # approval prompts are plain text.
+  #
+  # Generic webhook channel: any other platform through a bridge you run.
+  # Inbound:  POST /api/v1/channels/webhook/<account>/messages  (Bearer token)
+  # Outbound: POST to outbound_url, or run outbound_command.
+  # Needs channels.web (the route is served by the web server).
+  # Protocol: https://microclaw.ai/docs/channel-setup-webhook
+  # webhook:
+  #   accounts:
+  #     dingtalk:
+  #       token: "a-long-random-secret"              # required
+  #       outbound_url: "http://127.0.0.1:9000/out"
+  #       # outbound_token: ""                       # Bearer token on outbound POSTs
+  #       # allowed_senders: []
+  #       # max_text_len: 2000
+  #     signal:
+  #       token: "another-secret"
+  #       # A list runs without a shell; the message arrives in
+  #       # MICROCLAW_WEBHOOK_TEXT / MICROCLAW_WEBHOOK_CHAT_ID and as JSON on stdin.
+  #       outbound_command: ["/usr/local/bin/send-signal"]
+  #
+  # IRC is experimental: it must be opted into and may change in a minor release.
+  # irc:
+  #   experimental: true
+  #   server: "irc.libera.chat"
+  #   nick: "microclaw"
+  #   channels: "#my-channel"
+  #
+  # Removed in 1.0.0: dingtalk, qq, whatsapp, signal, nostr, email, imessage.
+  # A section with one of those names fails at load; move it to
+  # channels.webhook.accounts.<name>.
 
 # Agent-to-agent HTTP integration (optional)
 # Exposes:
 # - /.well-known/agent.json
-# - /api/a2a/agent-card
-# - /api/a2a/message
+# - /api/v1/a2a/agent-card
+# - /api/v1/a2a/message
 # Built-in tools:
 # - a2a_list_peers
 # - a2a_send
@@ -545,3 +578,10 @@ web_session_idle_ttl_seconds: 300
 #     segment_pause_ms: 500        # silence inserted between segments
 #     # base_url: ""               # podcast-specific endpoint (falls back to media.tts.base_url)
 #     # api_key: ""                # podcast-specific key (falls back to media.tts.api_key)
+
+# Chat that receives scheduled-task failure notices when the task's own chat
+# cannot be reached. Default: the first control_chat_ids entry.
+# task_failure_fallback_chat_id: 123456789
+
+# Automatic pre-upgrade backups kept in <data_dir>/backups (newest N).
+upgrade_backup_keep: 3

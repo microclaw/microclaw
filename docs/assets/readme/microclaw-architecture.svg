@@ -41,7 +41,7 @@
   <text x="166" y="358" fill="#1D4ED8" font-size="21" font-family="Segoe UI, Arial, sans-serif">channel adapters</text>
 
   <rect x="420" y="214" width="330" height="212" rx="24" fill="#DCFCE7"/>
-  <text x="450" y="258" fill="#166534" font-size="30" font-weight="700" font-family="Segoe UI, Arial, sans-serif">microclaw-sdk</text>
+  <text x="450" y="258" fill="#166534" font-size="30" font-weight="700" font-family="Segoe UI, Arial, sans-serif">microclaw crate</text>
   <text x="450" y="294" fill="#15803D" font-size="20" font-family="Segoe UI, Arial, sans-serif">stable embedding facade</text>
   <text x="450" y="326" fill="#15803D" font-size="20" font-family="Segoe UI, Arial, sans-serif">AgentProfile + RunRequest</text>
   <text x="450" y="358" fill="#15803D" font-size="20" font-family="Segoe UI, Arial, sans-serif">minimal / standard / full</text>

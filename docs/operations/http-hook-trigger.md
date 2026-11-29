@@ -8,14 +8,12 @@ This feature is for external systems (webhooks, CI, cron scripts) that need to t
 
 ## Endpoints
 
-- `POST /hooks/agent`
-- `POST /api/hooks/agent` (alias)
-- `POST /hooks/wake`
-- `POST /api/hooks/wake` (alias)
+- `POST /api/v1/hooks/agent`
+- `POST /api/v1/hooks/wake`
 
 ## Auth
 
-`/hooks/*` endpoints use a dedicated token from `channels.web.hooks_token`.
+`/api/v1/hooks/*` endpoints use a dedicated token from `channels.web.hooks_token`.
 
 Supported headers:
 
@@ -42,7 +40,7 @@ channels:
 - If enabled, values can still be restricted by `hooks_allowed_session_key_prefixes`.
 - When no request `sessionKey` is provided, `hooks_default_session_key` is used.
 
-## `POST /hooks/agent`
+## `POST /api/v1/hooks/agent`
 
 OpenClaw-style payload compatibility:
 
@@ -62,9 +60,9 @@ Fields:
 
 Response:
 
-- `200` with async run payload (`run_id`), then consume `/api/stream`.
+- `200` with async run payload (`run_id`), then consume `/api/v1/runs/:run_id/events`.
 
-## `POST /hooks/wake`
+## `POST /api/v1/hooks/wake`
 
 Payload:
 
@@ -88,14 +86,14 @@ Behavior:
 ## Examples
 
 ```sh
-curl -sS http://127.0.0.1:10961/hooks/agent \
+curl -sS http://127.0.0.1:10961/api/v1/hooks/agent \
   -H "Authorization: Bearer $MICROCLAW_HOOKS_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"message":"Summarize inbox","name":"Email"}'
 ```
 
 ```sh
-curl -sS http://127.0.0.1:10961/hooks/wake \
+curl -sS http://127.0.0.1:10961/api/v1/hooks/wake \
   -H "Authorization: Bearer $MICROCLAW_HOOKS_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"text":"New email received","mode":"next-heartbeat"}'

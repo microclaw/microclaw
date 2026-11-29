@@ -11,7 +11,7 @@ use axum::{extract::State, http::HeaderMap, http::StatusCode, Json};
 use serde_json::json;
 
 use crate::web::{middleware::AuthScope, require_scope, WebState};
-use microclaw_engine::storage::db::call_blocking;
+use microclaw::engine::storage::db::call_blocking;
 
 pub async fn api_governance(
     headers: HeaderMap,
@@ -79,7 +79,7 @@ pub async fn api_governance(
         let contract_verdicts_24h = db.contract_verdict_counts_since(&since)?;
         let standing_approvals = db.list_runtime_meta_prefix("approved_tool:")?.len();
         let trust_report_last_sent = db.get_runtime_meta("trust_report_last_sent_at")?;
-        Ok::<_, microclaw_core::error::MicroClawError>((
+        Ok::<_, microclaw::protocol::error::MicroClawError>((
             (total, success),
             contract_tasks,
             dlq_pending,

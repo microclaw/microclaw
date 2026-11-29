@@ -30,14 +30,14 @@
   <a href="#文档">文档</a>
 </p>
 
-MicroClaw 是一个用 Rust 编写、可自行托管的智能体平台，两个产品共享同一套 Agent Engine。**MicroClaw Server**（`microclaw`）持续运行，承载聊天渠道、Web、API、调度和自动化；其他 Rust 应用可以通过 **`microclaw-sdk`** 使用同一套渠道无关 Agent Engine、工具、安全策略、记忆、技能和运行时事件。
+MicroClaw 是一个用 Rust 编写、可自行托管的智能体平台，两个产品共享同一套 Agent Engine。**MicroClaw Server**（`microclaw`）持续运行，承载聊天渠道、Web、API、调度和自动化；其他 Rust 应用可以通过 **`microclaw` crate**（MicroClaw SDK）使用同一套渠道无关 Agent Engine、工具、安全策略、记忆、技能和运行时事件。
 
 它面向的不只是一次问答，而是能够持续完成的工作：多步工具调用、可恢复会话、可靠投递、持久记忆、定时任务和受治理的扩展能力都运行在同一个系统中。
 
 | 使用入口 | 适用场景 | 当前支持 |
 |---|---|---|
 | MicroClaw Server | 常驻智能体、聊天渠道、Web/API、定时任务与远程自动化 | macOS、Linux 和 Windows |
-| `microclaw-sdk` | 在 Rust 应用中嵌入同一套 Agent Engine、Skills、事件、控制与 Worker | Rust 1.93+；提供 `minimal`、`standard`、`full` 与 `remote-worker` feature |
+| `microclaw` crate（SDK） | 在 Rust 应用中嵌入同一套 Agent Engine、Skills、事件、控制与 Worker | Rust 1.93+；提供 `minimal`、`runtime`、`standard`（默认）与 `full` feature |
 
 <p align="center">
   <img src="screenshots/screenshot1.png" alt="MicroClaw 对话界面" width="45%" />
@@ -76,7 +76,7 @@ microclaw start
 
 然后打开 [http://127.0.0.1:10961](http://127.0.0.1:10961)。
 
-最新发布版本为 **v0.31.0**（[版本下载](https://github.com/microclaw/microclaw/releases/tag/v0.31.0)），crates.io 上的 SDK crate 为 `0.31.0`。`main` 处于未发布的 v0.32.0：已移除 MicroClaw Code（`mccode`），并直接朝不兼容的 **1.0.0**（Server 与 Rust SDK）开发。详情见 [1.0.0 规划](docs/roadmap/v1.0.0-plan-cn.md)与[更新日志](CHANGELOG.md)。
+最新发布版本为 **v1.0.0**（[版本下载](https://github.com/microclaw/microclaw/releases/tag/v1.0.0)），这是第一个稳定版本，也是一次有意的不兼容升级：同一套 Agent Engine 上只有两个产品，Server 与 Rust 库；Rust 库合并为 crates.io 上的一个 crate [`microclaw`](https://crates.io/crates/microclaw) 1.0.0。HTTP API 统一到 `/api/v1`，所有渠道走同一条入站管线并新增通用 webhook 渠道，`microclaw upgrade` 支持 `--dry-run` / `--migrate` / `--rollback` 与自动备份，每次定时任务运行都有状态和失败通知，Web 控制台为手机重做，并移除了 MicroClaw Code。从 0.31 升级：先运行 `microclaw upgrade --dry-run`，再按[升级指南](https://microclaw.org/docs/upgrade-1.0)操作。详情见[更新日志](CHANGELOG.md)。
 
 Homebrew、Docker、源码构建、Linux 兼容性、升级和常驻服务安装请查看[快速上手指南](docs/getting-started.md)。
 
@@ -114,37 +114,43 @@ Homebrew、Docker、源码构建、Linux 兼容性、升级和常驻服务安装
   <img src="docs/assets/readme/microclaw-architecture.svg" alt="MicroClaw 架构概览" width="96%" />
 </p>
 
-Server 渠道适配器只负责输入转换和结果投递；嵌入式应用通过 `microclaw-sdk` 消费同一套运行时事件。两者都不维护独立的 agent loop，也不重复实现 provider 逻辑。
+Server 渠道适配器只负责输入转换和结果投递；嵌入式应用通过 `microclaw` crate 消费同一套运行时事件。两者都不维护独立的 agent loop，也不重复实现 provider 逻辑。
 
 ## 在 Rust 中嵌入 MicroClaw
 
-`microclaw-sdk` 把共享执行生命周期开放给其他 Rust 应用。它的 `full` preset 包含配置好的
+`microclaw` crate 把共享执行生命周期开放给其他 Rust 应用。默认的 `standard` feature 包含
 Agent Engine、Skills、工具、MCP、记忆、Hook、Subagent 和 Local Worker，但不会引入 Server、
 Web 控制台或具体渠道适配器。
 
 ```toml
 [dependencies]
-microclaw-sdk = { version = "0.32.0", features = ["full"] }
+microclaw = { version = "1.0.0" }
 ```
 
 ```rust
-use microclaw_sdk::{FullRuntimeConfig, MicroClaw};
+use microclaw::MicroClaw;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let config = FullRuntimeConfig::new("openai", "gpt-5", std::env::var("OPENAI_API_KEY")?);
-    let microclaw = MicroClaw::configure(config).build().await?;
+    let microclaw = MicroClaw::builder()
+        .provider("openai")
+        .model("gpt-5")
+        .api_key(std::env::var("OPENAI_API_KEY")?)
+        .data_dir("./agent-data")
+        .build()
+        .await?;
     let result = microclaw.agent("assistant").build()?.run("Plan this task").result().await?;
     println!("{}", result.final_text);
     Ok(())
 }
 ```
 
-通过 `MicroClaw::builder` 使用 YAML 配置，或通过 `MicroClaw::configure` 完全在代码中配置；随后可查看 Skill 目录、构建带有指定 Skills 的 Agent，
-然后消费有序运行时事件和最终 `RunResult`。可以直接参考能够编译的
-[`configured_skilled_agent`](crates/microclaw-sdk/examples/configured_skilled_agent.rs) 示例与
+`MicroClaw::builder()` 完全在代码中配置（不需要配置文件，也不读取环境变量）；
+`MicroClaw::builder_from_config_file` 从 YAML 配置开始。可以用 `Tool::builder` 注册自己的工具，
+查看 Skill 目录、构建带有指定 Skills 的 Agent，然后消费有序运行时事件和最终 `RunResult`。可以直接参考能够编译的
+[示例](crates/microclaw/examples)与
 [SDK 快速接入](site/docs/sdk-quickstart.md)、[核心概念](site/docs/sdk-concepts.md)、
-[Skills 指南](site/docs/sdk-skills.md)和 [Worker 指南](site/docs/sdk-workers.md)。公共 Rust 包已作为 `microclaw-core`、`microclaw-engine` 和 `microclaw-sdk` 发布到 crates.io。
+[自定义工具指南](site/docs/sdk-tools.md)、[Skills 指南](site/docs/sdk-skills.md)和 [Worker 指南](site/docs/sdk-workers.md)。自 1.0.0 起，公共 Rust 库在 crates.io 上只发布一个 crate：`microclaw`；0.x 时期的 `microclaw-core`、`microclaw-engine` 和 `microclaw-sdk`（最后发布版本为 `0.31.0`）已弃用，请改用它。
 
 ## 能力地图
 
@@ -154,12 +160,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | 连续性 | 会话恢复、上下文压缩、检查点、可靠投递、定时任务和取消 | [并发模型](docs/operations/concurrency-and-responsiveness.md)、[任务生命周期](docs/scheduled-task-lifecycle.md) |
 | 记忆与学习 | 文件和 SQLite 记忆、语义召回、时序知识图谱、经验凭证与受治理的技能演化 | [长期学习](docs/long-horizon-learning.md)、[Learning Foundry](docs/learning-foundry.md) |
 | 扩展 | 技能、Manifest 插件、Hook、MCP、ClawHub、A2A 与 ACP | [插件](docs/plugins/overview.md)、[MCP](docs/integrations/mcp.md)、[ClawHub](docs/clawhub/overview.md)、[A2A](docs/a2a.md) |
-| 交互入口 | Rust SDK、本地 Web UI、HTTP/SSE/WebSocket API、聊天渠道与智能体协议 | [SDK](crates/microclaw-sdk/README.md)、[Web UI](docs/operations/web-ui.md)、[HTTP 触发](docs/operations/http-hook-trigger.md)、[ACP](docs/operations/acp-stdio.md) |
+| 交互入口 | Rust SDK、本地 Web UI、HTTP/SSE/WebSocket API、聊天渠道与智能体协议 | [SDK](crates/microclaw/README.md)、[Web UI](docs/operations/web-ui.md)、[HTTP 触发](docs/operations/http-hook-trigger.md)、[ACP](docs/operations/acp-stdio.md) |
 | 安全与运维 | 工具确认、能力授权、Docker 沙箱、出口策略、凭证脱敏、指标、链路追踪与诊断 | [执行模型](docs/security/execution-model.md)、[安全运行时](docs/security/secure-runtime.md)、[运维手册](docs/operations/runbook.md) |
 
 ### 渠道与模型提供商
 
-运行时包含 Telegram、Discord、Slack、飞书/Lark、微信、钉钉、QQ、WhatsApp、Signal、IRC、Nostr、iMessage、电子邮件和 Web 等适配器。不同平台的可用性和设置要求有所不同。
+受支持的渠道：Telegram、Discord、Slack、飞书/Lark、微信、Web，以及一个通用 webhook 渠道（通过一个自己运行的小桥接程序接入其他任何平台）。IRC 为实验性渠道。各渠道的能力见[渠道能力矩阵](docs/generated/channel-capabilities.md)。
 
 Anthropic 使用原生 provider 通路。OpenAI、OpenAI Codex、OpenRouter、Ollama、Google、DeepSeek、本地推理服务等通过统一的 OpenAI-compatible 通路接入。当前 provider ID、协议、默认地址和模型请以[自动生成的 provider 矩阵](docs/generated/provider-matrix.md)为准。
 
@@ -184,7 +190,7 @@ MicroClaw Server 支持 macOS、Linux 和 Windows。
 | 需求 | 事实来源 |
 |---|---|
 | 安装、配置和运行 | [快速上手](docs/getting-started.md) |
-| 在 Rust 中嵌入 Agent Engine | [SDK 指南](crates/microclaw-sdk/README.md)与[可编译示例](crates/microclaw-sdk/examples/configured_skilled_agent.rs) |
+| 在 Rust 中嵌入 Agent Engine | [SDK 指南](crates/microclaw/README.md)与[可编译示例](crates/microclaw/examples/configured_skilled_agent.rs) |
 | 发布 Rust SDK crates | [Rust SDK 发布手册](docs/operations/rust-sdk-release.md) |
 | 查看常见示例 | [Cookbook](docs/cookbook.md) |
 | 查看所有内置工具 | [自动生成的工具目录](docs/generated/tools.md) |

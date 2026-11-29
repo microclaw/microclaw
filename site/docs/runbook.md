@@ -10,9 +10,9 @@ Use this page for quick operator triage. The full repository reference lives in 
 
 - `401 unauthorized`:
   - verify `Authorization: Bearer <api-key>` or the `mc_session` cookie
-  - inspect scopes with `GET /api/auth/api_keys`
+  - inspect scopes with `GET /api/v1/auth/api_keys`
 - Safety review:
-  - run `GET /api/config/self_check`
+  - run `GET /api/v1/config/self_check`
   - fix `severity: high` warnings first
 - Login throttling:
   - wait for the cooldown window and retry
@@ -40,9 +40,9 @@ MICROCLAW_GATEWAY_TOKEN=... microclaw gateway call sessions_send \
 
 ## Session controls
 
-- Session tree: `GET /api/sessions/tree`
-- Fork session: `POST /api/sessions/fork`
-- Delete session: Web API `POST /api/delete_session` or bridge `session_delete`
+- Session tree: `GET /api/v1/sessions/tree`
+- Fork session: `POST /api/v1/sessions/fork`
+- Delete session: Web API `POST /api/v1/sessions/delete` or bridge `session_delete`
 - Kill active run: bridge `sessions_kill`
 - Persist per-session label/settings:
   - `session_setLabel`
@@ -52,9 +52,9 @@ MICROCLAW_GATEWAY_TOKEN=... microclaw gateway call sessions_send \
 
 ## Metrics and SLOs
 
-- Snapshot: `GET /api/metrics`
-- History: `GET /api/metrics/history?minutes=60`
-- Summary/SLOs: `GET /api/metrics/summary`
+- Snapshot: `GET /api/v1/metrics`
+- History: `GET /api/v1/metrics/history?minutes=60`
+- Summary/SLOs: `GET /api/v1/metrics/summary`
 - OTLP gaps under burst traffic:
   - raise `otlp_queue_capacity`
   - review retry settings and endpoint reachability

@@ -1,19 +1,33 @@
-name: Publish Rust SDK Crates
+name: Publish Rust Library Crate
+
+# Publishes the one library crate, `microclaw` (crates/microclaw), from a release tag.
+# The Server package (`microclaw-server`) is never published. The three pre-1.0 crate
+# names are handled by the "Publish Deprecated Crate Notices" workflow.
+#
+# The CARGO_REGISTRY_TOKEN secret of the `crates-io` environment must be allowed to
+# publish the crate `microclaw` (scope `publish-update`; the crate already exists as a
+# 0.0.1 placeholder). A token scoped to the old crate names is refused with 403: see
+# docs/operations/rust-sdk-release.md.
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing SDK release tag (for example sdk-v0.4.0)'
+        description: 'Existing release tag (for example v1.0.0)'
         required: true
         type: string
       version:
-        description: 'Expected SDK crate version (for example 0.3.0)'
+        description: 'Expected crate version (for example 1.0.0)'
         required: true
         type: string
+      dry_run:
+        description: 'Run every check and package the crate, but upload nothing'
+        required: false
+        default: false
+        type: boolean
       confirm:
-        description: 'Type publish to release immutable crates.io versions'
-        required: true
+        description: 'Type publish to release an immutable crates.io version (not needed for a dry run)'
+        required: false
         type: string
 
 permissions:
@@ -34,46 +48,88 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.96.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: publish-library
       - name: Validate immutable release inputs
         env:
           EXPECTED_TAG: ${{ inputs.tag }}
           EXPECTED_VERSION: ${{ inputs.version }}
           CONFIRM: ${{ inputs.confirm }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          [[ "${CONFIRM}" == "publish" ]]
-          [[ "${EXPECTED_TAG}" =~ ^(sdk-)?v[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$ ]]
-          git fetch --force origin "refs/tags/${EXPECTED_TAG}:refs/tags/${EXPECTED_TAG}"
-          [[ "$(git rev-parse HEAD)" == "$(git rev-list -n 1 "refs/tags/${EXPECTED_TAG}")" ]]
-          actual_version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "microclaw-sdk") | .version')"
-          [[ "${actual_version}" == "${EXPECTED_VERSION}" ]]
-      - name: Detect published API baseline
-        id: baseline
-        run: |
-          if curl --fail --silent \
-            --user-agent "microclaw-release/0.1 (https://github.com/microclaw/microclaw)" \
-            "https://crates.io/api/v1/crates/microclaw-sdk" >/dev/null; then
-            echo "available=true" >> "${GITHUB_OUTPUT}"
-          else
-            echo "available=false" >> "${GITHUB_OUTPUT}"
-            echo "No published SDK baseline exists; this is the initial release."
+          if [[ "${DRY_RUN}" != "true" && "${CONFIRM}" != "publish" ]]; then
+            echo "::error::Type publish in the confirm input to publish an immutable version." >&2
+            exit 1
           fi
-      - name: Enforce public API compatibility
-        if: steps.baseline.outputs.available == 'true'
-        uses: obi1kenobi/cargo-semver-checks-action@v2
+          if [[ ! "${EXPECTED_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Not a release tag: ${EXPECTED_TAG}" >&2
+            exit 1
+          fi
+          if [[ "${EXPECTED_TAG}" != "v${EXPECTED_VERSION}" ]]; then
+            echo "::error::Tag ${EXPECTED_TAG} and version ${EXPECTED_VERSION} do not match." >&2
+            exit 1
+          fi
+          git fetch --force origin "refs/tags/${EXPECTED_TAG}:refs/tags/${EXPECTED_TAG}"
+          if [[ "$(git rev-parse HEAD)" != "$(git rev-list -n 1 "refs/tags/${EXPECTED_TAG}")" ]]; then
+            echo "::error::The checkout is not the commit of ${EXPECTED_TAG}." >&2
+            exit 1
+          fi
+          for package in microclaw microclaw-server; do
+            actual_version="$(cargo metadata --no-deps --format-version 1 \
+              | jq -r --arg package "${package}" '.packages[] | select(.name == $package) | .version')"
+            if [[ "${actual_version}" != "${EXPECTED_VERSION}" ]]; then
+              echo "::error::${package} is ${actual_version:-missing} at ${EXPECTED_TAG}; expected ${EXPECTED_VERSION}." >&2
+              exit 1
+            fi
+          done
+      - uses: taiki-e/install-action@v2
         with:
-          package: microclaw-core,microclaw-engine,microclaw-sdk
-          feature-group: all-features
-          rust-toolchain: 1.96.1
-      - name: Publish dependency-ordered crate set
+          tool: cargo-semver-checks
+      # Default features and `full`, never `server-internals` or `cli`. The baseline is the
+      # newest published `microclaw` >= 1.0.0; for the 1.0.0 release itself crates.io only
+      # has the empty 0.0.1 placeholder, so the script reports that and passes.
+      - name: Enforce public API compatibility
+        run: scripts/ci/check_sdk_semver.sh
+      # Package contents, feature hygiene, a build of the packaged crate outside the
+      # workspace and the docs.rs feature set with `-D warnings`.
+      - name: Publication preflight
+        run: scripts/publish_sdk_crates.sh --check
+      # The scratch application that will verify the registry release, built first against
+      # the archive that is about to be uploaded: all four presets.
+      - name: Build the consumer against the packaged archive
+        run: |
+          scripts/ci/check_sdk_registry_release.sh "${{ inputs.version }}" \
+            --package-dir "target/package/microclaw-${{ inputs.version }}"
+      - name: Publish the microclaw crate
+        if: ${{ !inputs.dry_run }}
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: |
-          # A retry of an immutable older tag must still use the current release
-          # runner. Crate sources remain checked out at and packaged from the tag.
-          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
-          git show "${GITHUB_SHA}:scripts/publish_sdk_crates.sh" > /tmp/publish_sdk_crates.sh
-          chmod +x /tmp/publish_sdk_crates.sh
-          /tmp/publish_sdk_crates.sh --execute
-      - name: Verify published SDK from crates.io
+        run: scripts/publish_sdk_crates.sh --execute
+      - name: Verify the published crate from crates.io
+        if: ${{ !inputs.dry_run }}
         run: scripts/ci/check_sdk_registry_release.sh "${{ inputs.version }}"
+      - name: Report the docs.rs build
+        if: ${{ !inputs.dry_run }}
+        continue-on-error: true
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          # docs.rs builds asynchronously and can take a while; this only reports.
+          for _ in $(seq 1 30); do
+            status="$(curl --silent --location --max-time 20 \
+              --user-agent "microclaw-release/1.0 (https://github.com/microclaw/microclaw)" \
+              "https://docs.rs/crate/microclaw/${VERSION}/status.json" \
+              | jq -r '.doc_status // empty' 2>/dev/null || true)"
+            if [[ "${status}" == "true" ]]; then
+              echo "docs.rs has built https://docs.rs/microclaw/${VERSION}"
+              exit 0
+            fi
+            if [[ "${status}" == "false" ]]; then
+              echo "::warning::docs.rs reports a failed build: https://docs.rs/crate/microclaw/${VERSION}/builds"
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "::warning::docs.rs has not finished yet: https://docs.rs/crate/microclaw/${VERSION}/builds"

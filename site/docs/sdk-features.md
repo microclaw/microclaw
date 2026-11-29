@@ -1,77 +1,92 @@
 ---
 id: sdk-features
-title: Features and crate boundaries
-description: Select a MicroClaw SDK feature preset and understand the supported crate boundaries.
+title: Features and dependency weight
+description: Select a MicroClaw library feature preset and understand what each one compiles.
 ---
 
-# Features and crate boundaries
+# Features and dependency weight
 
-Most applications should depend only on `microclaw-sdk`. Its feature presets
-control how much implementation enters the dependency graph while preserving
-the same public run protocol.
+Applications depend on one crate, `microclaw`. Its cargo features control how
+much implementation enters the dependency graph while preserving the same
+public run protocol.
+
+## Presets
+
+| Preset | Contains | Crates in the tree | Clean debug build |
+|---|---|---|---|
+| `minimal` | Protocol types only (`microclaw::protocol`, re-exported at the crate root) | 20 | 3 s |
+| `runtime` | `minimal` + `Runtime`, `RunExecutor`, Agent and Run handles, `LocalWorker`, `RemoteWorker` | 29 | 3 s |
+| `standard` (default) | `runtime` + the Agent Engine: `MicroClaw::builder()`, providers, tools, sessions, Skills, MCP, approvals, checkpoints, shell sandbox | 208 | 26 s |
+| `full` | `standard` + `remote-worker` + `document-tools` + `otel` + `acp` | 481 | 45 s |
+
+The numbers were measured for 1.0.0 on a 12-core Apple-silicon Mac with
+`cargo build` from an empty target directory, and with
+`cargo tree -e normal --prefix none | sort -u | wc -l`. CI fails when the
+`standard` tree grows past its recorded bound, and when the Agent Engine,
+Tokio, Reqwest, SQLite, Typst or OpenTelemetry appear in the `minimal` tree.
 
 ## Feature recipes
 
-### Complete embedded Agent Engine
+### The Agent Engine (default)
 
 ```toml
-microclaw-sdk = { version = "0.32.0", features = ["full"] }
+microclaw = { version = "1.0.0" }
 ```
 
-Use this for providers, tools, memory, Skills, MCP, hooks, Subagents, and Worker
-transport in one host.
+Providers, built-in and custom tools, memory, Skills, MCP, hooks, sub-agents,
+sessions and the shell sandbox.
 
-### Protocol-only integration
+### Protocol only
 
 ```toml
-microclaw-sdk = {
-  version = "0.32.0",
-  default-features = false,
-  features = ["minimal"]
-}
+microclaw = { version = "1.0.0", default-features = false, features = ["minimal"] }
 ```
 
-Use the stable request, result, event, control, and Worker wire contracts without
-pulling `microclaw-engine` into the dependency graph. Add `standard` when the host
-also needs `Runtime`, `Agent`, and `RunExecutor`.
+The request, result, event, control, and Worker wire types, with no async
+runtime. `Runtime`, `Agent`, and `RunExecutor` are **not** part of `minimal`;
+add `runtime` for them.
 
-The `minimal` graph excludes the Agent Engine, Reqwest, SQLite, Tokio, Typst, and
-OpenTelemetry. The `standard` graph also excludes the Typst/PDF renderer; `full`
-enables the Engine's `document-tools` feature.
-
-### Runtime plus remote Worker transport
+### Your own executor, with a remote Worker transport
 
 ```toml
-microclaw-sdk = {
-  version = "0.32.0",
-  default-features = false,
-  features = ["standard", "remote-worker"]
-}
+microclaw = { version = "1.0.0", default-features = false, features = ["runtime", "remote-worker"] }
 ```
 
-Use this for a control-plane application that submits work to another process.
+For a control-plane application that submits work to another process, or a
+host that implements `RunExecutor` itself. Tokio is the only heavy dependency.
 
-## Published crate topology
+## Optional features
 
-The crates.io release exposes three supported layers:
+| Feature | Adds | In `full` |
+|---|---|---|
+| `remote-worker` | `WebSocketWorkerTransport` and `WorkerHost` (`tokio-tungstenite`, `rustls`) | yes |
+| `document-tools` | The `render_pdf` tool (Typst) | yes |
+| `otel` | OTLP export of traces, metrics and logs, configured in the `observability` section of a configuration file | yes |
+| `acp` | Sub-agents that run an external Agent Client Protocol agent | yes |
+| `sqlite-vec` | Vector search for memory | no |
+| `journald` | Logging to the systemd journal | no |
+| `test-support` | `microclaw::testing::ScriptedModel`, a scripted model for tests | no |
 
-| Crate | Responsibility |
+Without `otel`, a configured `observability` section is ignored. Without
+`acp`, a sub-agent that targets an ACP runtime fails with a message naming the
+missing feature. Without `document-tools`, the `render_pdf` tool is not
+offered.
+
+## Not part of the public API
+
+The `server-internals` and `cli` features expose the Agent Engine modules and
+command-line parsers to the MicroClaw Server. They are exempt from semver and
+may change in any release; do not enable them in applications.
+
+## Crate layout
+
+| Module | Responsibility |
 |---|---|
-| `microclaw-core` | Stable run protocol, events, shared errors, and utilities |
-| `microclaw-engine` | Agent Engine, persistence, tools, channels, runtime, and Worker implementation |
-| `microclaw-sdk` | Supported application-facing facade |
+| crate root | The application-facing API: `MicroClaw`, `MicroClawBuilder`, `Tool`, `ToolGate`, `Agent`, `Runtime`, `Error`, data types |
+| `microclaw::protocol` | Serializable run protocol and events (always compiled) |
+| `microclaw::testing` | Test doubles (`test-support`) |
+| Agent Engine (internal) | Persistence, tools, providers, sandbox; compiled by `standard` and above, not nameable from outside |
 
-The remaining workspace crates are application packages. Prefer SDK re-exports
-unless you need the Engine's lower-level integration APIs.
-
-## Compatibility expectations
-
-- The workspace declares Rust 1.93 as its minimum supported Rust version.
-- Serialized Worker messages are guarded by `WORKER_PROTOCOL_VERSION`.
-- CI compiles standalone downstream consumers for `minimal`, `standard`, and
-  `full`.
-- The publication workflow checks public API compatibility against the previous
-  crates.io release once a baseline exists.
-
-Before upgrading, read the project [release policy](./release-policy) and
-[upgrade guide](./upgrade-guide).
+The 0.x crates `microclaw-core`, `microclaw-engine`, and `microclaw-sdk` are
+deprecated. See
+[Migrating from `microclaw-sdk` 0.31](./embedding-rust.md#migrating-from-microclaw-sdk-031).

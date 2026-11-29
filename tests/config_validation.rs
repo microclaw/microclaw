@@ -1,6 +1,6 @@
 //! Integration tests for configuration loading and validation.
 
-use microclaw::config::{Config, SystemPromptTimeDetail, WorkingDirIsolation};
+use microclaw_server::config::{Config, SystemPromptTimeDetail, WorkingDirIsolation};
 
 /// Helper to create a minimal valid config for testing.
 fn minimal_config() -> Config {
@@ -14,7 +14,7 @@ fn minimal_config() -> Config {
         provider_presets: std::collections::HashMap::new(),
         llm_providers: std::collections::HashMap::new(),
         llm_base_url: None,
-        llm_user_agent: microclaw::http_client::default_llm_user_agent(),
+        llm_user_agent: microclaw_server::http_client::default_llm_user_agent(),
         max_tokens: 8192,
         max_tool_iterations: 25,
         max_history_messages: 50,
@@ -30,16 +30,19 @@ fn minimal_config() -> Config {
         working_dir: "./tmp".into(),
         working_dir_isolation: WorkingDirIsolation::Chat,
         high_risk_tool_user_confirmation_required: true,
-        approval_channels: vec!["web".into(), "code".into()],
-        read_only_subagent_channels: vec!["code".into()],
+        approval_channels: vec!["web".into()],
+        read_only_subagent_channels: vec![],
         bash_dangerous_patterns: vec![],
-        rtk: microclaw::config::RtkConfig::default(),
-        sandbox: microclaw::config::SandboxConfig::default(),
+        rtk: microclaw_server::config::RtkConfig::default(),
+        sandbox: microclaw_server::config::SandboxConfig::default(),
         openai_api_key: None,
         override_timezone: None,
         timezone: "UTC".into(),
         allowed_groups: vec![],
+        version: None,
         control_chat_ids: vec![],
+        task_failure_fallback_chat_id: None,
+        upgrade_backup_keep: 3,
         max_session_messages: 40,
         diff_max_lines: 120,
         file_diffs_in_chat: true,
@@ -57,33 +60,34 @@ fn minimal_config() -> Config {
         extra_skills_dirs: Vec::new(),
         extra_mcp_configs: Vec::new(),
         tool_gate: Default::default(),
+        embedder: Default::default(),
         context_tools: false,
         detachable_foreground_commands: false,
         context_budget_hint: false,
         explore_tool: false,
-        self_recheck: microclaw::config::SelfRecheckConfig::default(),
+        self_recheck: microclaw_server::config::SelfRecheckConfig::default(),
         compact_keep_recent: 20,
         default_tool_timeout_secs: 30,
         tool_timeout_overrides: std::collections::HashMap::new(),
         default_mcp_request_timeout_secs: 120,
         compaction_timeout_secs: 180,
-        aux_models: microclaw::config::AuxModels::default(),
+        aux_models: microclaw_server::config::AuxModels::default(),
         fallback_model: None,
         discord_bot_token: None,
         discord_allowed_channels: vec![],
         discord_no_mention: false,
         allow_group_slash_without_mention: false,
         show_thinking: false,
-        subagents: microclaw::config::SubagentConfig::default(),
-        idle_checkin: microclaw::config::IdleCheckinConfig::default(),
-        heartbeat: microclaw::config::HeartbeatConfig::default(),
-        token_budget: microclaw::config::TokenBudgetConfig::default(),
-        alerts: microclaw::config::AlertsConfig::default(),
-        trust_report: microclaw::config::TrustReportConfig::default(),
-        user_message_language: microclaw::config::UserMessageLanguage::default(),
-        sleep_time: microclaw::config::SleepTimeConfig::default(),
-        interjection: microclaw::config::InterjectionConfig::default(),
-        a2a: microclaw::config::A2AConfig::default(),
+        subagents: microclaw_server::config::SubagentConfig::default(),
+        idle_checkin: microclaw_server::config::IdleCheckinConfig::default(),
+        heartbeat: microclaw_server::config::HeartbeatConfig::default(),
+        token_budget: microclaw_server::config::TokenBudgetConfig::default(),
+        alerts: microclaw_server::config::AlertsConfig::default(),
+        trust_report: microclaw_server::config::TrustReportConfig::default(),
+        user_message_language: microclaw_server::config::UserMessageLanguage::default(),
+        sleep_time: microclaw_server::config::SleepTimeConfig::default(),
+        interjection: microclaw_server::config::InterjectionConfig::default(),
+        a2a: microclaw_server::config::A2AConfig::default(),
         openai_compat_body_overrides: std::collections::HashMap::new(),
         openai_compat_body_overrides_by_provider: std::collections::HashMap::new(),
         openai_compat_body_overrides_by_model: std::collections::HashMap::new(),
@@ -96,13 +100,13 @@ fn minimal_config() -> Config {
         web_run_history_limit: 512,
         web_session_idle_ttl_seconds: 300,
         web_fetch_validation:
-            microclaw_engine::tool_runtime::web_content_validation::WebContentValidationConfig::default(),
-        web_fetch_url_validation: microclaw_engine::tool_runtime::web_fetch::WebFetchUrlValidationConfig::default(
+            microclaw::engine::tool_runtime::web_content_validation::WebContentValidationConfig::default(),
+        web_fetch_url_validation: microclaw::engine::tool_runtime::web_fetch::WebFetchUrlValidationConfig::default(
         ),
-        web_search: microclaw_engine::tool_runtime::web_search::SearchProviderConfig::default(),
-        output_guardrail: microclaw_core::redact::OutputGuardrailConfig::default(),
-        tool_policy: microclaw::tool_guardrails::ToolPolicyConfig::default(),
-        egress_policy: microclaw::config::EgressPolicyConfig::default(),
+        web_search: microclaw::engine::tool_runtime::web_search::SearchProviderConfig::default(),
+        output_guardrail: microclaw::protocol::redact::OutputGuardrailConfig::default(),
+        tool_policy: microclaw_server::tool_guardrails::ToolPolicyConfig::default(),
+        egress_policy: microclaw_server::config::EgressPolicyConfig::default(),
         model_prices: vec![],
         embedding_provider: None,
         embedding_api_key: None,
@@ -121,9 +125,9 @@ fn minimal_config() -> Config {
         context_max_chars: 8000,
         voice_round_trip: false,
         user_model_max_chars: 1500,
-        clawhub: microclaw::config::ClawHubConfig::default(),
-        plugins: microclaw::plugins::PluginsConfig::default(),
-        media: microclaw::config::MediaConfig::default(),
+        clawhub: microclaw_server::config::ClawHubConfig::default(),
+        plugins: microclaw_server::plugins::PluginsConfig::default(),
+        media: microclaw_server::config::MediaConfig::default(),
         openai_base_url: None,
         voice_provider: "openai".into(),
         voice_transcription_command: None,
@@ -238,7 +242,10 @@ fn test_yaml_roundtrip() {
     let config = minimal_config();
     let yaml = serde_yaml::to_string(&config).unwrap();
     let parsed: Config = serde_yaml::from_str(&yaml).unwrap();
-    assert_eq!(parsed.telegram_bot_token, config.telegram_bot_token);
+    // The 0.31 flat channel keys are read (from a file without `version`)
+    // but never written.
+    assert!(!yaml.contains("telegram_bot_token"), "{yaml}");
+    assert!(!yaml.contains("\nbot_username:"), "{yaml}");
     assert_eq!(parsed.api_key, config.api_key);
     assert_eq!(parsed.max_tokens, config.max_tokens);
     assert_eq!(parsed.timezone, "auto");
@@ -319,4 +326,19 @@ fn test_yaml_empty_string_fields() {
     assert_eq!(config.telegram_bot_token, "");
     assert_eq!(config.bot_username, "");
     assert_eq!(config.api_key, "");
+}
+
+#[test]
+fn example_config_has_version_and_only_known_keys() {
+    let text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("microclaw.config.example.yaml"),
+    )
+    .unwrap();
+    let raw: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
+    assert_eq!(
+        microclaw_server::config::config_file_version(&raw),
+        Ok(Some(microclaw_server::config::CONFIG_VERSION_CURRENT))
+    );
+    let issues = microclaw_server::config::config_key_issues(&raw);
+    assert!(issues.is_empty(), "{issues:?}");
 }

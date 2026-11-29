@@ -4,15 +4,369 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
-## Unreleased (1.0.0)
+## 1.0.0 - 2026-11-29
 
-0.32.0 was merged but never released; these changes ship in 1.0.0.
+The first stable release, and the one planned break from 0.31.0 (0.32.0 was
+merged but never released; its changes are part of this release). Upgrade
+with `microclaw upgrade --dry-run` and the guide at
+<https://microclaw.org/docs/upgrade-1.0>.
 
 MicroClaw Code is removed. MicroClaw now ships two products on one Agent
 Engine: the Server and the Rust SDK.
 
+### Changed
+
+- **HTTP API under `/api/v1`.** Every operator route moved to `/api/v1/…`;
+  the prefix only grows within 1.x. The side-by-side aliases are collapsed:
+  `/api/send` + `/api/chat` → `POST /api/v1/chat`, `/api/send_stream` +
+  `/api/chat_stream` → `POST /api/v1/chat/stream`, `/hooks/*` + `/api/hooks/*`
+  → `POST /api/v1/hooks/{agent,wake}`. `/api/stream?run_id=` is
+  `GET /api/v1/runs/:run_id/events`, `/api/run_status?run_id=` is
+  `GET /api/v1/runs/:run_id`, and `/api/history`, `/api/reset`,
+  `/api/delete_session`, `/api/learning_observability`,
+  `/api/memory_observability` moved into their resources. Unversioned
+  `/api/...` paths answer `410` with a JSON pointer to `/api/v1`. `/health`,
+  `/.well-known/agent.json`, static assets, channel webhooks and the
+  WebSocket gateway on `/` stay unversioned. Complete table:
+  `docs/operations/api-v1-route-map.md`; the registered routes are
+  snapshotted in `src/web/api_v1_routes.snapshot` and a test fails on any
+  unreviewed change.
+- **The default Web password works from this machine only.** `helloworld` is
+  still set on a new install, but a login with it is accepted only from a
+  loopback peer that carries no `X-Forwarded-For`, `Forwarded` or `X-Real-IP`
+  header; anything else gets `403` `default_password_local_only` with the
+  three ways to set a password: `microclaw web password <new>`, the setup
+  wizard (new "Web operator password" field), or `MICROCLAW_WEB_PASSWORD` in
+  the environment (applied at startup while no password of your own is
+  stored). A startup warning is logged when `web_host` is not loopback and no
+  password is set. A custom password behaves as before.
+- **Config has a version and unknown keys are errors.** `version: 1` marks a
+  1.0 config (written by the wizard and the example file; absent = 0.31-style,
+  still loadable). An unknown key, top-level or nested, fails the load and
+  `microclaw config check` with the key, its location and the closest valid
+  key. Removed 0.31 keys get a targeted message: `timezone` (use
+  `override_timezone`), `web_auth_token`, `channels.web.auth_token`, and a
+  channel `model` that names a provider preset (use `provider_preset`).
+- **Upgrades start from 0.31.0.** A data directory with a schema older than
+  the one 0.31.0 wrote (v44) is refused, untouched, with the command to
+  install 0.31.0 first; so is one written by a newer release.
+- **Scheduled tasks never fail silently.** Every run is recorded with exactly
+  one final `status` (`succeeded` / `failed`) and a `delivery_status`
+  (`none`, `pending`, `delivered`, `delivery_failed`), plus its token usage
+  (schema v45). A failed run, a run interrupted by a restart, and a reply
+  that exhausts the outbox retries produce a short notice in the task's chat
+  — the first failure at once, then at most one per hour with a count, then a
+  "recovered" notice — relayed to `task_failure_fallback_chat_id` (default:
+  the first control chat) when the task's chat is unreachable. A failed
+  completion contract is reported through that notice instead of posting the
+  annotated reply on every run.
+- **The 0.31 flat channel keys moved.** `telegram_bot_token`,
+  `bot_username`, `allowed_groups`, `discord_bot_token`,
+  `discord_allowed_channels`, `discord_no_mention`, `llm_providers` and a
+  channel-level `llm_provider` are read only from a file without `version`
+  (so an unmigrated 0.31 install keeps running) and are never written. A
+  `version: 1` file that has one fails to load with the replacement named
+  (`channels.telegram.*`, `channels.discord.*`, `channels.<name>.bot_username`,
+  `provider_presets`, `provider_preset`). `upgrade --dry-run` lists them
+  under `[config-keys]` and `upgrade --migrate` moves them, keeping comments;
+  the setup wizard, the Web console and `PUT /api/v1/config` use only the
+  nested form (the API answers `400` for a flat field and names the nested
+  one).
+- **Web console rebuilt as four pages** (Chat, Tasks, Channels & Model,
+  System), phone first with a bottom bar and a left rail from 1024px. The
+  13-tab settings dialog and the Usage, Governance and Learning panels are
+  gone (their APIs stay); dark and light only, following the system with a
+  remembered toggle; the theme-colour picker is removed. Tasks has an
+  approvals inbox (`interactive_approvals` runs, answered from any browser)
+  and creates, edits and deletes tasks, including direct-exec ones; Channels
+  & Model edits webhook accounts and IRC with its opt-in. A message sent
+  during a running turn is answered after it. `web/dist` shrank from
+  2.03 MB to 0.49 MB.
+- **`PUT /api/v1/config` semantics.** Nested keys are written in place
+  (adding one used to corrupt the file); an absent or masked (`"***"`) secret
+  keeps the stored value; `null` removes a key; ID lists accept strings and
+  are returned as strings so 64-bit IDs survive JavaScript.
+
+### Added
+
+- **`microclaw upgrade --dry-run | --migrate | --rollback | --list-backups`.**
+  The dry run reads the current config and data directory and lists, without
+  changing anything, removed/renamed/unknown config keys with their fixes,
+  channels that no longer exist, the schema migrations that would run,
+  a default password on a non-loopback bind, and the API change (exit 0
+  nothing to do, 1 action needed, 2 cannot upgrade; `--json`). Before any
+  schema migration or config rewrite — in `--migrate` and at a normal start —
+  the database (`VACUUM INTO`) and the config are backed up to
+  `<data_dir>/backups/<timestamp>-<from>-to-<to>/`; the newest
+  `upgrade_backup_keep` (3) are kept. `--rollback [<backup>]` restores one
+  after checking that the binary can open its schema and prints the install
+  command for the previous version (`MICROCLAW_VERSION=<v>` is new in the
+  install scripts). Guide: `site/docs/upgrade-1.0.md`.
+- **Direct-exec scheduled tasks.** `schedule_task` with `kind: "exec"` and a
+  `command` runs the command through the sandboxed shell tool path on
+  schedule and posts its output without calling the model (0 tokens).
+  Creating one is rated and gated like a `bash` call (approval channels,
+  tool policy, dangerous patterns); over HTTP it needs `operator.approvals`.
+- **Task and approval endpoints.** `POST /api/v1/tasks`,
+  `PATCH /api/v1/tasks/:id`, `DELETE /api/v1/tasks/:id`;
+  `GET /api/v1/approvals` and `POST /api/v1/approvals/:id` for streamed runs
+  started with `"interactive_approvals": true`.
+- **`upgrade --dry-run` shows the webhook account for a removed channel**,
+  built from that section's settings (token reference, outbound command,
+  sender list, old and new inbound path); secrets are not printed.
+- **`microclaw doctor` names the active shell sandbox** (Seatbelt,
+  bubblewrap, Landlock, Docker, Podman or none) and, on Windows, states that
+  there is no OS sandbox and lists the alternatives (Docker backend, approval
+  mode).
+
 ### Removed
 
+- **Pre-0.31 migrations.** The data-directory layout move (`groups/`,
+  `logs/`, `uploads/`, `skills/`) and the in-memory rewrite of a channel
+  `model` holding a preset alias are gone; the config keys `timezone`,
+  `web_auth_token` and `channels.web.auth_token` are no longer accepted.
+
+### Fixed
+
+- **Messages queued behind a running turn got no reply.** The rerun for a
+  message that arrived during a turn ran the agent and dropped its answer,
+  and the resumed session did not contain the queued message. The rerun now
+  goes through the same run-and-deliver path as any message, on every
+  channel, until the queue is empty.
+- **A split reply was resent from the start.** When a long reply failed part
+  way, the outbox retried the whole text, repeating the parts already
+  delivered. Each part is now its own outbox row and the retry resumes at
+  the part that failed, in order.
+- **The setup wizard's IRC section was not read.** It was written under
+  `channels.irc.accounts.<id>`, which the IRC adapter ignores; the wizard
+  now writes the documented flat layout with `experimental: true`.
+
+### Changed (crates)
+
+- **One library crate: `microclaw`.** `microclaw-core`, `microclaw-engine`
+  and `microclaw-sdk` are merged into the single crate `microclaw`
+  (`crates/microclaw`). Its crate root is the former `microclaw-sdk` API,
+  `microclaw::protocol` is the former `microclaw-core`, and the Agent Engine
+  is an internal module. Depend on `microclaw` and replace
+  `use microclaw_sdk::…` with `use microclaw::…` and `microclaw_core::…`
+  with `microclaw::protocol::…`. The presets `minimal`, `runtime`,
+  `standard` (default) and `full` are cargo features of that crate;
+  `default-features = false, features = ["minimal"]` compiles no engine
+  dependency. The engine modules are reachable only through the
+  `server-internals` feature, which exists for the MicroClaw Server and is
+  exempt from semver. The three old crates are deprecated. The library's
+  API changed for 1.0: see "Library (`microclaw` crate)" below.
+- **Server package renamed `microclaw-server`.** The root package (never
+  published) no longer shares the library's name; the binary is still
+  `microclaw`. Build scripts that pass `-p microclaw` / `--package microclaw`
+  for the Server must use `microclaw-server`.
+
+- **One inbound pipeline for every channel.** Receiving a message used to be
+  written out once per adapter. It is now `channels::inbound::process_inbound`:
+  duplicate and pre-start drops, slash commands, storage, group mention
+  gating, the turn queue, the typing indicator, the agent run, the progress
+  heartbeat, file-diff messages, approval buttons, reply delivery with the
+  outbox fallback and the queued-message rerun happen once, for all channels.
+  Adapters only translate platform events and implement outbound actions.
+  Behaviour changes that follow from sharing one path:
+  - slash commands are no longer answered in a Telegram group that is not in
+    `allowed_groups`, and command replies go to the topic they were sent in;
+  - Feishu, Weixin and IRC gain the turn queue, sub-agent focus routing and
+    the delivery outbox; a failed Feishu or IRC send is retried instead of
+    being recorded as delivered;
+  - Feishu and Weixin no longer store slash commands in chat history;
+  - Feishu's `show_progress` tool log is replaced by the shared heartbeat.
+- **Channel capabilities are declared.** Each channel declares what it can do
+  (edit message, buttons, files, threads, reply quote, typing, pin,
+  idempotent send, text limit). Progress updates, approval buttons and diff
+  messages are driven by those declarations, and the published
+  [capability matrix](docs/generated/channel-capabilities.md) is generated
+  from them.
+- **Feishu matches Telegram.** Feishu gains the progress heartbeat (message
+  update), approval buttons (interactive card and the `card.action.trigger`
+  callback), file-diff messages, reply quotes, pinning and idempotent sends.
+  In webhook mode a configured `verification_token` is now checked on every
+  event, not only on the URL challenge. Subscribe the app to the card action
+  callback to use the buttons.
+- **Weixin** declares what its API lacks: no message edit (no heartbeat) and
+  no buttons (approval prompts stay text). Diff messages work.
+- **Channel tiers.** Supported: Telegram, Discord, Slack, Feishu, Weixin, Web
+  and the generic webhook channel. IRC is experimental and must be opted into
+  with `channels.irc.experimental: true`; without it the Server refuses to
+  start.
+- **A cargo feature per channel** on the Server package (`channel-telegram`,
+  `channel-discord`, `channel-slack`, `channel-feishu`, `channel-weixin`,
+  `channel-webhook`, `channel-irc`), all on by default. `teloxide` and
+  `serenity` are only compiled with their channel. A config that enables a
+  channel the build lacks fails at startup.
+
+### Added
+
+- **Generic webhook channel** (`channels.webhook.accounts.<name>`): a
+  documented protocol for a custom bridge. Inbound
+  `POST /api/v1/channels/webhook/<name>/messages` with a required token;
+  outbound `POST` to a URL or a command that receives the message in its
+  environment and on stdin. See `site/docs/channel-setup-webhook.md`.
+- **Inbound contract tests**: one harness runs every channel's translation
+  through the pipeline against a recording adapter.
+
+### Library (`microclaw` crate)
+
+1.0.0 is the library's one planned break. The public surface is now owned by
+the facade: no Agent Engine type is nameable without `server-internals`, and
+the full list of what 1.0 commits to is in
+`docs/operations/sdk-public-api-1.0.md` (660 public items with `full` and
+`test-support`; the 0.32 tree exposed 579 with `full`, 125 of them defined
+inside engine modules and 84 in helper modules that are no longer public).
+
+#### Added
+
+- **Custom tools.** `Tool::builder(name).description(…).parameters(schema)
+  .risk(…).read_only(…).timeout(…).handler(|args, ctx| async { … })`, or
+  `typed_handler` for a `serde::Deserialize` argument type, registered with
+  `MicroClawBuilder::tool`. Arguments are validated against the JSON schema
+  before the handler runs. Invalid arguments, handler errors, panics and
+  timeouts are returned to the model as tool errors (`invalid_arguments`,
+  `tool_error`, `tool_panicked`, `tool_timeout`) and the run continues. The
+  risk level feeds the approval policy and the tool policy, the `ToolGate`
+  sees custom tools, and a name that clashes with a built-in, MCP or plugin
+  tool is rejected by `build()`.
+- **Per-agent tool lists.** `AgentBuilder::allow_tools` / `deny_tools`
+  (`AgentProfile::allowed_tools` / `denied_tools`), enforced at the catalog
+  and at the call.
+- **Configuration in code.** `MicroClaw::builder()` takes provider, model,
+  key, base URL, storage (`data_dir` or `temporary_storage`), working
+  directory and layout, tool limits (`allow_tools`, `deny_tools`,
+  `max_tool_risk`), approvals, sub-agent access, shell sandbox, context
+  settings, Skills directory, plugin sources, MCP servers (`McpServer::stdio`
+  / `http`), iteration and time limits (`max_tool_iterations`,
+  `tool_timeout`, `mcp_request_timeout`, `run_timeout`). It reads no file and
+  no environment variable; only `builder_from_environment` does.
+- **`ApprovalMode` and `SubagentAccess`.** The host chooses when tool calls
+  wait for a person and what sub-agents may do, for its own caller channel.
+- **`runtime` feature.** `Runtime`, `RunExecutor`, Agent and Run handles and
+  Workers without the Agent Engine (29 crates instead of 208).
+- **`microclaw::testing::ScriptedModel`** (feature `test-support`): a model
+  that answers from a script, for tests without a network.
+- `MicroClaw::sandbox_backend`, `available_sandbox`, `tool_names`,
+  `caller_channel`, `shutdown`; `Agent::run_in_session`;
+  `RunRequest::session` / `with_metadata`; `image_metadata`;
+  `RuntimeError::new`; `AgentProfile::new`; `microclaw::async_trait`.
+- Eight new examples (custom tool, event streaming, approvals, cancellation,
+  workspace and sandbox, axum service, sessions, checkpoints) and 41
+  public-API tests under `crates/microclaw/tests`.
+
+#### Changed
+
+- **Errors are structured.** `SdkError` is replaced by `Error`, a
+  `#[non_exhaustive]` enum with `Configuration`, `Provider { status,
+  retryable, .. }`, `Tool`, `SandboxUnavailable`, `Storage`, `Cancelled`,
+  `Timeout`, `ApprovalDenied`, `InvalidRequest`, `SkillUnavailable`,
+  `Unavailable` and `Internal`, with `kind()`, `is_retryable()` and
+  `source()`. Failed runs are classified (`RuntimeErrorCode::Provider`,
+  `Storage`, `Configuration`) instead of always `Internal`, and a cancelled
+  run ends with `RunStatus::Cancelled` instead of `Completed` with a stop
+  notice.
+- **A requested sandbox is never dropped silently.** With
+  `ShellSandbox::workspace_write()` on a machine without an OS sandbox,
+  `build()` returns `Error::SandboxUnavailable`. `allow_unsandboxed_fallback(true)`
+  is the explicit opt-in, and `sandbox_backend()` reports what is active.
+- **`.workspace(path)` is a documented preset** of nine settings, each with
+  its own setter (`working_dir`, `working_dir_layout`, `checkpoints`,
+  `max_session_messages`, `compact_keep_recent_tokens`, `tool_result_limit`,
+  `explore_tool`, `context_budget_hint`, `detachable_commands`).
+- **No caller channel is special.** The engine defaults no longer treat a
+  channel named `code` as interactive-approval and read-only-sub-agent:
+  `approval_channels` defaults to `["web"]` and
+  `read_only_subagent_channels` to none. A runtime configured in code asks
+  before high-risk tools on its own channel by default. Server behaviour for
+  `web` and control chats is unchanged; a Server configuration that relied
+  on a channel literally named `code` must list it explicitly.
+- **Presets have real weight differences.** `standard` (default) is now the
+  Agent Engine and no longer compiles OpenTelemetry, ACP, Typst, the
+  WebSocket Worker transport, clap, or the unused `qrcode`, `md5`, `prost`
+  and `native-tls` dependencies: 208 crates instead of 298. They are
+  optional features (`otel`, `acp`, `document-tools`, `remote-worker`);
+  `full` enables all four. Measured clean debug builds and tree sizes are in
+  `site/docs/sdk-features.md`; CI bounds the `minimal`, `runtime` and
+  `standard` trees.
+- Protocol enums and structs that will grow (`RuntimeEvent`, `RunStatus`,
+  `RuntimeErrorCode`, `ToolPolicy`, `RuntimeControl`, `AgentProfile`,
+  `RunRequest`, `RunResult`, `RuntimeError`, Worker types, …) and the
+  facade's data types are `#[non_exhaustive]`.
+- `Config::for_embedded` no longer toggles `web_enabled` to pass Server
+  validation: embedded validation does not require a delivery channel.
+- Manual compaction (`compact_session`) keeps the last assistant reply.
+
+#### Removed
+
+- `SdkError`, `SdkErrorCode`, `FullRuntimeConfig`, `MicroClaw::configure`,
+  `MicroClawBuilder::from_config_file` / `from_environment` /
+  `from_runtime_config`, `compact_session_with`, `local_sandbox`, the
+  `ShellSandbox` enum variants, and the public
+  `microclaw::protocol::{diff, error, injection_scan, llm_types, redact,
+  text}` modules.
+
+#### Migrating from `microclaw-sdk` 0.31
+
+| 0.31 | 1.0 |
+|---|---|
+| `microclaw-sdk = { version = "0.31", features = ["full"] }` | `microclaw = "1"` (the default `standard` feature contains the Agent Engine) |
+| `microclaw-sdk` with `standard` and your own `RunExecutor` | `microclaw = { version = "1", default-features = false, features = ["runtime"] }` |
+| `microclaw-sdk` with `remote-worker` | `features = ["runtime", "remote-worker"]`, or `full` |
+| `microclaw-core` | `microclaw = { version = "1", default-features = false, features = ["minimal"] }` |
+| `microclaw-engine` | no replacement: the engine is internal |
+| `use microclaw_sdk::X` | `use microclaw::X` |
+| `use microclaw_core::run_protocol::X` / `runtime_event::X` | `use microclaw::X` (or `microclaw::protocol::…`) |
+| `microclaw_core::{error, llm_types, text, diff, redact, injection_scan}` | removed from the public API |
+| feature `standard` (`Runtime` + `RunExecutor`) | feature `runtime` |
+| feature `full` (the configured Agent Engine) | feature `standard` (default); `full` adds `remote-worker`, `document-tools`, `otel`, `acp` |
+| `MicroClaw::configure(FullRuntimeConfig::new(p, m, key).base_url(u))` | `MicroClaw::builder().provider(p).model(m).api_key(key).base_url(u)` plus `.data_dir(path)` or `.temporary_storage()` (storage is required) |
+| `FullRuntimeConfig` | removed |
+| `MicroClaw::builder(path)` | `MicroClaw::builder_from_config_file(path)` |
+| `MicroClawBuilder::from_config_file` / `from_environment` / `from_runtime_config` | `MicroClaw::builder_from_config_file` / `builder_from_environment` / `builder` |
+| `.compact_instructions(Option<String>)`, `.context_window(Option<usize>)`, `.project_agents_dir(Option<PathBuf>)`, `.summary_model(Option<String>)`, `.subagent_model(Option<String>)` | the same setters take the value directly |
+| `PluginSources { agents_dirs, skills_dirs, mcp_configs }` literal | `PluginSources::new().agents_dir(…).skills_dir(…).mcp_config(…)`; added to a configuration file's sources instead of replacing them |
+| `.workspace(path)` changed context settings only where the configuration still had defaults | always applies its nine documented settings; call individual setters afterwards to override |
+| `ShellSandbox::Off` | `ShellSandbox::off()` |
+| `ShellSandbox::WorkspaceWrite { network, writable_roots }` | `ShellSandbox::workspace_write().network(bool).writable_root(path)` |
+| sandbox silently off when the OS has none | `build()` returns `Error::SandboxUnavailable`; opt in with `.allow_unsandboxed_fallback(true)` |
+| `local_sandbox() -> Option<&'static str>` | `available_sandbox() -> SandboxBackend`; `MicroClaw::sandbox_backend()` |
+| caller channel `code` got in-run approvals and read-only sub-agents | `.approvals(ApprovalMode::HighRisk)` and `.subagents(SubagentAccess::ReadOnly)` on any channel |
+| high-risk tools ran without asking on other channels | a runtime configured in code asks before high-risk tools; `.approvals(ApprovalMode::Never)` restores the old behaviour |
+| `SdkError` | `Error`; `microclaw::Result<T>` |
+| `SdkErrorCode`, `SdkError::code()` | `ErrorKind`, `Error::kind()` |
+| `SdkError::retryable()` | `Error::is_retryable()` |
+| `SdkError::Configuration(String)` | `Error::Configuration { message, .. }` |
+| `SdkError::Initialization(String)` | `Error::Configuration`, `Error::Storage` or `Error::SandboxUnavailable` |
+| `SdkError::Runtime(String)` | `Error::InvalidRequest`, `Error::Unavailable`, `Error::Storage`, `Error::Provider` or `Error::Internal` |
+| `SdkError::EmptyAgentName` | `Error::InvalidRequest { .. }` |
+| `SdkError::SkillUnavailable(String)` | `Error::SkillUnavailable { name, .. }` |
+| `SdkError::SkillManagement(String)` | `Error::InvalidRequest { .. }` |
+| failed runs always had `RuntimeErrorCode::Internal` | `Provider` (with `retryable`), `Storage`, `Configuration`, `Tool` or `Internal` |
+| a cancelled run ended `Completed` with the text `Current run aborted.` | `RunStatus::Cancelled` with `RuntimeErrorCode::Cancelled` |
+| `compact_session(session, keep_recent) -> (usize, usize)`, `compact_session_with(session, keep_recent, focus)` | `compact_session(session, keep_recent, focus) -> SessionCompaction` |
+| `SessionCompaction::method: String` | `CompactionMethod` enum |
+| struct literals for `SkillSummary`, `Checkpoint`, `SessionUsage`, `ContextUsage`, `DelegatedTask`, … | `#[non_exhaustive]`: build `SkillSummary::new(name, description)`, read the others |
+| `AgentProfile { name, ..Default::default() }` | `AgentProfile::new(name)`, then set public fields |
+| `RunRequest { .. }` literal | `RunRequest::new(prompt).session(id).with_metadata(key, value)` |
+| `RuntimeError { code, message, retryable }` literal | `RuntimeError::new(code, message).with_retryable(bool)` |
+| `RuntimeCapabilities { streaming: true, .. }` literal | `let mut c = RuntimeCapabilities::default(); c.streaming = true;` |
+| `WorkerDescriptor { .. }` / `WorkerHealth { .. }` literals | `WorkerDescriptor::new(id, name)` / `WorkerHealth::new(id, status, observed_at)` |
+| `ExecutionResult { .. }` literal | `ExecutionResult::new(session, text)`, then set `metadata` |
+| exhaustive `match` on `RuntimeEvent`, `RunStatus`, `RuntimeErrorCode`, `ToolPolicy`, `RuntimeControl`, `WorkerCommand`, `WorkerFrame`, … | add a wildcard arm |
+| `ToolGateOutcome { decision, updated_input }` literal | `ToolGateOutcome::allow()` / `approve()` / `ask(reason)` / `deny(reason)` / `with(decision)`, `.with_updated_input(json)` |
+| default caller channel `embedded-app` | unchanged |
+
+### Removed
+
+- **DingTalk, QQ, WhatsApp, Signal, Nostr, Email and iMessage channels.** Six
+  were copies of one template (inbound webhook, outbound URL or shell
+  command) that never talked to the platform; move them to the generic
+  webhook channel. iMessage (outbound-only `osascript`) has no replacement. A
+  config that still has one of these sections (or `channels.matrix`, removed
+  in 0.28.0) fails at load with a message naming the `webhook` channel.
+  Migration: `site/docs/channel-setup-webhook.md`.
 - **MicroClaw Code (`mccode`).** The terminal coding agent
   (`apps/microclaw-code`, `crates/microclaw-code-core`), the macOS desktop
   app preview (`apps/microclaw-code-desktop`), the `mccode` release
@@ -32,9 +386,9 @@ Engine: the Server and the Rust SDK.
   `POST /api/runs/:run_id/cancel` stay as general Server API features.
 - Engine and SDK features first built for coding hosts stay: workspace tool
   policies, checkpoints, the embedder tool gate, the local OS sandbox,
-  `apply_patch`, background commands, token-based context compaction,
-  `plugin_sources` and the `code` caller channel. No public SDK API was
-  removed.
+  `apply_patch`, background commands, token-based context compaction and
+  `plugin_sources`. The special treatment of a caller channel named `code`
+  is gone (see below).
 
 ### Security
 

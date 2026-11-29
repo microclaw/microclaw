@@ -22,7 +22,7 @@
 
 rustPlatform.buildRustPackage (finalAttrs: {
   pname = "microclaw";
-  version = "0.30.0";
+  version = "1.0.0";
 
   __structuredAttrs = true;
 
@@ -40,7 +40,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
   # Only the Server binary is packaged.
   cargoBuildFlags = [
     "--package"
-    "microclaw"
+    "microclaw-server"
   ];
 
   npmDeps = fetchNpmDeps {

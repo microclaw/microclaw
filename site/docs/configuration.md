@@ -8,6 +8,8 @@ All configuration is via `microclaw.config.yaml`.
 
 For anti-drift defaults, use [Generated Config Defaults](./generated-config-defaults) and [Generated Provider Matrix](./generated-provider-matrix), produced from code by `scripts/generate_docs_artifacts.mjs`.
 
+Which providers were tested against a release, and how to test yours with your own key, is on the [Provider Regression Matrix](./provider-matrix) page (`microclaw canary providers`).
+
 ## Required
 
 | Key | Description |
@@ -444,7 +446,7 @@ Features:
 - safe `microclaw.config.yaml` write with backup in `microclaw.config.backups/` (latest 50 kept)
 - supports multi-account JSON editing (`channels.<name>.accounts`) for Telegram/Discord/dynamic channels
 - supports per-bot `soul_path` picker (Telegram + dynamic channels): choose from discovered `souls/*.md` or manual filename/path input
-- Web Settings panel supports the same per-bot `soul_path` picker and account editing path
+- the Web UI's **Channels & Model** page supports the same per-bot `soul_path` picker and account editing for Telegram, Discord, Slack, Feishu and Weixin
 
 Preset providers:
 - `openai`

@@ -3,7 +3,23 @@ set -euo pipefail
 
 REPO="${MICROCLAW_REPO:-microclaw/microclaw}"
 BIN_NAME="microclaw"
-API_URL="https://api.github.com/repos/${REPO}/releases/latest"
+# MICROCLAW_VERSION=0.31.0 installs that release instead of the latest one
+# (used to go back after `microclaw upgrade --rollback`).
+if [ -n "${MICROCLAW_VERSION:-}" ]; then
+  PINNED_VERSION="${MICROCLAW_VERSION#v}"
+  case "$PINNED_VERSION" in
+    *[!0-9A-Za-z.+-]*|"")
+      printf 'Error: MICROCLAW_VERSION is not a version: %s\n' "$MICROCLAW_VERSION" >&2
+      exit 1
+      ;;
+  esac
+  API_URL="https://api.github.com/repos/${REPO}/releases/tags/v${PINNED_VERSION}"
+  RELEASE_LABEL="release v${PINNED_VERSION}"
+else
+  PINNED_VERSION=""
+  API_URL="https://api.github.com/repos/${REPO}/releases/latest"
+  RELEASE_LABEL="the latest GitHub release"
+fi
 SKIP_RUN="${MICROCLAW_INSTALL_SKIP_RUN:-0}"
 
 log() {
@@ -24,6 +40,12 @@ Usage: install.sh [--skip-run]
 
 Options:
   --skip-run   Do not auto-run microclaw after install.
+
+Environment:
+  MICROCLAW_VERSION       Install this release (for example 1.0.0 or 0.31.0) instead of
+                          the latest one.
+  MICROCLAW_INSTALL_DIR   Directory to install the binary into.
+  MICROCLAW_REPO          GitHub repository to install from (default microclaw/microclaw).
 EOF
 }
 
@@ -238,10 +260,16 @@ main() {
   fi
 
   log "Installing ${BIN_NAME} for ${os}/${arch}..."
-  release_json="$(download_release_json)"
+  if ! release_json="$(download_release_json)"; then
+    err "Could not read ${RELEASE_LABEL} of ${REPO} (${API_URL})."
+    if [ -n "$PINNED_VERSION" ]; then
+      err "Check that v${PINNED_VERSION} exists: https://github.com/${REPO}/releases"
+    fi
+    exit 1
+  fi
   asset_url="$(extract_asset_url "$release_json" "$os" "$arch" || true)"
   if [ -z "$asset_url" ]; then
-    err "No prebuilt binary found for ${os}/${arch} in the latest GitHub release."
+    err "No prebuilt binary found for ${os}/${arch} in ${RELEASE_LABEL}."
     err "Use a separate install method instead:"
     err "  Homebrew (macOS): brew tap microclaw/tap && brew install microclaw"
     err "  Build from source: https://github.com/${REPO}"
@@ -286,4 +314,7 @@ main() {
   fi
 }
 
-main "$@"
+# MICROCLAW_INSTALL_SOURCE_ONLY=1 lets a test source this file for its functions.
+if [ "${MICROCLAW_INSTALL_SOURCE_ONLY:-0}" != "1" ]; then
+  main "$@"
+fi

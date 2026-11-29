@@ -8,7 +8,7 @@ pub(super) async fn api_send_stream(
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     metrics_http_inc(&state).await;
     let identity = require_scope(&state, &headers, AuthScope::Write).await?;
-    start_stream_run_internal(state, body, identity.actor, "/api/send_stream").await
+    start_stream_run_internal(state, body, identity.actor, "/api/v1/chat/stream").await
 }
 
 pub(super) async fn start_stream_run_with_actor(
@@ -503,8 +503,13 @@ async fn start_stream_run_internal(
 pub(super) async fn api_stream(
     headers: HeaderMap,
     State(state): State<WebState>,
-    Query(query): Query<StreamQuery>,
+    Path(run_id): Path<String>,
+    Query(params): Query<StreamQuery>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let query = StreamRun {
+        run_id,
+        last_event_id: params.last_event_id,
+    };
     metrics_http_inc(&state).await;
     let identity = require_scope(&state, &headers, AuthScope::Read).await?;
     let start = Instant::now();
@@ -527,7 +532,7 @@ pub(super) async fn api_stream(
     };
     info!(
         target: "web",
-        endpoint = "/api/stream",
+        endpoint = "/api/v1/runs/:run_id/events",
         run_id = %query.run_id,
         last_event_id = ?query.last_event_id,
         replay_count = replay.len(),
@@ -629,7 +634,7 @@ pub(super) async fn api_run_cancel(
     let (signalled, _) = chat_abort::abort_chat_run_by_id(&run_id, &session_key).await;
     let mut aborted_runs = 0;
     if let Ok(chat_id) = resolve_chat_id_for_session_key_read(&state, &session_key).await {
-        aborted_runs = microclaw_engine::run_control::abort_runs("web", chat_id).await;
+        aborted_runs = microclaw::engine::run_control::abort_runs("web", chat_id).await;
     }
     let aborted = signalled || aborted_runs > 0;
     audit_log(
@@ -644,7 +649,7 @@ pub(super) async fn api_run_cancel(
     .await;
     info!(
         target: "web",
-        endpoint = "/api/runs/:run_id/cancel",
+        endpoint = "/api/v1/runs/:run_id/cancel",
         run_id = %run_id,
         session_key = %session_key,
         aborted_count = aborted_runs,
@@ -658,8 +663,9 @@ pub(super) async fn api_run_cancel(
 pub(super) async fn api_run_status(
     headers: HeaderMap,
     State(state): State<WebState>,
-    Query(query): Query<RunStatusQuery>,
+    Path(run_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let query = RunStatusQuery { run_id };
     metrics_http_inc(&state).await;
     let identity = require_scope(&state, &headers, AuthScope::Read).await?;
     let (done, last_event_id) = match state

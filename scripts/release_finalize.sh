@@ -6,7 +6,14 @@ usage() {
 Usage:
   scripts/release_finalize.sh --repo-dir <path> --tap-dir <path> --tap-repo <owner/repo> \
     --formula-path <path> --github-repo <owner/repo> --new-version <version> --tag <tag> \
-    --tarball-name <name>
+    --tarball-name <name> [--dry-run]
+
+Updates the Homebrew tap formula for an existing release (and, when the tag does not
+exist yet, cuts the tag and the GitHub release first).
+
+  --dry-run   Needs the release to exist. Reads the release asset digests, clones the tap,
+              writes the formula and prints the resulting diff; waits for no CI, creates
+              and edits nothing on GitHub and pushes nothing.
 EOF
 }
 
@@ -51,7 +58,7 @@ wait_for_ci_success() {
   local timeout_seconds="${CI_WAIT_TIMEOUT_SECONDS:-6000}"
   local interval_seconds="${CI_WAIT_INTERVAL_SECONDS:-20}"
   local elapsed=0
-  local required_jobs_json='["Web And Docs Build (node 22)","Web And Docs Build (node 24)","Docker Build","Security Audit","Rust (ubuntu-latest)","Rust (macos-latest)","Stability Smoke"]'
+  local required_jobs_json='["Web And Docs Build (node 22)","Web And Docs Build (node 24)","Docker Build","Security Audit","Rust (ubuntu-latest)","Rust (macos-latest)","Rust (windows-latest)","Library API","Stability Smoke"]'
   local required_job_count
 
   required_job_count="$(jq -r 'length' <<<"$required_jobs_json")"
@@ -271,6 +278,7 @@ GITHUB_REPO=""
 NEW_VERSION=""
 TAG=""
 TARBALL_NAME=""
+DRY_RUN=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -282,6 +290,7 @@ while [ "$#" -gt 0 ]; do
     --new-version) NEW_VERSION="$2"; shift 2 ;;
     --tag) TAG="$2"; shift 2 ;;
     --tarball-name) TARBALL_NAME="$2"; shift 2 ;;
+    --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *)
       echo "Unknown argument: $1" >&2
@@ -299,6 +308,11 @@ for required in REPO_DIR TAP_DIR TAP_REPO FORMULA_PATH GITHUB_REPO NEW_VERSION T
   fi
 done
 
+if [ "$TAG" != "v$NEW_VERSION" ]; then
+  echo "--tag $TAG does not match --new-version $NEW_VERSION (expected v$NEW_VERSION)" >&2
+  exit 1
+fi
+
 require_cmd gh
 require_cmd git
 require_cmd jq
@@ -309,47 +323,65 @@ if ! gh auth status >/dev/null 2>&1; then
 fi
 
 cd "$REPO_DIR"
+REPO_DIR="$(pwd)"
 
-RELEASE_COMMIT_SHA="$(git rev-parse HEAD)"
-if ! wait_for_ci_success "$GITHUB_REPO" "$RELEASE_COMMIT_SHA"; then
-  exit 1
+# The release commit is the one the tag points at. Only when the tag does not exist yet
+# (the script is used to cut the release itself) is it the checked-out commit.
+TAG_ON_ORIGIN=0
+REMOTE_TAG_SHA="$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | awk 'END { print $1 }')"
+if [ -n "$REMOTE_TAG_SHA" ]; then
+  TAG_ON_ORIGIN=1
+  RELEASE_COMMIT_SHA="$REMOTE_TAG_SHA"
+  echo "Tag already exists on origin: $TAG -> $RELEASE_COMMIT_SHA"
+else
+  RELEASE_COMMIT_SHA="$(git rev-parse HEAD)"
 fi
 
-if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
-  echo "Tag already exists on origin: $TAG"
-else
-  if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null 2>&1; then
-    echo "Tag already exists locally: $TAG"
-  else
-    git tag "$TAG" "$RELEASE_COMMIT_SHA"
-    echo "Created local tag: $TAG -> $RELEASE_COMMIT_SHA"
+if [ "$DRY_RUN" -eq 1 ]; then
+  echo "Dry run: no CI wait, no tag, no release edit, no push to the tap."
+  if [ "$TAG_ON_ORIGIN" -ne 1 ]; then
+    echo "Dry run needs an existing release tag on origin: $TAG" >&2
+    exit 1
   fi
-  git push origin "refs/tags/$TAG"
-  echo "Pushed tag: $TAG"
-fi
-
-PREV_TAG="$(previous_release_tag "$TAG")"
-if [ -n "$PREV_TAG" ]; then
-  echo "Generating release notes from range: $PREV_TAG..$TAG"
 else
-  echo "Generating release notes without a previous tag (first release or missing tags)"
-fi
-RELEASE_NOTES_FILE="$(mktemp)"
-trap 'rm -f "$RELEASE_NOTES_FILE"' EXIT
-write_generated_release_notes "$GITHUB_REPO" "$TAG" "$PREV_TAG" "$RELEASE_NOTES_FILE"
+  if ! wait_for_ci_success "$GITHUB_REPO" "$RELEASE_COMMIT_SHA"; then
+    exit 1
+  fi
 
-if gh release view "$TAG" --repo "$GITHUB_REPO" >/dev/null 2>&1; then
-  echo "Release $TAG exists. Updating release notes."
-  gh release edit "$TAG" \
-    --repo "$GITHUB_REPO" \
-    -t "$TAG" \
-    --notes-file "$RELEASE_NOTES_FILE"
-else
-  echo "Release $TAG does not exist. Creating release with generated notes."
-  gh release create "$TAG" \
-    --repo "$GITHUB_REPO" \
-    -t "$TAG" \
-    --notes-file "$RELEASE_NOTES_FILE"
+  if [ "$TAG_ON_ORIGIN" -ne 1 ]; then
+    if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null 2>&1; then
+      echo "Tag already exists locally: $TAG"
+    else
+      git tag "$TAG" "$RELEASE_COMMIT_SHA"
+      echo "Created local tag: $TAG -> $RELEASE_COMMIT_SHA"
+    fi
+    git push origin "refs/tags/$TAG"
+    echo "Pushed tag: $TAG"
+  fi
+
+  # The Release Assets workflow writes the notes from CHANGELOG.md. An existing release
+  # keeps the notes it has (they may have been edited by hand); a release is only
+  # created here when the workflow has not created it yet.
+  if gh release view "$TAG" --repo "$GITHUB_REPO" >/dev/null 2>&1; then
+    echo "Release $TAG exists. Its notes are left as they are."
+  else
+    RELEASE_NOTES_FILE="$(mktemp)"
+    trap 'rm -f "$RELEASE_NOTES_FILE"' EXIT
+    if git show "$RELEASE_COMMIT_SHA:CHANGELOG.md" > "$RELEASE_NOTES_FILE.changelog" 2>/dev/null \
+      && "$REPO_DIR/scripts/release_notes.sh" "$NEW_VERSION" --changelog "$RELEASE_NOTES_FILE.changelog" > "$RELEASE_NOTES_FILE"; then
+      echo "Release notes taken from CHANGELOG.md."
+    else
+      PREV_TAG="$(previous_release_tag "$TAG")"
+      echo "CHANGELOG.md has no section for $NEW_VERSION; generating notes from ${PREV_TAG:-the start}..$TAG"
+      write_generated_release_notes "$GITHUB_REPO" "$TAG" "$PREV_TAG" "$RELEASE_NOTES_FILE"
+    fi
+    rm -f "$RELEASE_NOTES_FILE.changelog"
+    echo "Release $TAG does not exist. Creating it."
+    gh release create "$TAG" \
+      --repo "$GITHUB_REPO" \
+      -t "$TAG" \
+      --notes-file "$RELEASE_NOTES_FILE"
+  fi
 fi
 
 if ! wait_for_release_asset_ready "$GITHUB_REPO" "$TAG" "$TARBALL_NAME"; then
@@ -427,12 +459,30 @@ if [ -f "$FORMULA_MCCODE_PATH" ]; then
 fi
 
 git add -- "$FORMULA_PATH" formula_renames.json
-# The tap publishes formulas only.
-if [ -d Casks ] && [ -n "$(ls -A Casks 2>/dev/null)" ]; then
-  git rm -q -r -- Casks
+# MicroClaw publishes formulas only: retire its own casks (the Work app was removed after
+# 0.11.1). Casks of other products that share the tap are left alone.
+for cask in Casks/microclaw*.rb; do
+  if [ -f "$cask" ]; then
+    git rm -q -- "$cask"
+  fi
+done
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  echo ""
+  echo "Dry run: formula written to $TAP_DIR/$FORMULA_PATH"
+  echo "----- staged tap changes -----"
+  git --no-pager diff --cached --stat
+  git --no-pager diff --cached -- "$FORMULA_PATH"
+  echo "----- end (nothing committed or pushed) -----"
+  exit 0
 fi
-git commit -m "microclaw homebrew release $NEW_VERSION"
-sync_rebase_and_push origin
+
+if git diff --cached --quiet; then
+  echo "The tap already has the $NEW_VERSION formula; nothing to commit."
+else
+  git commit -m "microclaw homebrew release $NEW_VERSION"
+  sync_rebase_and_push origin
+fi
 
 echo ""
 echo "Done! Released $TAG and updated Homebrew tap."

@@ -1,9 +1,15 @@
 [workspace]
 members = [
     ".",
-    "crates/microclaw-core",
-    "crates/microclaw-engine",
-    "crates/microclaw-sdk",
+    "crates/microclaw",
+]
+# Standalone crates: the final, deprecated releases of the pre-1.0 crate names
+# (published by scripts/publish_deprecated_crates.sh) and the out-of-workspace consumer.
+# Each also carries an empty `[workspace]` table: with the root package as a member (`.`)
+# cargo treats every path below the root as a member path and ignores `exclude` for it.
+exclude = [
+    "packaging/deprecated-crates",
+    "tests/sdk-consumer",
 ]
 resolver = "2"
 
@@ -20,23 +26,51 @@ lto = "thin"
 codegen-units = 1
 
 [package]
-name = "microclaw"
-version = "0.32.0"
+name = "microclaw-server"
+version = "1.0.0"
 publish = false
 edition = "2021"
 license = "MIT"
 default-run = "microclaw"
 
+[lib]
+name = "microclaw_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "microclaw"
+path = "src/main.rs"
+
 [features]
-default = ["embedded-web-ui"]
+default = [
+    "embedded-web-ui",
+    "channel-telegram",
+    "channel-discord",
+    "channel-slack",
+    "channel-feishu",
+    "channel-weixin",
+    "channel-webhook",
+    "channel-irc",
+]
 embedded-web-ui = []
-sqlite-vec = ["microclaw-engine/sqlite-vec"]
-journald = ["microclaw-engine/journald"]
+# One feature per channel, all on by default. A build can leave a channel
+# (and its dependencies) out: `--no-default-features --features
+# embedded-web-ui,channel-telegram`. The Web channel is always built.
+channel-telegram = ["dep:teloxide"]
+channel-discord = ["dep:serenity"]
+channel-slack = []
+channel-feishu = []
+channel-weixin = []
+channel-webhook = []
+channel-irc = []
+sqlite-vec = ["microclaw/sqlite-vec"]
+journald = ["microclaw/journald"]
 
 [dependencies]
-microclaw-core = { version = "0.32.0", path = "crates/microclaw-core" }
-microclaw-engine = { version = "0.32.0", path = "crates/microclaw-engine", features = ["test-support"] }
-teloxide = { version = "0.17", features = ["macros"] }
+# The Server switches on the parts of the library it ships: PDF rendering, OTLP export,
+# ACP sub-agents and the `hooks` / `skill` command-line parsers.
+microclaw = { version = "=1.0.0", path = "crates/microclaw", default-features = false, features = ["server-internals", "document-tools", "otel", "acp", "cli"] }
+teloxide = { version = "0.17", features = ["macros"], optional = true }
 tokio = { version = "1", features = ["full"] }
 tokio-native-tls = "0.3"
 native-tls = "0.2"
@@ -68,7 +102,7 @@ md5 = "0.7"
 axum = { version = "0.7", features = ["ws"] }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 crossterm = "0.29"
-serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "model", "cache", "native_tls_backend"] }
+serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "model", "cache", "native_tls_backend"], optional = true }
 include_dir = "0.7"
 async-stream = "0.3"
 futures-util = "0.3"
@@ -88,7 +122,7 @@ rmcp = { version = "3.9", features = [
 ] }
 shellexpand = "3.1.2"
 qrcode = "0.14"
-yaml-edit = "0.2.0"
+
 pulldown-cmark = { version = "0.12", default-features = false }
 # Typst typesetting backend for render_pdf: handles layout, CJK, and font
 # subsetting (so CJK PDFs stay small instead of embedding a whole ~23MB font).
@@ -97,12 +131,9 @@ typst-pdf = "0.15"
 typst-layout = "0.15"
 
 [dev-dependencies]
+microclaw = { version = "=1.0.0", path = "crates/microclaw", default-features = false, features = ["test-support"] }
 tempfile = "3"
 tower = "0.5"
 
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8.1"
-
-[patch.crates-io]
-microclaw-core = { path = "crates/microclaw-core" }
-microclaw-engine = { path = "crates/microclaw-engine" }

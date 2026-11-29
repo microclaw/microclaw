@@ -79,8 +79,15 @@ impl SetupApp {
                     secret: false,
                 },
                 Field {
+                    key: web_password_key().into(),
+                    label: "Web operator password (optional; blank keeps the current one)".into(),
+                    value: String::new(),
+                    required: false,
+                    secret: true,
+                },
+                Field {
                     key: web_hooks_token_key().into(),
-                    label: "Web hook token (optional, for /hooks/* auth)".into(),
+                    label: "Web hook token (optional, for /api/v1/hooks/* auth)".into(),
                     value: existing
                         .get(web_hooks_token_key())
                         .cloned()
@@ -1863,6 +1870,9 @@ impl SetupApp {
     }
 
     pub(crate) fn dynamic_bot_count(&self, channel: &str) -> usize {
+        if dynamic_channel_is_single_connection(channel) {
+            return 1;
+        }
         let key = dynamic_bot_count_field_key(channel);
         parse_bot_count(&self.field_value(&key), &key).unwrap_or(1)
     }

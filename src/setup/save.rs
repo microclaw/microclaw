@@ -65,6 +65,32 @@ pub(crate) fn create_config_backup(path: &Path) -> Result<Option<String>, MicroC
     Ok(Some(backup_path.display().to_string()))
 }
 
+/// Store the wizard's Web operator password, if one was entered: hashed, in
+/// the database of the data directory the saved config points at. Existing
+/// Web sessions are revoked. Returns whether a password was written.
+pub(crate) fn apply_web_password(
+    config_path: &Path,
+    values: &HashMap<String, String>,
+) -> Result<bool, MicroClawError> {
+    let password = values
+        .get(web_password_key())
+        .map(|v| v.trim())
+        .unwrap_or_default();
+    if password.is_empty() {
+        return Ok(false);
+    }
+    if password.len() < 8 {
+        return Err(MicroClawError::Config(
+            "Web operator password must be at least 8 characters".into(),
+        ));
+    }
+    let config = crate::config::Config::load_from_path_for_headless(config_path)?;
+    let db = crate::db::Database::new(&config.runtime_data_dir())?;
+    db.upsert_auth_password_hash(&crate::web::hash_operator_password(password))?;
+    db.revoke_all_auth_sessions()?;
+    Ok(true)
+}
+
 pub(crate) fn save_config_yaml(
     path: &Path,
     values: &HashMap<String, String>,
@@ -452,11 +478,15 @@ pub(crate) fn save_config_yaml(
             if dynamic_channel_uses_minimal_setup(ch.name) {
                 return (ch, selected);
             }
-            let bot_count = parse_bot_count(
-                &get(&dynamic_bot_count_field_key(ch.name)),
-                &dynamic_bot_count_field_key(ch.name),
-            )
-            .unwrap_or(1);
+            let bot_count = if dynamic_channel_is_single_connection(ch.name) {
+                1
+            } else {
+                parse_bot_count(
+                    &get(&dynamic_bot_count_field_key(ch.name)),
+                    &dynamic_bot_count_field_key(ch.name),
+                )
+                .unwrap_or(1)
+            };
             let has_slot_presence = (1..=bot_count).any(|slot| {
                 ch.presence_keys.iter().any(|yaml_key| {
                     !get(&dynamic_slot_field_key(ch.name, slot, yaml_key))
@@ -483,6 +513,7 @@ pub(crate) fn save_config_yaml(
 
     let mut yaml = String::new();
     yaml.push_str("# MicroClaw configuration\n\n");
+    yaml.push_str("# Config format version (1 = MicroClaw 1.x).\nversion: 1\n\n");
     yaml.push_str(
         "# Channel settings (set `enabled: false` to keep credentials without activating the channel)\n",
     );
@@ -642,8 +673,13 @@ pub(crate) fn save_config_yaml(
             yaml.push_str(&format!("    enabled: {}\n", channel_selected(ch.name)));
             continue;
         }
+        let single = dynamic_channel_is_single_connection(ch.name);
         let bot_count_key = dynamic_bot_count_field_key(ch.name);
-        let bot_count = parse_bot_count(&get(&bot_count_key), &bot_count_key)?;
+        let bot_count = if single {
+            1
+        } else {
+            parse_bot_count(&get(&bot_count_key), &bot_count_key)?
+        };
         let mut accounts_map = serde_json::Map::new();
         for slot in 1..=bot_count {
             let id = get(&dynamic_slot_id_field_key(ch.name, slot));
@@ -748,7 +784,26 @@ pub(crate) fn save_config_yaml(
         let has_accounts = !accounts_map.is_empty();
         yaml.push_str(&format!("  {}:\n", ch.name));
         yaml.push_str(&format!("    enabled: {}\n", channel_selected(ch.name)));
-        if has_accounts {
+        if dynamic_channel_is_experimental(ch.name) {
+            yaml.push_str("    experimental: true   # required opt-in: not covered by the 1.x compatibility promise\n");
+        }
+        if single {
+            // One connection: the fields go directly under `channels.<name>`,
+            // which is where the adapter reads them.
+            if let Some(serde_json::Value::Object(mut account)) =
+                accounts_map.into_iter().next().map(|(_, account)| account)
+            {
+                account.remove("enabled");
+                let fields =
+                    serde_yaml::to_value(serde_json::Value::Object(account)).map_err(|e| {
+                        MicroClawError::Config(format!(
+                            "Failed to render {} settings: {e}",
+                            ch.name
+                        ))
+                    })?;
+                append_yaml_value(&mut yaml, 4, &fields);
+            }
+        } else if has_accounts {
             let default_slot_id = get(&dynamic_slot_id_field_key(ch.name, 1));
             let account_id = account_id_from_value(&default_slot_id);
             let default_id = pick_default_account_id(&account_id, &accounts_map);
@@ -1121,7 +1176,9 @@ pub(crate) fn try_save(
         &format!("Saving (3/3): writing {}", display_path),
         move || {
             let p = &save_path;
-            save_config_yaml(p, &values)
+            let backup = save_config_yaml(p, &values)?;
+            apply_web_password(p, &values)?;
+            Ok(backup)
         },
     ) {
         Ok(v) => v,
@@ -1158,7 +1215,9 @@ pub(crate) fn try_save_skip_online(
         &format!("Saving (2/2): writing {}", display_path),
         move || {
             let p = &save_path;
-            save_config_yaml(p, &values)
+            let backup = save_config_yaml(p, &values)?;
+            apply_web_password(p, &values)?;
+            Ok(backup)
         },
     ) {
         Ok(v) => v,
@@ -1420,5 +1479,93 @@ mod tests {
         assert!(!s.contains("    webhook_path:"));
 
         let _ = fs::remove_file(&yaml_path);
+    }
+
+    #[cfg(feature = "channel-irc")]
+    #[test]
+    fn test_save_config_yaml_writes_irc_flat_with_the_experimental_opt_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let yaml_path = dir.path().join("microclaw.config.yaml");
+        let mut values = HashMap::new();
+        values.insert("ENABLED_CHANNELS".into(), "irc".into());
+        values.insert("LLM_PROVIDER".into(), "anthropic".into());
+        values.insert("LLM_API_KEY".into(), "key".into());
+        values.insert(
+            "DATA_DIR".into(),
+            dir.path().join("data").display().to_string(),
+        );
+        values.insert(
+            dynamic_slot_field_key("irc", 1, "server"),
+            "irc.example.invalid".into(),
+        );
+        values.insert(dynamic_slot_field_key("irc", 1, "nick"), "claw".into());
+        values.insert(
+            dynamic_slot_field_key("irc", 1, "channels"),
+            "#general,#ops".into(),
+        );
+        // A bot count left over from an older wizard run is ignored: IRC
+        // holds one connection.
+        values.insert(dynamic_bot_count_field_key("irc"), "2".into());
+
+        save_config_yaml(&yaml_path, &values).unwrap();
+        let s = fs::read_to_string(&yaml_path).unwrap();
+        assert!(
+            s.contains("  irc:\n    enabled: true\n    experimental: true"),
+            "{s}"
+        );
+        assert!(s.contains("    server: irc.example.invalid\n"), "{s}");
+        assert!(s.contains("    nick: claw\n"), "{s}");
+        assert!(!s.contains("accounts:"), "{s}");
+        assert!(!s.contains("default_account:"), "{s}");
+
+        // The written section loads and the IRC adapter is built from it.
+        let cfg = crate::config::Config::load_from_path(&yaml_path).expect("wizard config loads");
+        let section = cfg.channels.get("irc").expect("irc section");
+        let irc: crate::channels::irc::IrcChannelConfig =
+            serde_yaml::from_value(section.clone()).expect("adapter reads the section");
+        assert_eq!(irc.server, "irc.example.invalid");
+        assert_eq!(irc.nick, "claw");
+        assert_eq!(irc.channels, "#general,#ops");
+        let prepared =
+            crate::channels::registry::prepare_channels(&cfg).expect("opted in and complete");
+        assert!(prepared.runtimes.iter().any(|r| r.name == "irc"));
+    }
+}
+
+#[cfg(test)]
+mod web_password_tests {
+    use super::*;
+
+    #[test]
+    fn wizard_password_is_stored_hashed_in_the_database_not_in_the_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("microclaw.config.yaml");
+        let data = dir.path().join("data");
+        std::fs::write(
+            &config,
+            format!(
+                "version: 1\nllm_provider: ollama\ndata_dir: \"{}\"\nchannels:\n  web:\n    enabled: true\n",
+                data.display().to_string().replace('\\', "/")
+            ),
+        )
+        .unwrap();
+        let mut values = HashMap::new();
+        assert!(!apply_web_password(&config, &values).unwrap());
+        values.insert(web_password_key().to_string(), "short".to_string());
+        assert!(apply_web_password(&config, &values).is_err());
+        values.insert(
+            web_password_key().to_string(),
+            "wizard-passw0rd".to_string(),
+        );
+        assert!(apply_web_password(&config, &values).unwrap());
+
+        let loaded = crate::config::Config::load_from_path_for_headless(&config).unwrap();
+        let db = crate::db::Database::new(&loaded.runtime_data_dir()).unwrap();
+        let hash = db.get_auth_password_hash().unwrap().unwrap();
+        assert!(!hash.contains("wizard-passw0rd"));
+        assert!(!crate::web::is_default_password_hash(&hash));
+        assert!(!std::fs::read_to_string(&config)
+            .unwrap()
+            .contains("wizard-passw0rd"));
     }
 }

@@ -1,7 +1,7 @@
 use super::*;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use futures_util::{SinkExt, StreamExt};
-use microclaw_engine::storage::db::SessionSettings;
+use microclaw::engine::storage::db::SessionSettings;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex as TokioMutex;
 use tracing::{debug, info, warn};
@@ -854,6 +854,7 @@ async fn handle_request_frame(
             };
             let session_key = normalize_session_key(Some(&params.session_key));
             let send_body = SendRequest {
+                interactive_approvals: None,
                 session_key: Some(session_key.clone()),
                 sender_name: Some("ws-user".to_string()),
                 message: params.message,
@@ -1077,6 +1078,7 @@ async fn handle_request_frame(
                 other => other.to_string(),
             };
             let send_body = SendRequest {
+                interactive_approvals: None,
                 session_key: Some(session_key.clone()),
                 sender_name: Some("ws-user".to_string()),
                 message,
@@ -1221,6 +1223,7 @@ async fn handle_request_frame(
                 }
             }
             let send_body = SendRequest {
+                interactive_approvals: None,
                 session_key: Some(session_key.clone()),
                 sender_name: Some("ws-user".to_string()),
                 message: params.task,

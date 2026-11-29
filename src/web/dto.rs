@@ -30,6 +30,11 @@ pub(crate) struct SendRequest {
     pub(crate) session_key: Option<String>,
     pub(crate) sender_name: Option<String>,
     pub(crate) message: String,
+    /// Streamed runs only: a tool call that needs a human waits in-run and
+    /// is answered through `/api/v1/approvals` instead of ending the run
+    /// with a text prompt.
+    #[serde(default)]
+    pub(crate) interactive_approvals: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -58,6 +63,12 @@ pub(crate) struct HookWakeRequest {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct StreamQuery {
+    pub(crate) last_event_id: Option<u64>,
+}
+
+/// `GET /api/v1/runs/:run_id/events` after the path and query are joined.
+#[derive(Debug)]
+pub(crate) struct StreamRun {
     pub(crate) run_id: String,
     pub(crate) last_event_id: Option<u64>,
 }
@@ -67,7 +78,7 @@ pub(crate) struct ResetRequest {
     pub(crate) session_key: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 pub(crate) struct RunStatusQuery {
     pub(crate) run_id: String,
 }
@@ -194,11 +205,7 @@ pub(crate) struct UpdateConfigRequest {
     pub(crate) working_dir_isolation: Option<WorkingDirIsolation>,
     pub(crate) high_risk_tool_user_confirmation_required: Option<bool>,
 
-    pub(crate) telegram_bot_token: Option<String>,
-    pub(crate) bot_username: Option<String>,
     pub(crate) telegram_bot_username: Option<String>,
-    pub(crate) discord_bot_token: Option<String>,
-    pub(crate) discord_allowed_channels: Option<Vec<u64>>,
     pub(crate) discord_bot_username: Option<String>,
     pub(crate) slack_bot_username: Option<String>,
     pub(crate) feishu_bot_username: Option<String>,

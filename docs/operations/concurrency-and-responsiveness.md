@@ -40,8 +40,8 @@ This is intentional. Parallelizing model calls or side-effecting tools inside on
 
 The web surface is the clearest example of current responsiveness:
 
-- `POST /api/send_stream` returns a `run_id` immediately
-- `/api/stream` replays `status`, `tool_start`, `tool_result`, `delta`, `mid_turn_injection`, and terminal events
+- `POST /api/v1/chat/stream` returns a `run_id` immediately
+- `/api/v1/runs/:run_id/events` replays `status`, `tool_start`, `tool_result`, `delta`, `mid_turn_injection`, and terminal events
 - clients can reconnect and resume from the last seen event id
 
 This already gives MicroClaw a non-blocking UX on the web surface.

@@ -1,100 +1,115 @@
 #!/usr/bin/env bash
+# Post-publish verification: build a scratch application against `microclaw = "=<version>"`
+# from crates.io, once per feature preset (`minimal`, `runtime`, `standard`, `full`).
+#
+#   scripts/ci/check_sdk_registry_release.sh 1.0.0
+#
+# The application is the downstream-consumer fixture (tests/sdk-consumer) with its path
+# dependency replaced by the registry version, copied to a temporary directory so that
+# nothing of this workspace (lockfile, features, patches) reaches the build.
+#
+# Rehearsal before a release, without crates.io: build the same scratch application
+# against a packaged archive that `cargo package` unpacked.
+#
+#   cargo package -p microclaw --locked --allow-dirty
+#   scripts/ci/check_sdk_registry_release.sh 1.0.0 --package-dir target/package/microclaw-1.0.0
 set -euo pipefail
 
 version="${1:-}"
 if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$ ]]; then
-  echo "usage: $0 VERSION" >&2
+  echo "usage: $0 VERSION [--package-dir DIR]" >&2
   exit 2
+fi
+shift
+package_dir=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --package-dir)
+      package_dir="${2:?--package-dir requires a directory}"
+      shift 2
+      ;;
+    *)
+      echo "usage: $0 VERSION [--package-dir DIR]" >&2
+      exit 2
+      ;;
+  esac
+done
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+fixture="$repo_root/tests/sdk-consumer"
+
+if [[ -n "$package_dir" ]]; then
+  package_dir="$(cd "$package_dir" && pwd)"
+  packaged_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$package_dir/Cargo.toml" | head -n 1)"
+  if [[ "$packaged_version" != "$version" ]]; then
+    echo "$package_dir is microclaw $packaged_version; expected $version" >&2
+    exit 1
+  fi
+  dependency="microclaw = { version = \"=${version}\", path = \"${package_dir}\", default-features = false }"
+  source_label="the packaged archive at $package_dir"
+else
+  dependency="microclaw = { version = \"=${version}\", default-features = false }"
+  source_label="crates.io"
 fi
 
 consumer_dir="$(mktemp -d)"
 trap 'rm -rf "$consumer_dir"' EXIT
+mkdir -p "$consumer_dir/src"
+cp "$fixture/src/main.rs" "$consumer_dir/src/main.rs"
 
-cargo init --quiet --bin --name microclaw-registry-consumer "$consumer_dir"
-
-cat >"$consumer_dir/Cargo.toml" <<EOF
-[package]
-name = "microclaw-registry-consumer"
-version = "0.0.0"
-edition = "2021"
-publish = false
-
-[features]
-default = []
-minimal = ["microclaw-sdk/minimal"]
-standard = ["microclaw-sdk/standard", "dep:async-trait", "dep:tokio"]
-full = ["microclaw-sdk/full", "dep:async-trait", "dep:tokio"]
-
-[dependencies]
-async-trait = { version = "0.1", optional = true }
-microclaw-sdk = { version = "=${version}", default-features = false }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"], optional = true }
-EOF
-
-cat >"$consumer_dir/src/main.rs" <<'EOF'
-#[cfg(feature = "minimal")]
-fn main() {
-    let request = microclaw_sdk::RunRequest::new("registry smoke test");
-    assert_eq!(request.prompt, "registry smoke test");
-    assert!(microclaw_sdk::WORKER_PROTOCOL_VERSION > 0);
+# The fixture manifest with exactly one line changed: the `microclaw` dependency.
+awk -v dependency="$dependency" '
+  /^microclaw = \{ path = / { print dependency; replaced++; next }
+  { print }
+  END { if (replaced != 1) { exit 3 } }
+' "$fixture/Cargo.toml" > "$consumer_dir/Cargo.toml" || {
+  echo "tests/sdk-consumer/Cargo.toml no longer has the expected microclaw path dependency line" >&2
+  exit 1
 }
+if grep -q 'path = "\.\./' "$consumer_dir/Cargo.toml"; then
+  echo "the scratch manifest still points into the repository" >&2
+  exit 1
+fi
 
-#[cfg(any(feature = "standard", feature = "full"))]
-mod runtime_consumer {
-    use async_trait::async_trait;
-    use microclaw_sdk::{
-        AgentProfile, ExecutionContext, ExecutionResult, MicroClaw, RunExecutor, RunRequest,
-        Runtime, RuntimeError,
-    };
+manifest="$consumer_dir/Cargo.toml"
 
-    struct Echo;
+if [[ -z "$package_dir" ]]; then
+  # A freshly published version can take a few minutes to appear in the crates.io index
+  # that cargo reads, so wait for it before building.
+  attempts="${SDK_REGISTRY_WAIT_ATTEMPTS:-30}"
+  for attempt in $(seq 1 "$attempts"); do
+    if cargo generate-lockfile --quiet --manifest-path "$manifest" 2>/dev/null; then
+      break
+    fi
+    if [[ "$attempt" -eq "$attempts" ]]; then
+      echo "microclaw ${version} is still not resolvable from crates.io" >&2
+      cargo generate-lockfile --manifest-path "$manifest"
+      exit 1
+    fi
+    echo "Waiting for microclaw ${version} in the crates.io index (${attempt}/${attempts})"
+    sleep 20
+  done
+else
+  cargo generate-lockfile --quiet --manifest-path "$manifest"
+fi
 
-    #[async_trait]
-    impl RunExecutor for Echo {
-        async fn execute(
-            &self,
-            _profile: AgentProfile,
-            request: RunRequest,
-            _context: ExecutionContext,
-        ) -> Result<ExecutionResult, RuntimeError> {
-            Ok(ExecutionResult::new("registry", request.prompt))
-        }
-    }
+resolved="$(cargo metadata --format-version 1 --manifest-path "$manifest" \
+  | jq -r '.packages[] | select(.name == "microclaw") | "\(.version) \(.source // "path")"')"
+echo "Resolved microclaw: $resolved"
+if [[ "${resolved%% *}" != "$version" ]]; then
+  echo "the scratch application resolved microclaw ${resolved%% *}; expected $version" >&2
+  exit 1
+fi
+if [[ -z "$package_dir" && "$resolved" != *"registry+https://github.com/rust-lang/crates.io-index"* ]]; then
+  echo "microclaw was not resolved from crates.io: $resolved" >&2
+  exit 1
+fi
 
-    #[tokio::main]
-    pub async fn run() {
-        let runtime = Runtime::builder().executor(Echo).build().unwrap();
-        let sdk = MicroClaw::from_runtime(runtime.clone());
-        let result = sdk.agent("consumer").build().unwrap().run("ok").result().await.unwrap();
-        assert_eq!(result.final_text, "ok");
-        runtime.shutdown().await;
-    }
-}
-
-#[cfg(any(feature = "standard", feature = "full"))]
-fn main() {
-    runtime_consumer::run();
-}
-EOF
-
-# A freshly published version can take a few minutes to appear in the
-# crates.io index that cargo reads, so wait for it before building.
-attempts="${SDK_REGISTRY_WAIT_ATTEMPTS:-30}"
-for attempt in $(seq 1 "$attempts"); do
-  if cargo generate-lockfile --quiet --manifest-path "$consumer_dir/Cargo.toml" 2>/dev/null; then
-    break
-  fi
-  if [[ "$attempt" -eq "$attempts" ]]; then
-    echo "microclaw-sdk ${version} is still not resolvable from crates.io" >&2
-    cargo generate-lockfile --manifest-path "$consumer_dir/Cargo.toml"
-    exit 1
-  fi
-  echo "Waiting for microclaw-sdk ${version} in the crates.io index (${attempt}/${attempts})"
-  sleep 20
+# One shared target directory keeps the four builds from recompiling common dependencies.
+export CARGO_TARGET_DIR="${SDK_REGISTRY_TARGET_DIR:-$consumer_dir/target}"
+for preset in minimal runtime standard full; do
+  echo "== registry consumer: ${preset}"
+  cargo run --quiet --manifest-path "$manifest" --no-default-features --features "$preset"
 done
 
-cargo run --quiet --manifest-path "$consumer_dir/Cargo.toml" --features minimal
-cargo run --quiet --manifest-path "$consumer_dir/Cargo.toml" --features standard
-cargo check --quiet --manifest-path "$consumer_dir/Cargo.toml" --features full
-
-echo "Verified microclaw-sdk ${version} from crates.io with minimal, standard, and full presets."
+echo "Verified microclaw ${version} from ${source_label} with the minimal, runtime, standard and full presets."

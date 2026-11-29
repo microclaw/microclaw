@@ -20,7 +20,9 @@ use std::time::Instant;
 use serde_json::json;
 
 use crate::config::Config;
-use microclaw_core::llm_types::{Message, MessageContent, ResponseContentBlock, ToolDefinition};
+use microclaw::protocol::llm_types::{
+    Message, MessageContent, ResponseContentBlock, ToolDefinition,
+};
 
 #[derive(Debug, serde::Serialize)]
 pub struct ModelProbe {

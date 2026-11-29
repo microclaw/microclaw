@@ -26,15 +26,32 @@ Submissions made while draining or unavailable return an explicit
 
 ## Remote Worker
 
-Enable the transport without the full Agent Engine using `remote-worker`, or
-use `full`, which already includes it:
+Enable the transport without the Agent Engine using `remote-worker`, or
+use `full`, which includes it:
 
 ```toml
-microclaw-sdk = {
-  version = "0.32.0",
-  default-features = false,
-  features = ["standard", "remote-worker"]
-}
+microclaw = { version = "1.0.0", default-features = false, features = ["runtime", "remote-worker"] }
+```
+
+A process that *executes* the work hosts a Worker around a runtime that has
+the engine (`features = ["standard", "remote-worker"]`):
+
+```rust
+use microclaw::{LocalWorker, WorkerHost};
+
+let worker = LocalWorker::new(microclaw.runtime().clone(), "worker-1", "Build worker");
+let listener = tokio::net::TcpListener::bind("0.0.0.0:7700").await?;
+WorkerHost::new(worker).bearer_token(token).serve(listener).await?;
+```
+
+A process that *submits* work connects to it and gets the same `RunHandle`:
+
+```rust
+use microclaw::{AgentProfile, RemoteWorker, RunRequest, WebSocketWorkerTransport, Worker};
+
+let transport = WebSocketWorkerTransport::new("ws://worker.internal:7700").bearer_token(token);
+let worker = RemoteWorker::connect(transport).await?;
+let run = worker.submit(AgentProfile::new("assistant"), RunRequest::new("hello")).await?;
 ```
 
 `WebSocketWorkerTransport` connects an SDK client to an authenticated
@@ -47,7 +64,7 @@ incremental 250 ms backoff do not fit the host:
 
 ```rust
 use std::time::Duration;
-use microclaw_sdk::{RemoteWorker, RemoteWorkerOptions};
+use microclaw::{RemoteWorker, RemoteWorkerOptions};
 
 let options = RemoteWorkerOptions::default()
     .max_reconnect_attempts(5)

@@ -228,7 +228,7 @@ impl EventTap {
                         ..
                     } => {
                         if let Some(cb) = on_diff.as_ref() {
-                            cb(microclaw_core::diff::format_diff_chat_message(
+                            cb(microclaw::protocol::diff::format_diff_chat_message(
                                 path, diff, *added, *removed,
                             ))
                             .await;
@@ -327,6 +327,18 @@ pub fn progress_updates_settings(
         .and_then(|m| m.get(serde_yaml::Value::String("progress_updates".into())))
         .and_then(|v| v.as_mapping())
     else {
+        // Feishu's older `show_progress: true` switch asked for progress in
+        // topic threads; it now turns on the shared heartbeat.
+        let legacy_show_progress = config
+            .channels
+            .get(channel)
+            .and_then(|v| v.get("show_progress"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if legacy_show_progress {
+            out.enabled = true;
+            out.groups = true;
+        }
         return out;
     };
     let get_bool = |k: &str| {
@@ -359,7 +371,7 @@ pub fn progress_updates_settings(
 
 /// User-facing acknowledgement text for a `MidTurnInjection` event.
 ///
-/// Kept here (rather than `microclaw-core::text`) because it is only used by
+/// Kept here (rather than `microclaw::protocol::text`) because it is only used by
 /// channel-side progress acks today. If more channels grow localized copy this
 /// can move into a shared `text` module.
 pub fn mid_turn_injection_ack_text(count: usize) -> String {

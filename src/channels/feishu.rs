@@ -9,21 +9,22 @@ use tokio::sync::RwLock;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tracing::{error, info, warn};
 
-use crate::agent_engine::maybe_rerun_for_pending;
-use crate::agent_engine::process_with_agent_with_events_guarded;
-use crate::agent_engine::should_suppress_user_error;
-use crate::agent_engine::AgentEvent;
-use crate::agent_engine::AgentRequestContext;
-use crate::channels::startup_guard::should_drop_recent_duplicate_message;
-use crate::chat_commands::maybe_handle_plugin_command;
-use crate::chat_commands::{handle_chat_command, is_slash_command, unknown_command_response};
-use crate::chat_turn_queue::PendingMessage;
+use crate::channels::capabilities;
+use crate::channels::inbound::{
+    process_button_tap, process_inbound, ButtonTap, InboundDisposition, InboundImage,
+    InboundMessage, ReplyQuote,
+};
+use crate::channels::registry::{ChannelDescriptor, ChannelRuntime};
+use crate::channels::startup_guard::{
+    mark_channel_started, should_drop_pre_start_message, should_drop_recent_duplicate_message,
+};
 use crate::runtime::AppState;
 use crate::setup_def::{ChannelFieldDef, DynamicChannelDef};
-use microclaw_engine::channel::ConversationKind;
-use microclaw_engine::channel_adapter::ChannelAdapter;
-use microclaw_engine::storage::db::call_blocking;
-use microclaw_engine::storage::db::StoredMessage;
+use microclaw::engine::channel::ConversationKind;
+use microclaw::engine::channel_adapter::{
+    ButtonStyle, ButtonTapHandle, ChannelAdapter, ChannelButton, ChannelCapabilities,
+    OutboundContext,
+};
 
 type WsSink = Arc<
     tokio::sync::Mutex<
@@ -35,7 +36,7 @@ type WsSink = Arc<
         >,
     >,
 >;
-use microclaw_core::text::split_text;
+use microclaw::protocol::text::split_text;
 
 pub const SETUP_DEF: DynamicChannelDef = DynamicChannelDef {
     name: "feishu",
@@ -275,38 +276,10 @@ pub fn build_feishu_runtime_contexts(config: &crate::config::Config) -> Vec<Feis
     runtimes
 }
 
-async fn maybe_plugin_slash_response(
-    config: &crate::config::Config,
-    text: &str,
-    chat_id: i64,
-    channel_name: &str,
-) -> Option<String> {
-    maybe_handle_plugin_command(config, text, chat_id, channel_name).await
-}
-
-static FEISHU_RUNTIME_START_MS: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
 static FEISHU_RUNTIME_BOT_OPEN_ID: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
-
-fn runtime_start_registry() -> &'static Mutex<HashMap<String, i64>> {
-    FEISHU_RUNTIME_START_MS.get_or_init(|| Mutex::new(HashMap::new()))
-}
 
 fn runtime_bot_id_registry() -> &'static Mutex<HashMap<String, String>> {
     FEISHU_RUNTIME_BOT_OPEN_ID.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn mark_runtime_started(channel_name: &str) {
-    let start_ms = chrono::Utc::now().timestamp_millis();
-    if let Ok(mut map) = runtime_start_registry().lock() {
-        map.insert(channel_name.to_string(), start_ms);
-    }
-}
-
-fn runtime_start_ms(channel_name: &str) -> Option<i64> {
-    runtime_start_registry()
-        .lock()
-        .ok()
-        .and_then(|map| map.get(channel_name).copied())
 }
 
 fn set_runtime_bot_open_id(channel_name: &str, bot_open_id: &str) {
@@ -353,6 +326,10 @@ pub struct FeishuAdapter {
     base_url: String,
     http_client: reqwest::Client,
     token: Arc<RwLock<TokenState>>,
+    /// Reply inside the thread of the inbound message.
+    topic_mode: bool,
+    /// Put the model's thinking block in front of the reply.
+    show_thinking: bool,
 }
 
 impl FeishuAdapter {
@@ -368,7 +345,166 @@ impl FeishuAdapter {
                 token: String::new(),
                 expires_at: Instant::now(),
             })),
+            topic_mode: false,
+            show_thinking: false,
         }
+    }
+
+    /// How final replies are rendered: `topic_mode` replies in the inbound
+    /// message's thread, `show_thinking` keeps the thinking block.
+    pub fn with_reply_options(mut self, topic_mode: bool, show_thinking: bool) -> Self {
+        self.topic_mode = topic_mode;
+        self.show_thinking = show_thinking;
+        self
+    }
+
+    /// Point the adapter at another Open API host (tests).
+    #[cfg(test)]
+    fn with_base_url(mut self, base_url: &str) -> Self {
+        self.base_url = base_url.trim_end_matches('/').to_string();
+        self
+    }
+
+    /// The message an outbound action hangs off: the one being answered,
+    /// else the inbound thread's root. Only used in topic mode.
+    /// The reaction protocol of a final reply: send the reaction, separate
+    /// the thinking block, and return the text that is left to post (`None`
+    /// when the reply was a reaction only or has no visible text).
+    async fn reply_outbound(&self, text: &str, ctx: &OutboundContext) -> Option<String> {
+        let message_id = ctx.reply_to_message_id.as_deref().unwrap_or("");
+        let (visible, thinking) = split_feishu_visible_and_thinking(text);
+        if !thinking.is_empty() {
+            info!(
+                "Feishu: separated thinking block from visible reply ({} chars)",
+                thinking.chars().count()
+            );
+        }
+        let plan = parse_feishu_reaction_plan(&visible);
+        let mut sent_reaction = false;
+        if let Some(reaction_token) = plan.token.as_deref() {
+            sent_reaction = self.send_reaction_token(reaction_token, message_id).await;
+        }
+        let outbound_visible = if plan.reaction_only {
+            if sent_reaction {
+                return None;
+            }
+            if !plan.allow_text_fallback_on_reaction_failure {
+                warn!("Feishu: reaction-only requested but the reaction could not be sent");
+                return None;
+            }
+            visible
+        } else if plan.token.is_some() {
+            plan.text
+        } else {
+            visible
+        };
+        let outbound = compose_feishu_outbound(self.show_thinking, &thinking, &outbound_visible);
+        (!outbound.is_empty()).then_some(outbound)
+    }
+
+    fn anchor<'a>(&self, ctx: &'a OutboundContext) -> Option<&'a str> {
+        if !self.topic_mode {
+            return None;
+        }
+        ctx.reply_to_message_id
+            .as_deref()
+            .or(ctx.thread.as_deref())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    }
+
+    async fn post_message(
+        &self,
+        external_chat_id: &str,
+        msg_type: &str,
+        content: String,
+        anchor: Option<&str>,
+        uuid: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let token = self.ensure_token().await?;
+        let (path, body) = feishu_send_request(external_chat_id, msg_type, content, anchor, uuid);
+        let resp = feishu_request(
+            &self.http_client,
+            reqwest::Method::POST,
+            format!("{}{path}", self.base_url),
+            &token,
+            Some(&body),
+            "send_message",
+        )
+        .await?;
+        Ok(feishu_sent_message_id(&resp))
+    }
+
+    /// Send `text` split at the native limit. Returns the message id when it
+    /// went out as a single message.
+    async fn post_text(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        anchor: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let chunks = split_text(text, FEISHU_TEXT_MAX_LEN);
+        let single = chunks.len() == 1;
+        let mut last = None;
+        for chunk in chunks {
+            last = self
+                .post_message(
+                    external_chat_id,
+                    "text",
+                    feishu_text_content(&chunk),
+                    anchor,
+                    None,
+                )
+                .await?;
+        }
+        Ok(if single { last } else { None })
+    }
+
+    /// React to the user's message with the emoji the model asked for.
+    /// Returns whether a reaction was placed.
+    async fn send_reaction_token(&self, reaction_token: &str, message_id: &str) -> bool {
+        if message_id.trim().is_empty() {
+            return false;
+        }
+        let Some(emoji_type) = map_feishu_reaction_emoji_type(reaction_token) else {
+            return false;
+        };
+        let Ok(token) = self.ensure_token().await else {
+            return false;
+        };
+        if let Err(e) = send_feishu_reaction(
+            &self.http_client,
+            &self.base_url,
+            &token,
+            message_id,
+            emoji_type,
+        )
+        .await
+        {
+            // Some tenants reject specific reaction types with code=231001.
+            // Fall back to SMILE so reaction mode remains functional.
+            if e.contains("code=231001")
+                && !emoji_type.eq_ignore_ascii_case("SMILE")
+                && send_feishu_reaction(
+                    &self.http_client,
+                    &self.base_url,
+                    &token,
+                    message_id,
+                    "SMILE",
+                )
+                .await
+                .is_ok()
+            {
+                warn!(
+                    "Feishu: reaction '{}' unsupported, downgraded to SMILE",
+                    reaction_token
+                );
+            } else {
+                warn!("Feishu: failed to send reaction '{reaction_token}': {e}");
+                return false;
+            }
+        }
+        true
     }
 
     async fn ensure_token(&self) -> Result<String, String> {
@@ -440,43 +576,177 @@ impl ChannelAdapter for FeishuAdapter {
         ]
     }
 
-    async fn send_text(&self, external_chat_id: &str, text: &str) -> Result<(), String> {
-        let token = self.ensure_token().await?;
-        for chunk in split_text(text, 4000) {
-            let content = serde_json::json!({ "text": chunk }).to_string();
-            let body = serde_json::json!({
-                "receive_id": external_chat_id,
-                "msg_type": "text",
-                "content": content,
-            });
-            let url = format!(
-                "{}/open-apis/im/v1/messages?receive_id_type=chat_id",
-                self.base_url
-            );
-            let resp = self
-                .http_client
-                .post(&url)
-                .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .json(&body)
-                .send()
-                .await
-                .map_err(|e| format!("Failed to send Feishu message: {e}"))?;
+    fn capabilities(&self) -> ChannelCapabilities {
+        capabilities::FEISHU.capabilities
+    }
 
-            let resp_json: serde_json::Value = resp
-                .json()
+    fn max_edits_per_message(&self) -> Option<u32> {
+        Some(FEISHU_MAX_EDITS_PER_MESSAGE)
+    }
+
+    async fn send_text(&self, external_chat_id: &str, text: &str) -> Result<(), String> {
+        self.post_text(external_chat_id, text, None)
+            .await
+            .map(|_| ())
+    }
+
+    fn text_chunk_limit_bytes(&self) -> Option<usize> {
+        Some(FEISHU_TEXT_MAX_LEN)
+    }
+
+    async fn send_text_chunk(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        idempotency_key: &str,
+    ) -> Result<(), String> {
+        let uuid = feishu_uuid_for(idempotency_key);
+        self.post_message(
+            external_chat_id,
+            "text",
+            feishu_text_content(text),
+            None,
+            Some(&uuid),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// The final reply. Applies the Feishu reaction protocol: a
+    /// `reaction: X` line becomes a reaction on the user's message, and
+    /// `reaction-only: X` sends nothing else.
+    async fn send_reply(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        ctx: &OutboundContext,
+    ) -> Result<(), String> {
+        let Some(outbound) = self.reply_outbound(text, ctx).await else {
+            return Ok(());
+        };
+        self.post_text(external_chat_id, &outbound, self.anchor(ctx))
+            .await
+            .map(|_| ())
+    }
+
+    async fn send_reply_tracked(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        ctx: &OutboundContext,
+        delivery_id: &str,
+    ) -> Result<(), microclaw::engine::channel_adapter::PartialDelivery> {
+        let Some(outbound) = self.reply_outbound(text, ctx).await else {
+            return Ok(());
+        };
+        let anchor = self.anchor(ctx);
+        microclaw::engine::channel_adapter::send_parts_in_order(
+            split_text(&outbound, FEISHU_TEXT_MAX_LEN),
+            |index, part| async move {
+                let uuid = feishu_uuid_for(&format!("{delivery_id}:{}", index + 1));
+                self.post_message(
+                    external_chat_id,
+                    "text",
+                    feishu_text_content(&part),
+                    anchor,
+                    Some(&uuid),
+                )
                 .await
-                .map_err(|e| format!("Failed to parse Feishu send response: {e}"))?;
-            let code = resp_json.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
-            if code != 0 {
-                let msg = resp_json
-                    .get("msg")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("unknown");
-                return Err(format!("Feishu send_message error: code={code} msg={msg}"));
-            }
-        }
-        Ok(())
+                .map(|_| ())
+            },
+        )
+        .await
+    }
+
+    async fn send_notice(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        ctx: &OutboundContext,
+    ) -> Result<Option<String>, String> {
+        self.post_text(external_chat_id, text, self.anchor(ctx))
+            .await
+    }
+
+    async fn edit_text(
+        &self,
+        _external_chat_id: &str,
+        message_id: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        let token = self.ensure_token().await?;
+        feishu_request(
+            &self.http_client,
+            reqwest::Method::PUT,
+            format!("{}/open-apis/im/v1/messages/{message_id}", self.base_url),
+            &token,
+            Some(&feishu_text_update_body(text)),
+            "update_message",
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn send_buttons(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        buttons: &[ChannelButton],
+        ctx: &OutboundContext,
+    ) -> Result<Option<String>, String> {
+        self.post_message(
+            external_chat_id,
+            "interactive",
+            feishu_button_card(text, buttons).to_string(),
+            self.anchor(ctx),
+            None,
+        )
+        .await
+    }
+
+    async fn answer_button(&self, tap: &ButtonTapHandle, ack_text: &str) -> Result<(), String> {
+        let Some(message_id) = tap.message_id.as_deref() else {
+            return Ok(());
+        };
+        let token = self.ensure_token().await?;
+        feishu_request(
+            &self.http_client,
+            reqwest::Method::PATCH,
+            format!("{}/open-apis/im/v1/messages/{message_id}", self.base_url),
+            &token,
+            Some(&feishu_card_update_body(&feishu_ack_card(ack_text))),
+            "update_card",
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn pin(&self, _external_chat_id: &str, message_id: &str) -> Result<(), String> {
+        let token = self.ensure_token().await?;
+        feishu_request(
+            &self.http_client,
+            reqwest::Method::POST,
+            format!("{}/open-apis/im/v1/pins", self.base_url),
+            &token,
+            Some(&serde_json::json!({ "message_id": message_id })),
+            "pin_message",
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn unpin(&self, _external_chat_id: &str, message_id: &str) -> Result<(), String> {
+        let token = self.ensure_token().await?;
+        feishu_request(
+            &self.http_client,
+            reqwest::Method::DELETE,
+            format!("{}/open-apis/im/v1/pins/{message_id}", self.base_url),
+            &token,
+            None,
+            "unpin_message",
+        )
+        .await
+        .map(|_| ())
     }
 
     async fn send_attachment(
@@ -911,6 +1181,7 @@ mod pb {
 const FRAME_METHOD_CONTROL: i32 = 0;
 const FRAME_METHOD_DATA: i32 = 1;
 const MSG_TYPE_EVENT: &str = "event";
+const MSG_TYPE_CARD: &str = "card";
 const MSG_TYPE_PING: &str = "ping";
 
 // ---------------------------------------------------------------------------
@@ -974,51 +1245,6 @@ async fn send_feishu_response(
         }
     }
     Ok(())
-}
-
-async fn reply_feishu_thread(
-    http_client: &reqwest::Client,
-    base_url: &str,
-    token: &str,
-    reply_to_message_id: &str,
-    text: &str,
-) -> Result<String, String> {
-    let content = serde_json::json!({ "text": text }).to_string();
-    let url = format!("{base_url}/open-apis/im/v1/messages/{reply_to_message_id}/reply");
-    let body = serde_json::json!({
-        "msg_type": "text",
-        "content": content,
-        "reply_in_thread": true,
-    });
-
-    let resp = http_client
-        .post(&url)
-        .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("Feishu reply_thread send failed: {e}"))?;
-
-    let resp_json: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Feishu reply_thread parse failed: {e}"))?;
-    let code = resp_json.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
-    if code != 0 {
-        let msg = resp_json
-            .get("msg")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown");
-        return Err(format!("Feishu reply_thread error: code={code} msg={msg}"));
-    }
-
-    resp_json
-        .pointer("/data/message_id")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .ok_or_else(|| "Feishu reply_thread: missing message_id".into())
 }
 
 fn looks_like_feishu_reaction_token(text: &str) -> Option<String> {
@@ -1297,30 +1523,6 @@ const FEISHU_EMOJI_TYPES: &[&str] = &[
     "Fade",
     "Status_PrivateMessage",
 ];
-
-const FEISHU_REACTION_PROTOCOL_PROMPT: &str = r#"
-Feishu reaction output protocol (optional, use only when appropriate):
-- For every Feishu or Lark message, choose exactly one of these 3 output modes:
-  1) Text only: return normal text.
-  2) Emoji only: output `reaction-only: <emoji-or-token>`.
-  3) Text + emoji: output:
-     `reaction: <emoji-or-token>`
-     `<reply text>`
-- You may also use `[reaction: <emoji-or-token>] <reply text>` for mode (3).
-- When you choose a reaction, pick only from this supported set:
-  `THUMBSUP`, `THUMBSDOWN`, `CLAP`, `THANKS`, `HEART`, `BROKENHEART`, `Fire`, `PARTY`, `SMILE`, `TearsofJoy`, `SOB`, `RAGE`, `FISTBUMP`, `ROCKET`, `100`, `LetMeSee`, `OK`, `LOVE`, `HAPPY`, `WINK`, `YEAH`, `STRONG`, `TOP`, `NO1`, `SPEECHLESS`.
-- For normal Feishu replies/reactions, do NOT call `send_message`; return the final assistant text directly so channel reaction parsing can run.
-- Only call `send_message` on Feishu when you must deliver an attachment/file via `attachment_path`.
-- Never output raw protocol text through `send_message` (for example `reaction-only: ...`, `reaction: ...`, `[reaction: ...]`, or lone tokens like `THUMBSUP`).
-"#;
-
-pub(crate) fn system_prompt_extension(caller_channel: &str) -> Option<&'static str> {
-    if caller_channel.starts_with("feishu") || caller_channel.starts_with("lark") {
-        Some(FEISHU_REACTION_PROTOCOL_PROMPT)
-    } else {
-        None
-    }
-}
 
 // ---------------------------------------------------------------------------
 // ACK Reaction (已读标记)
@@ -1627,178 +1829,161 @@ async fn send_feishu_reaction(
     Ok(())
 }
 
-struct FeishuReactionReplyContext<'a> {
-    app_state: &'a Arc<AppState>,
-    http_client: &'a reqwest::Client,
-    base_url: &'a str,
-    token: &'a str,
-    message_id: &'a str,
-    chat_id: i64,
-    bot_username: &'a str,
+/// Key of the button id inside a card button's `value` object.
+const FEISHU_BUTTON_VALUE_KEY: &str = "microclaw_button";
+/// Longest text sent as one Feishu message.
+const FEISHU_TEXT_MAX_LEN: usize = 4000;
+/// Feishu allows a message to be edited 20 times.
+const FEISHU_MAX_EDITS_PER_MESSAGE: u32 = 20;
+
+/// `Err` unless the Open API response carries `code: 0`.
+fn feishu_api_ok(body: &serde_json::Value, what: &str) -> Result<(), String> {
+    let code = body.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
+    if code == 0 {
+        return Ok(());
+    }
+    let msg = body
+        .get("msg")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
+    Err(format!("Feishu {what} error: code={code} msg={msg}"))
 }
 
-async fn try_send_feishu_reaction_token(
-    reaction_token: &str,
-    ctx: FeishuReactionReplyContext<'_>,
-) -> bool {
-    if ctx.message_id.trim().is_empty() {
-        return false;
-    }
-    let Some(emoji_type) = map_feishu_reaction_emoji_type(reaction_token) else {
-        return false;
+/// Path and body of one message send. With `anchor` the message is a reply
+/// inside the thread of that message; otherwise it is a new message in the
+/// chat. `uuid` is Feishu's idempotency key (a repeat within an hour is not
+/// delivered twice).
+fn feishu_send_request(
+    chat_id: &str,
+    msg_type: &str,
+    content: String,
+    anchor: Option<&str>,
+    uuid: Option<&str>,
+) -> (String, serde_json::Value) {
+    let (path, mut body) = match anchor.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(message_id) => (
+            format!("/open-apis/im/v1/messages/{message_id}/reply"),
+            serde_json::json!({
+                "msg_type": msg_type,
+                "content": content,
+                "reply_in_thread": true,
+            }),
+        ),
+        None => (
+            "/open-apis/im/v1/messages?receive_id_type=chat_id".to_string(),
+            serde_json::json!({
+                "receive_id": chat_id,
+                "msg_type": msg_type,
+                "content": content,
+            }),
+        ),
     };
-
-    if let Err(e) = send_feishu_reaction(
-        ctx.http_client,
-        ctx.base_url,
-        ctx.token,
-        ctx.message_id,
-        emoji_type,
-    )
-    .await
-    {
-        // Some tenants reject specific reaction types with code=231001.
-        // Fallback to SMILE so reaction mode remains functional.
-        if e.contains("code=231001")
-            && !emoji_type.eq_ignore_ascii_case("SMILE")
-            && send_feishu_reaction(
-                ctx.http_client,
-                ctx.base_url,
-                ctx.token,
-                ctx.message_id,
-                "SMILE",
-            )
-            .await
-            .is_ok()
-        {
-            warn!(
-                "Feishu: reaction '{}' unsupported, downgraded to SMILE",
-                reaction_token
-            );
-        } else {
-            warn!("Feishu: failed to send reaction '{reaction_token}': {e}");
-            return false;
-        }
+    if let Some(uuid) = uuid {
+        body["uuid"] = serde_json::json!(uuid);
     }
+    (path, body)
+}
 
-    let bot_msg = StoredMessage {
-        id: uuid::Uuid::new_v4().to_string(),
-        chat_id: ctx.chat_id,
-        sender_name: ctx.bot_username.to_string(),
-        content: format!("[reaction] {}", reaction_token),
-        is_from_bot: true,
-        timestamp: chrono::Utc::now().to_rfc3339(),
-    };
-    let _ = call_blocking(ctx.app_state.db.clone(), move |db| {
-        db.store_message(&bot_msg)
+fn feishu_text_content(text: &str) -> String {
+    serde_json::json!({ "text": text }).to_string()
+}
+
+/// Feishu's `uuid` is at most 50 characters; derive a stable one from the
+/// delivery's idempotency key.
+fn feishu_uuid_for(idempotency_key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(idempotency_key.as_bytes())
+        .iter()
+        .take(20)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// An interactive card: the prompt text and one row of buttons. Each
+/// button's `value` carries the button id back in the card-action callback.
+fn feishu_button_card(text: &str, buttons: &[ChannelButton]) -> serde_json::Value {
+    let actions: Vec<serde_json::Value> = buttons
+        .iter()
+        .map(|b| {
+            serde_json::json!({
+                "tag": "button",
+                "text": { "tag": "plain_text", "content": b.label },
+                "type": match b.style {
+                    ButtonStyle::Success | ButtonStyle::Primary => "primary",
+                    ButtonStyle::Danger => "danger",
+                },
+                "value": { FEISHU_BUTTON_VALUE_KEY: b.id },
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "config": { "wide_screen_mode": true },
+        "elements": [
+            { "tag": "div", "text": { "tag": "plain_text", "content": text } },
+            { "tag": "action", "actions": actions },
+        ],
     })
-    .await;
-    true
 }
 
-async fn update_feishu_message(
-    http_client: &reqwest::Client,
-    base_url: &str,
-    token: &str,
-    message_id: &str,
-    text: &str,
-) -> Result<(), String> {
-    let url = format!("{base_url}/open-apis/im/v1/messages/{message_id}");
-    let content = serde_json::json!({ "text": text }).to_string();
-    let body = serde_json::json!({
-        "msg_type": "text",
-        "content": content,
-    });
+/// The card a button message is replaced with once a choice was made: the
+/// acknowledgement text and no buttons, so it cannot be tapped twice.
+fn feishu_ack_card(text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "config": { "wide_screen_mode": true },
+        "elements": [
+            { "tag": "div", "text": { "tag": "plain_text", "content": text } },
+        ],
+    })
+}
 
-    let resp = http_client
-        .put(&url)
-        .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .json(&body)
+/// `PUT /im/v1/messages/{id}` body that replaces a text message.
+fn feishu_text_update_body(text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "msg_type": "text",
+        "content": feishu_text_content(text),
+    })
+}
+
+/// `PATCH /im/v1/messages/{id}` body that replaces a card.
+fn feishu_card_update_body(card: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({ "content": card.to_string() })
+}
+
+/// Send one authenticated JSON request and check the Open API `code`.
+async fn feishu_request(
+    http_client: &reqwest::Client,
+    method: reqwest::Method,
+    url: String,
+    token: &str,
+    body: Option<&serde_json::Value>,
+    what: &str,
+) -> Result<serde_json::Value, String> {
+    let mut req = http_client
+        .request(method, &url)
+        .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"));
+    if let Some(body) = body {
+        req = req
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .json(body);
+    }
+    let resp = req
         .send()
         .await
-        .map_err(|e| format!("Feishu update_message failed: {e}"))?;
-
-    let resp_json: serde_json::Value = resp
+        .map_err(|e| format!("Feishu {what} failed: {e}"))?;
+    let json: serde_json::Value = resp
         .json()
         .await
-        .map_err(|e| format!("Feishu update_message parse failed: {e}"))?;
-    let code = resp_json.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
-    if code != 0 {
-        let msg = resp_json
-            .get("msg")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown");
-        return Err(format!(
-            "Feishu update_message error: code={code} msg={msg}"
-        ));
-    }
-    Ok(())
+        .map_err(|e| format!("Feishu {what} parse failed: {e}"))?;
+    feishu_api_ok(&json, what)?;
+    Ok(json)
 }
 
-fn format_tool_input_summary(name: &str, input: &serde_json::Value) -> String {
-    match name {
-        "bash" => {
-            let cmd = input.get("command").and_then(|v| v.as_str()).unwrap_or("");
-            if cmd.is_empty() {
-                "bash".into()
-            } else if cmd.len() > 200 {
-                format!("bash: {}...", &cmd[..200])
-            } else {
-                format!("bash: {}", cmd)
-            }
-        }
-        "read_file" => {
-            let path = input
-                .get("file_path")
-                .and_then(|v| v.as_str())
-                .unwrap_or("?");
-            format!("read_file: {}", path)
-        }
-        "write_file" => {
-            let path = input
-                .get("file_path")
-                .and_then(|v| v.as_str())
-                .unwrap_or("?");
-            format!("write_file: {}", path)
-        }
-        "edit_file" => {
-            let path = input
-                .get("file_path")
-                .and_then(|v| v.as_str())
-                .unwrap_or("?");
-            format!("edit_file: {}", path)
-        }
-        "glob" => {
-            let pattern = input.get("pattern").and_then(|v| v.as_str()).unwrap_or("?");
-            format!("glob: {}", pattern)
-        }
-        "grep" => {
-            let pattern = input.get("pattern").and_then(|v| v.as_str()).unwrap_or("?");
-            format!("grep: {}", pattern)
-        }
-        "web_search" => {
-            let query = input.get("query").and_then(|v| v.as_str()).unwrap_or("?");
-            format!("web_search: {}", query)
-        }
-        "web_fetch" => {
-            let url = input.get("url").and_then(|v| v.as_str()).unwrap_or("?");
-            format!("web_fetch: {}", url)
-        }
-        _ => {
-            let compact = serde_json::to_string(input).unwrap_or_default();
-            if compact.len() > 200 {
-                format!("{}: {}...", name, &compact[..200])
-            } else if compact == "{}" || compact == "null" {
-                name.to_string()
-            } else {
-                format!("{}: {}", name, compact)
-            }
-        }
-    }
+fn feishu_sent_message_id(resp: &serde_json::Value) -> Option<String> {
+    resp.pointer("/data/message_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
 }
-
-/// Parse Feishu message content JSON. Text messages have `{"text":"..."}`.
 fn parse_message_content(content: &str, message_type: &str) -> String {
     match message_type {
         "text" => {
@@ -2098,7 +2283,7 @@ pub struct FeishuRuntimeContext {
 
 pub async fn start_feishu_bot(app_state: Arc<AppState>, runtime: FeishuRuntimeContext) {
     let feishu_cfg = runtime.config.clone();
-    mark_runtime_started(&runtime.channel_name);
+    mark_channel_started(&runtime.channel_name);
 
     let base_url = resolve_domain(&feishu_cfg.domain);
     let http_client = reqwest::Client::new();
@@ -2255,7 +2440,7 @@ async fn run_ws_connection(
                     // ACK every DATA frame immediately to avoid server retries.
                     send_ack(&write, &frame).await;
 
-                    if msg_type == MSG_TYPE_EVENT {
+                    if msg_type == MSG_TYPE_EVENT || msg_type == MSG_TYPE_CARD {
                         // Parse event payload
                         let payload_str = String::from_utf8_lossy(&frame.payload).to_string();
                         let event: serde_json::Value = match serde_json::from_str(&payload_str) {
@@ -2342,42 +2527,47 @@ async fn send_ack(write: &WsSink, request_frame: &pb::Frame) {
 // Event handling (shared by WS and webhook)
 // ---------------------------------------------------------------------------
 
-/// Handle a Feishu event envelope. Dispatches im.message.receive_v1 events.
-async fn handle_feishu_event(
-    app_state: Arc<AppState>,
-    http_client: reqwest::Client,
-    runtime: FeishuRuntimeContext,
-    feishu_cfg: &FeishuChannelConfig,
-    base_url: &str,
-    bot_open_id: &str,
-    event: &serde_json::Value,
-) {
-    // The event structure for im.message.receive_v1:
-    // {
-    //   "schema": "2.0",
-    //   "header": { "event_type": "im.message.receive_v1", ... },
-    //   "event": {
-    //     "sender": { "sender_id": { "open_id": "..." }, "sender_type": "user" },
-    //     "message": {
-    //       "message_id": "...",
-    //       "chat_id": "...",
-    //       "chat_type": "p2p" | "group",
-    //       "message_type": "text",
-    //       "content": "{\"text\":\"hello\"}",
-    //       "mentions": [{ "key": "@_user_1", "id": { "open_id": "..." } }]
-    //     }
-    //   }
-    // }
+/// The fields of an `im.message.receive_v1` event the channel uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FeishuMessageEvent {
+    chat_id: String,
+    is_dm: bool,
+    sender_open_id: String,
+    message_id: String,
+    /// The message this one replies to, if any.
+    parent_id: Option<String>,
+    message_type: String,
+    content_raw: String,
+    /// `content_raw` rendered to plain text.
+    text: String,
+    create_time_ms: Option<i64>,
+    bot_mentioned: bool,
+    at_all: bool,
+}
 
+/// Parse an event envelope into a user message. `None` for other event
+/// types, the bot's own messages and messages without content.
+///
+/// ```json
+/// { "schema": "2.0",
+///   "header": { "event_type": "im.message.receive_v1" },
+///   "event": {
+///     "sender": { "sender_id": { "open_id": "ou_…" }, "sender_type": "user" },
+///     "message": { "message_id": "om_…", "chat_id": "oc_…", "chat_type": "p2p" | "group",
+///                  "message_type": "text", "content": "{\"text\":\"hello\"}",
+///                  "mentions": [{ "key": "@_user_1", "id": { "open_id": "ou_…" } }] } } }
+/// ```
+fn parse_feishu_message_event(
+    event: &serde_json::Value,
+    bot_open_id: &str,
+) -> Option<FeishuMessageEvent> {
     let event_type = event
         .pointer("/header/event_type")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-
     if event_type != "im.message.receive_v1" {
-        return;
+        return None;
     }
-
     let evt = &event["event"];
     let sender_open_id = evt
         .pointer("/sender/sender_id/open_id")
@@ -2387,101 +2577,517 @@ async fn handle_feishu_event(
         .pointer("/sender/sender_type")
         .and_then(|v| v.as_str())
         .unwrap_or("user");
-
-    // Skip bot's own messages
+    // Skip the bot's own messages.
     if sender_open_id == bot_open_id || sender_type == "bot" {
-        return;
+        return None;
     }
 
     let message = &evt["message"];
-    let chat_id_str = message
-        .get("chat_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let chat_type_raw = message
-        .get("chat_type")
-        .and_then(|v| v.as_str())
-        .unwrap_or("p2p");
+    let field = |name: &str| message.get(name).and_then(|v| v.as_str()).unwrap_or("");
+    let chat_id = field("chat_id");
+    let content_raw = field("content");
+    if chat_id.is_empty() || content_raw.is_empty() {
+        return None;
+    }
     let message_type = message
         .get("message_type")
         .and_then(|v| v.as_str())
         .unwrap_or("text");
-    let content_raw = message
-        .get("content")
+    let text = parse_message_content(content_raw, message_type);
+    if text.trim().is_empty() {
+        return None;
+    }
+    let is_dm = message
+        .get("chat_type")
         .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let message_id = message
-        .get("message_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let message_create_time_ms = message.get("create_time").and_then(|v| {
-        v.as_str()
-            .and_then(|s| s.parse::<i64>().ok())
-            .or_else(|| v.as_i64())
-    });
-    info!(
-        "Feishu: received message chat_id={} message_id={} sender_open_id={} type={} content={}",
-        chat_id_str, message_id, sender_open_id, message_type, content_raw
-    );
-    if should_drop_recent_duplicate_message(&runtime.channel_name, message_id) {
-        return;
+        .unwrap_or("p2p")
+        == "p2p";
+
+    // Group mentions: a direct @bot and @all both address the bot.
+    let (bot_mentioned, at_all) = if is_dm {
+        (false, false)
+    } else {
+        let flags = parse_feishu_mentions(
+            message.get("mentions").and_then(|v| v.as_array()),
+            bot_open_id,
+        );
+        (
+            flags.bot_mentioned,
+            flags.at_all || text_has_at_all_marker(&text, content_raw),
+        )
+    };
+
+    Some(FeishuMessageEvent {
+        chat_id: chat_id.to_string(),
+        is_dm,
+        sender_open_id: sender_open_id.to_string(),
+        message_id: field("message_id").to_string(),
+        parent_id: Some(field("parent_id"))
+            .filter(|v| !v.is_empty())
+            .map(ToOwned::to_owned),
+        message_type: message_type.to_string(),
+        content_raw: content_raw.to_string(),
+        text,
+        create_time_ms: message.get("create_time").and_then(|v| {
+            v.as_str()
+                .and_then(|s| s.parse::<i64>().ok())
+                .or_else(|| v.as_i64())
+        }),
+        bot_mentioned,
+        at_all,
+    })
+}
+
+/// What media handling adds to a message before it enters the pipeline.
+#[derive(Debug, Default)]
+struct FeishuMedia {
+    /// Replaces the event text when set.
+    text: Option<String>,
+    images: Vec<InboundImage>,
+    reply_quote: Option<ReplyQuote>,
+}
+
+/// Build the channel-neutral inbound message. Pure.
+fn translate_feishu_message(
+    runtime: &FeishuRuntimeContext,
+    evt: &FeishuMessageEvent,
+    media: FeishuMedia,
+) -> InboundMessage {
+    let text = media.text.unwrap_or_else(|| evt.text.clone());
+    let text = if !evt.is_dm && evt.at_all {
+        format!("[Feishu metadata] This group message included @all.\n{text}")
+    } else {
+        text
+    };
+    // In topic mode every outbound action replies inside the thread that
+    // hangs off the inbound message.
+    let thread =
+        (runtime.config.topic_mode && !evt.message_id.is_empty()).then(|| evt.message_id.clone());
+    InboundMessage {
+        channel: runtime.channel_name.clone(),
+        external_chat_id: evt.chat_id.clone(),
+        chat_kind: if evt.is_dm {
+            ConversationKind::Private
+        } else {
+            ConversationKind::Group
+        },
+        db_chat_type: if evt.is_dm {
+            "feishu_dm"
+        } else {
+            "feishu_group"
+        }
+        .to_string(),
+        chat_title: Some(format!("feishu-{}", evt.chat_id)),
+        sender_id: Some(evt.sender_open_id.clone()),
+        sender_name: evt.sender_open_id.clone(),
+        message_id: evt.message_id.clone(),
+        timestamp_ms: evt.create_time_ms,
+        text,
+        images: media.images,
+        attachments: Vec::new(),
+        reply_quote: media.reply_quote,
+        addressed: evt.is_dm || evt.bot_mentioned || evt.at_all,
+        thread,
+        voice: false,
+        disposition: InboundDisposition::Process,
+        fallback_chat_id: None,
+        bot_username: runtime.bot_username.clone(),
+    }
+}
+
+fn is_placeholder_text(text: &str) -> bool {
+    text.trim().is_empty() || text.trim().starts_with('{')
+}
+
+/// Download what the message carries (image, file, audio) and fetch the
+/// quoted message. `Err(())` = the message was answered here and must not
+/// reach the pipeline (file too large).
+async fn load_feishu_media(
+    app_state: &Arc<AppState>,
+    http_client: &reqwest::Client,
+    runtime: &FeishuRuntimeContext,
+    base_url: &str,
+    token: &str,
+    evt: &FeishuMessageEvent,
+) -> Result<FeishuMedia, ()> {
+    let mut media = FeishuMedia::default();
+    let content = serde_json::from_str::<serde_json::Value>(&evt.content_raw).ok();
+    let key = |name: &str| {
+        content
+            .as_ref()
+            .and_then(|v| v.get(name))
+            .and_then(|k| k.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let user = evt.sender_open_id.as_str();
+
+    match evt.message_type.as_str() {
+        "image" => {
+            let image_key = key("image_key");
+            if !image_key.is_empty() {
+                match download_feishu_resource(
+                    http_client,
+                    base_url,
+                    token,
+                    &evt.message_id,
+                    &image_key,
+                    "image",
+                )
+                .await
+                {
+                    Ok(bytes) => {
+                        media.images.push(InboundImage {
+                            media_type: guess_image_media_type(&bytes),
+                            base64: base64_encode(&bytes),
+                        });
+                        // The pipeline stores an image message as `[image]`.
+                        if is_placeholder_text(&evt.text) {
+                            media.text = Some(String::new());
+                        }
+                    }
+                    Err(e) => error!("Feishu: failed to download image {image_key}: {e}"),
+                }
+            }
+        }
+        "file" => {
+            let file_key = key("file_key");
+            let file_name = Some(key("file_name"))
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "feishu-file.bin".to_string());
+            if !file_key.is_empty() {
+                match download_feishu_resource(
+                    http_client,
+                    base_url,
+                    token,
+                    &evt.message_id,
+                    &file_key,
+                    "file",
+                )
+                .await
+                {
+                    Ok(bytes) => {
+                        let max_bytes = app_state
+                            .config
+                            .max_document_size_mb
+                            .saturating_mul(1024)
+                            .saturating_mul(1024);
+                        if (bytes.len() as u64) > max_bytes {
+                            let _ = send_feishu_response(
+                                http_client,
+                                base_url,
+                                token,
+                                &evt.chat_id,
+                                &format!(
+                                    "File is too large ({} bytes). Max allowed is {} MB.",
+                                    bytes.len(),
+                                    app_state.config.max_document_size_mb
+                                ),
+                                &evt.message_id,
+                                runtime.config.topic_mode,
+                            )
+                            .await;
+                            return Err(());
+                        }
+
+                        let safe_name: String = file_name
+                            .chars()
+                            .map(|c| match c {
+                                'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | '-' | '_' => c,
+                                _ => '_',
+                            })
+                            .collect();
+                        let dir = std::path::Path::new(&app_state.config.working_dir)
+                            .join("uploads")
+                            .join(runtime.channel_name.replace('/', "_"))
+                            .join(&evt.chat_id);
+                        let mut saved_path: Option<String> = None;
+                        if let Err(e) = std::fs::create_dir_all(&dir) {
+                            error!("Failed to create upload dir {}: {e}", dir.display());
+                        } else {
+                            let ts = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+                            let path = dir.join(format!("{}-{}", ts, safe_name));
+                            match tokio::fs::write(&path, &bytes).await {
+                                Ok(()) => saved_path = Some(path.display().to_string()),
+                                Err(e) => {
+                                    error!("Failed to save feishu file {}: {e}", path.display())
+                                }
+                            }
+                        }
+                        let file_note = format!(
+                            "[document] filename={} bytes={}{}",
+                            file_name,
+                            bytes.len(),
+                            saved_path
+                                .as_ref()
+                                .map(|p| format!(" saved_path={}", p))
+                                .unwrap_or_default(),
+                        );
+                        media.text = Some(if is_placeholder_text(&evt.text) {
+                            file_note
+                        } else {
+                            format!("{}\n\n{}", evt.text.trim(), file_note)
+                        });
+                    }
+                    Err(e) => {
+                        error!("Feishu: failed to download file {file_key}: {e}");
+                        if is_placeholder_text(&evt.text) {
+                            media.text = Some(format!("[document] download failed: {e}"));
+                        }
+                    }
+                }
+            }
+        }
+        "audio" => {
+            let file_key = key("file_key");
+            if !file_key.is_empty() {
+                media.text = Some(if crate::voice::can_transcribe(&app_state.config) {
+                    match download_feishu_resource(
+                        http_client,
+                        base_url,
+                        token,
+                        &evt.message_id,
+                        &file_key,
+                        "file",
+                    )
+                    .await
+                    {
+                        Ok(bytes) => {
+                            match crate::voice::transcribe_audio(&app_state.config, &bytes).await {
+                                Ok(transcription) => {
+                                    crate::voice::format_voice_inbound(user, &transcription)
+                                }
+                                Err(e) => {
+                                    error!("Feishu: voice transcription failed: {e}");
+                                    crate::voice::format_voice_inbound_error(user, &e)
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            error!("Feishu: failed to download audio {file_key}: {e}");
+                            crate::voice::format_voice_inbound_error(user, &e)
+                        }
+                    }
+                } else {
+                    format!(
+                        "[audio message] file_key={file_key} (transcription disabled — set openai_api_key or voice_transcription_command)"
+                    )
+                });
+            }
+        }
+        "media" | "sticker" if is_placeholder_text(&evt.text) => {
+            media.text = Some(format!("[{}]", evt.message_type));
+        }
+        _ => {}
     }
 
-    if let (Some(create_time_ms), Some(start_ms)) = (
-        message_create_time_ms,
-        runtime_start_ms(&runtime.channel_name),
-    ) {
-        if create_time_ms < start_ms {
-            info!(
-                "Feishu: dropping pre-start message channel={} message_id={} create_time_ms={} startup_ms={}",
-                runtime.channel_name.as_str(),
-                message_id,
-                create_time_ms,
-                start_ms
-            );
-            return;
+    // Reply-quote forwarding: fetch the message this one replies to.
+    if let Some(parent_id) = evt.parent_id.as_deref() {
+        match fetch_feishu_message(http_client, base_url, token, parent_id).await {
+            Ok(body) => media.reply_quote = parse_feishu_quoted_message(&body),
+            Err(e) => warn!("Feishu: failed to fetch quoted message {parent_id}: {e}"),
         }
     }
+    Ok(media)
+}
 
-    if chat_id_str.is_empty() || content_raw.is_empty() {
+/// `GET /im/v1/messages/{id}`: the raw response body.
+async fn fetch_feishu_message(
+    http_client: &reqwest::Client,
+    base_url: &str,
+    token: &str,
+    message_id: &str,
+) -> Result<serde_json::Value, String> {
+    let url = format!("{base_url}/open-apis/im/v1/messages/{message_id}");
+    let resp = http_client
+        .get(&url)
+        .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+        .send()
+        .await
+        .map_err(|e| format!("Feishu get_message failed: {e}"))?;
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Feishu get_message parse failed: {e}"))?;
+    feishu_api_ok(&body, "get_message")?;
+    Ok(body)
+}
+
+/// Extract the quoted text and its author from a `GET message` response.
+fn parse_feishu_quoted_message(body: &serde_json::Value) -> Option<ReplyQuote> {
+    let item = body.pointer("/data/items/0")?;
+    let msg_type = item
+        .get("msg_type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("text");
+    let content = item.pointer("/body/content").and_then(|v| v.as_str())?;
+    let text = parse_message_content(content, msg_type);
+    if text.trim().is_empty() || text.trim().starts_with('{') {
+        return None;
+    }
+    let author = item
+        .pointer("/sender/id")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned);
+    Some(ReplyQuote { author, text })
+}
+
+/// A tap on a card button, parsed from a card-action callback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FeishuCardAction {
+    button_id: String,
+    operator_open_id: String,
+    open_message_id: String,
+    open_chat_id: String,
+}
+
+/// Parse a card-action callback. Accepts the schema 2.0 event
+/// (`card.action.trigger`) and the legacy flat callback body.
+///
+/// ```json
+/// { "schema": "2.0", "header": { "event_type": "card.action.trigger" },
+///   "event": { "operator": { "open_id": "ou_…" },
+///              "action": { "value": { "microclaw_button": "apv:1:42:p" }, "tag": "button" },
+///              "context": { "open_message_id": "om_…", "open_chat_id": "oc_…" } } }
+/// ```
+fn parse_feishu_card_action(event: &serde_json::Value) -> Option<FeishuCardAction> {
+    let str_at = |pointer: &str| {
+        event
+            .pointer(pointer)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let event_type = str_at("/header/event_type");
+    let (value, operator, message, chat) = if event_type == "card.action.trigger" {
+        (
+            event.pointer("/event/action/value")?,
+            str_at("/event/operator/open_id"),
+            str_at("/event/context/open_message_id"),
+            str_at("/event/context/open_chat_id"),
+        )
+    } else if event_type.is_empty() && event.pointer("/action/value").is_some() {
+        (
+            event.pointer("/action/value")?,
+            str_at("/open_id"),
+            str_at("/open_message_id"),
+            str_at("/open_chat_id"),
+        )
+    } else {
+        return None;
+    };
+    // The value is an object on current clients; older ones send it as a
+    // JSON string.
+    let parsed;
+    let value = match value.as_str() {
+        Some(raw) => {
+            parsed = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+            &parsed
+        }
+        None => value,
+    };
+    let button_id = value.get(FEISHU_BUTTON_VALUE_KEY)?.as_str()?.to_string();
+    if button_id.is_empty() || chat.is_empty() {
+        return None;
+    }
+    Some(FeishuCardAction {
+        button_id,
+        operator_open_id: operator,
+        open_message_id: message,
+        open_chat_id: chat,
+    })
+}
+
+fn chat_allowed(feishu_cfg: &FeishuChannelConfig, chat_id: &str) -> bool {
+    feishu_cfg.allowed_chats.is_empty() || feishu_cfg.allowed_chats.iter().any(|c| c == chat_id)
+}
+
+/// Handle a Feishu event envelope (shared by the long connection and the
+/// webhook): a user message goes to the inbound pipeline, a card-button tap
+/// re-enters it as a button tap.
+async fn handle_feishu_event(
+    app_state: Arc<AppState>,
+    http_client: reqwest::Client,
+    runtime: FeishuRuntimeContext,
+    feishu_cfg: &FeishuChannelConfig,
+    base_url: &str,
+    bot_open_id: &str,
+    event: &serde_json::Value,
+) {
+    if let Some(action) = parse_feishu_card_action(event) {
+        if !chat_allowed(feishu_cfg, &action.open_chat_id) {
+            return;
+        }
+        // Feishu redelivers a callback that was not answered in time.
+        let event_id = event
+            .pointer("/header/event_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if should_drop_recent_duplicate_message(&format!("{}#card", runtime.channel_name), event_id)
+        {
+            return;
+        }
+        process_button_tap(
+            app_state,
+            ButtonTap {
+                channel: runtime.channel_name.clone(),
+                button_id: action.button_id,
+                clicker_name: action.operator_open_id,
+                handle: ButtonTapHandle {
+                    external_chat_id: action.open_chat_id,
+                    message_id: Some(action.open_message_id).filter(|v| !v.is_empty()),
+                    callback_token: None,
+                },
+                thread: None,
+                bot_username: runtime.bot_username.clone(),
+            },
+        )
+        .await;
         return;
     }
 
-    let is_dm = chat_type_raw == "p2p";
-    let text = parse_message_content(content_raw, message_type);
-
-    if text.trim().is_empty() {
+    let Some(evt) = parse_feishu_message_event(event, bot_open_id) else {
+        return;
+    };
+    info!(
+        "Feishu: received message chat_id={} message_id={} sender_open_id={} type={} content={}",
+        evt.chat_id, evt.message_id, evt.sender_open_id, evt.message_type, evt.content_raw
+    );
+    // Feishu redelivers an event that was not acknowledged in time. Drop the
+    // repeat here, before the reaction and the downloads; the pipeline keeps
+    // its own duplicate check on the message id.
+    if should_drop_recent_duplicate_message(
+        &format!("{}#event", runtime.channel_name),
+        &evt.message_id,
+    ) {
+        return;
+    }
+    if should_drop_pre_start_message(&runtime.channel_name, &evt.message_id, evt.create_time_ms) {
+        return;
+    }
+    if !chat_allowed(feishu_cfg, &evt.chat_id) {
         return;
     }
 
-    // Check allowed_chats filter
-    if !feishu_cfg.allowed_chats.is_empty()
-        && !feishu_cfg.allowed_chats.iter().any(|c| c == chat_id_str)
-    {
-        return;
-    }
-
-    // Send ACK reaction (已读标记) — only when enabled in config
-    if feishu_cfg.ack_reaction {
+    // ACK reaction (已读标记), only when enabled in config.
+    if feishu_cfg.ack_reaction && !evt.message_id.is_empty() {
         let ack_http_client = http_client.clone();
         let ack_base_url = base_url.to_string();
         let ack_app_id = feishu_cfg.app_id.clone();
         let ack_app_secret = feishu_cfg.app_secret.clone();
-        let ack_message_id = message_id.to_string();
-        let ack_text = text.clone();
+        let ack_message_id = evt.message_id.clone();
+        let emoji = random_feishu_ack_reaction(&evt.text);
         tokio::spawn(async move {
-            // Send ACK reaction with locale-aware emoji
-            let emoji = random_feishu_ack_reaction(&ack_text);
-            let token = match get_token(
+            let Ok(token) = get_token(
                 &ack_http_client,
                 &ack_base_url,
                 &ack_app_id,
                 &ack_app_secret,
             )
             .await
-            {
-                Ok(t) => t,
-                Err(_) => return,
+            else {
+                return;
             };
             if let Err(e) = send_feishu_reaction(
                 &ack_http_client,
@@ -2497,80 +3103,6 @@ async fn handle_feishu_event(
         });
     }
 
-    // Group mentions: direct @bot and @all are treated as mention signals.
-    let mention_flags = if !is_dm {
-        let mut flags = parse_feishu_mentions(
-            message.get("mentions").and_then(|v| v.as_array()),
-            bot_open_id,
-        );
-        if text_has_at_all_marker(&text, content_raw) {
-            flags.at_all = true;
-        }
-        flags
-    } else {
-        MentionFlags {
-            bot_mentioned: false,
-            at_all: false,
-        }
-    };
-
-    handle_feishu_message(
-        app_state,
-        http_client,
-        runtime,
-        feishu_cfg,
-        base_url,
-        bot_open_id,
-        chat_id_str,
-        sender_open_id,
-        &text,
-        is_dm,
-        mention_flags.bot_mentioned,
-        mention_flags.at_all,
-        message_id,
-        message_type,
-        content_raw,
-    )
-    .await;
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn handle_feishu_message(
-    app_state: Arc<AppState>,
-    http_client: reqwest::Client,
-    runtime: FeishuRuntimeContext,
-    feishu_cfg: &FeishuChannelConfig,
-    base_url: &str,
-    _bot_open_id: &str,
-    external_chat_id: &str,
-    user: &str,
-    text: &str,
-    is_dm: bool,
-    is_mentioned: bool,
-    is_at_all: bool,
-    message_id: &str,
-    message_type: &str,
-    content_raw: &str,
-) {
-    let chat_type = if is_dm { "feishu_dm" } else { "feishu_group" };
-    let title = format!("feishu-{external_chat_id}");
-
-    let chat_id = call_blocking(app_state.db.clone(), {
-        let external = external_chat_id.to_string();
-        let title = title.clone();
-        let chat_type = chat_type.to_string();
-        let channel_name = runtime.channel_name.clone();
-        move |db| db.resolve_or_create_chat_id(&channel_name, &external, Some(&title), &chat_type)
-    })
-    .await
-    .unwrap_or(0);
-
-    if chat_id == 0 {
-        error!("Feishu: failed to resolve chat ID for {external_chat_id}");
-        return;
-    }
-
-    // Handle slash commands
     let token = match get_token(
         &http_client,
         base_url,
@@ -2581,885 +3113,67 @@ async fn handle_feishu_message(
     {
         Ok(t) => t,
         Err(e) => {
-            error!("Feishu: failed to get token for response: {e}");
+            error!("Feishu: failed to get token for inbound message: {e}");
             return;
         }
     };
-
-    let mut text = text.to_string();
-    let mut image_data: Option<(String, String)> = None;
-
-    match message_type {
-        "image" => {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(content_raw) {
-                if let Some(image_key) = v.get("image_key").and_then(|k| k.as_str()) {
-                    match download_feishu_resource(
-                        &http_client,
-                        base_url,
-                        &token,
-                        message_id,
-                        image_key,
-                        "image",
-                    )
-                    .await
-                    {
-                        Ok(bytes) => {
-                            let media_type = guess_image_media_type(&bytes);
-                            image_data = Some((base64_encode(&bytes), media_type));
-                            if text.trim().is_empty() || text.trim().starts_with('{') {
-                                text = "[image]".to_string();
-                            }
-                        }
-                        Err(e) => {
-                            error!("Feishu: failed to download image {image_key}: {e}");
-                        }
-                    }
-                }
-            }
-        }
-        "file" => {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(content_raw) {
-                let file_key = v.get("file_key").and_then(|k| k.as_str()).unwrap_or("");
-                let file_name = v
-                    .get("file_name")
-                    .and_then(|k| k.as_str())
-                    .unwrap_or("feishu-file.bin");
-
-                if !file_key.is_empty() {
-                    match download_feishu_resource(
-                        &http_client,
-                        base_url,
-                        &token,
-                        message_id,
-                        file_key,
-                        "file",
-                    )
-                    .await
-                    {
-                        Ok(bytes) => {
-                            let max_bytes = app_state
-                                .config
-                                .max_document_size_mb
-                                .saturating_mul(1024)
-                                .saturating_mul(1024);
-                            if (bytes.len() as u64) > max_bytes {
-                                let _ = send_feishu_response(
-                                    &http_client,
-                                    base_url,
-                                    &token,
-                                    external_chat_id,
-                                    &format!(
-                                        "File is too large ({} bytes). Max allowed is {} MB.",
-                                        bytes.len(),
-                                        app_state.config.max_document_size_mb
-                                    ),
-                                    message_id,
-                                    feishu_cfg.topic_mode,
-                                )
-                                .await;
-                                return;
-                            }
-
-                            let safe_name: String = file_name
-                                .chars()
-                                .map(|c| match c {
-                                    'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | '-' | '_' => c,
-                                    _ => '_',
-                                })
-                                .collect();
-
-                            let dir = std::path::Path::new(&app_state.config.working_dir)
-                                .join("uploads")
-                                .join(runtime.channel_name.replace('/', "_"))
-                                .join(external_chat_id);
-                            let mut document_saved_path: Option<String> = None;
-                            if let Err(e) = std::fs::create_dir_all(&dir) {
-                                error!("Failed to create upload dir {}: {e}", dir.display());
-                            } else {
-                                let ts = chrono::Utc::now().format("%Y%m%d-%H%M%S");
-                                let path = dir.join(format!("{}-{}", ts, safe_name));
-                                match tokio::fs::write(&path, &bytes).await {
-                                    Ok(()) => {
-                                        document_saved_path = Some(path.display().to_string());
-                                    }
-                                    Err(e) => {
-                                        error!(
-                                            "Failed to save feishu file {}: {e}",
-                                            path.display()
-                                        );
-                                    }
-                                }
-                            }
-
-                            let file_note = format!(
-                                "[document] filename={} bytes={}{}",
-                                file_name,
-                                bytes.len(),
-                                document_saved_path
-                                    .as_ref()
-                                    .map(|p| format!(" saved_path={}", p))
-                                    .unwrap_or_default(),
-                            );
-
-                            if text.trim().is_empty() || text.trim().starts_with('{') {
-                                text = file_note;
-                            } else {
-                                text = format!("{}\n\n{}", text.trim(), file_note);
-                            }
-                        }
-                        Err(e) => {
-                            error!("Feishu: failed to download file {file_key}: {e}");
-                            if text.trim().is_empty() || text.trim().starts_with('{') {
-                                text = format!("[document] download failed: {e}");
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        "audio" => {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(content_raw) {
-                if let Some(file_key) = v.get("file_key").and_then(|k| k.as_str()) {
-                    if crate::voice::can_transcribe(&app_state.config) {
-                        match download_feishu_resource(
-                            &http_client,
-                            base_url,
-                            &token,
-                            message_id,
-                            file_key,
-                            "file",
-                        )
-                        .await
-                        {
-                            Ok(bytes) => {
-                                match crate::voice::transcribe_audio(&app_state.config, &bytes)
-                                    .await
-                                {
-                                    Ok(transcription) => {
-                                        text = crate::voice::format_voice_inbound(
-                                            user,
-                                            &transcription,
-                                        );
-                                    }
-                                    Err(e) => {
-                                        error!("Feishu: voice transcription failed: {e}");
-                                        text = crate::voice::format_voice_inbound_error(user, &e);
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                error!("Feishu: failed to download audio {file_key}: {e}");
-                                text = crate::voice::format_voice_inbound_error(user, &e);
-                            }
-                        }
-                    } else {
-                        text = format!(
-                            "[audio message] file_key={file_key} (transcription disabled — set openai_api_key or voice_transcription_command)"
-                        );
-                    }
-                }
-            }
-        }
-        "media" | "sticker" if text.trim().is_empty() || text.trim().starts_with('{') => {
-            text = format!("[{}]", message_type);
-        }
-        _ => {}
-    }
-
-    let inbound_text = if !is_dm && is_at_all {
-        format!("[Feishu metadata] This group message included @all.\n{text}")
-    } else {
-        text.to_string()
-    };
-    let trimmed = inbound_text.trim();
-    let should_respond = is_dm || is_mentioned || is_at_all;
-    let topic_mode = feishu_cfg.topic_mode;
-    let show_progress = feishu_cfg.show_progress;
-    let inbound_message_id = if message_id.is_empty() {
-        uuid::Uuid::new_v4().to_string()
-    } else {
-        message_id.to_string()
-    };
-    let stored = StoredMessage {
-        id: inbound_message_id.clone(),
-        chat_id,
-        sender_name: user.to_string(),
-        content: inbound_text.clone(),
-        is_from_bot: false,
-        timestamp: chrono::Utc::now().to_rfc3339(),
-    };
-    let inserted = call_blocking(app_state.db.clone(), move |db| {
-        db.store_message_if_new(&stored)
-    })
-    .await
-    .unwrap_or(false);
-    if !inserted {
-        info!(
-            "Feishu: skipping duplicate message chat_id={} message_id={}",
-            chat_id, inbound_message_id
-        );
+    let Ok(media) =
+        load_feishu_media(&app_state, &http_client, &runtime, base_url, &token, &evt).await
+    else {
         return;
-    }
-
-    if is_slash_command(trimmed) {
-        if !should_respond && !app_state.config.allow_group_slash_without_mention {
-            return;
-        }
-        if let Some(reply) = handle_chat_command(
-            &app_state,
-            chat_id,
-            &runtime.channel_name,
-            trimmed,
-            Some(user),
-        )
-        .await
-        {
-            let _ = send_feishu_response(
-                &http_client,
-                base_url,
-                &token,
-                external_chat_id,
-                &reply,
-                message_id,
-                topic_mode,
-            )
-            .await;
-            return;
-        }
-        if let Some(plugin_response) =
-            maybe_plugin_slash_response(&app_state.config, trimmed, chat_id, &runtime.channel_name)
-                .await
-        {
-            let _ = send_feishu_response(
-                &http_client,
-                base_url,
-                &token,
-                external_chat_id,
-                &plugin_response,
-                message_id,
-                topic_mode,
-            )
-            .await;
-            return;
-        }
-        let _ = send_feishu_response(
-            &http_client,
-            base_url,
-            &token,
-            external_chat_id,
-            &unknown_command_response(),
-            message_id,
-            topic_mode,
-        )
-        .await;
-        return;
-    }
-
-    // Determine if we should respond
-    if !should_respond {
-        info!(
-            "Feishu: skip reply chat_id={} reason=not_addressed is_dm={} is_mentioned={} is_at_all={}",
-            chat_id, is_dm, is_mentioned, is_at_all
-        );
-        return;
-    }
-
-    let feishu_chat_type = if is_dm { "private" } else { "group" };
-    let turn_guard = match app_state
-        .chat_turn_queue
-        .try_start_or_enqueue(
-            &runtime.channel_name,
-            chat_id,
-            PendingMessage {
-                sender_name: user.to_string(),
-                content: inbound_text.clone(),
-                message_id: inbound_message_id.clone(),
-                timestamp: chrono::Utc::now().to_rfc3339(),
-            },
-        )
-        .await
-    {
-        Some(guard) => guard,
-        None => {
-            info!(
-                "Feishu: message queued (chat busy): chat_id={}, message_id={}",
-                chat_id, inbound_message_id
-            );
-            return;
-        }
     };
+    let inbound = translate_feishu_message(&runtime, &evt, media);
+    process_inbound(app_state, inbound).await;
+}
 
-    info!(
-        "Feishu message from {} in {}: {}",
-        user,
-        external_chat_id,
-        inbound_text.chars().take(100).collect::<String>()
+/// Contract-test fixture: a sample platform event run through this channel's
+/// own translation (see `channels/contract_tests.rs`).
+#[cfg(test)]
+pub(crate) fn contract_inbound(
+    sample: &crate::channels::contract_tests::ContractSample,
+) -> Option<InboundMessage> {
+    let mut cfg = crate::config::Config::test_defaults();
+    cfg.channels.insert(
+        "feishu".into(),
+        serde_yaml::from_str(&format!(
+            "app_id: cli_contract\napp_secret: s\nbot_username: {}\n",
+            crate::channels::contract_tests::BOT_NAME
+        ))
+        .unwrap(),
     );
-
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
-
-    if topic_mode && show_progress && !message_id.is_empty() {
-        let progress_http = http_client.clone();
-        let progress_base = base_url.to_string();
-        let progress_token = token.clone();
-        let progress_reply_to = message_id.to_string();
-
-        struct ProgressState {
-            used_send_message_tool: bool,
-        }
-
-        let (progress_done_tx, progress_done_rx) = tokio::sync::oneshot::channel::<ProgressState>();
-
-        let progress_handle = tokio::spawn(async move {
-            let mut status_msg_id: Option<String> = None;
-            let mut lines: Vec<String> = Vec::new();
-            let mut dirty = false;
-            let mut used_send_message_tool = false;
-            // Feishu: max 20 edits per message; reserve 1 for the final status
-            const MAX_EDITS: u32 = 19;
-            let mut edit_count: u32 = 0;
-
-            let debounce = Duration::from_millis(1500);
-            let mut last_flush = Instant::now();
-
-            loop {
-                let event = tokio::time::timeout(debounce, event_rx.recv()).await;
-
-                match event {
-                    Ok(Some(AgentEvent::ToolStart { name, input, .. })) => {
-                        let summary = format_tool_input_summary(&name, &input);
-                        lines.push(format!("▶ Executing tool: {}", summary));
-                        dirty = true;
-                    }
-                    Ok(Some(AgentEvent::ToolResult {
-                        name,
-                        is_error,
-                        preview,
-                        duration_ms,
-                        ..
-                    })) => {
-                        if name == "send_message" && !is_error {
-                            used_send_message_tool = true;
-                        }
-                        if is_error {
-                            lines.push(format!(
-                                "✗ Tool '{}' failed ({}ms): {}",
-                                name, duration_ms, preview
-                            ));
-                        } else {
-                            lines.push(format!("✓ {} ({}ms)", name, duration_ms));
-                        }
-                        dirty = true;
-                    }
-                    Ok(Some(AgentEvent::Iteration { iteration })) => {
-                        if iteration > 1 {
-                            lines.push(format!("── iteration {} ──", iteration));
-                            dirty = true;
-                        }
-                    }
-                    Ok(Some(AgentEvent::MidTurnInjection { count })) => {
-                        lines.push(crate::channels::event_tap::mid_turn_injection_ack_text(
-                            count,
-                        ));
-                        dirty = true;
-                    }
-                    Ok(Some(_)) => {}
-                    Ok(None) => break,
-                    Err(_) => {}
-                }
-
-                if dirty && last_flush.elapsed() >= debounce {
-                    let text = format!("⏳ Processing...\n{}", lines.join("\n"));
-
-                    if let Some(ref mid) = status_msg_id {
-                        if edit_count < MAX_EDITS {
-                            if let Err(e) = update_feishu_message(
-                                &progress_http,
-                                &progress_base,
-                                &progress_token,
-                                mid,
-                                &text,
-                            )
-                            .await
-                            {
-                                warn!("Feishu: progress update failed: {e}");
-                            } else {
-                                edit_count += 1;
-                            }
-                        }
-                    } else {
-                        match reply_feishu_thread(
-                            &progress_http,
-                            &progress_base,
-                            &progress_token,
-                            &progress_reply_to,
-                            &text,
-                        )
-                        .await
-                        {
-                            Ok(mid) => {
-                                status_msg_id = Some(mid);
-                                edit_count = 0;
-                            }
-                            Err(e) => {
-                                warn!("Feishu: failed to create status message: {e}");
-                            }
-                        }
-                    }
-
-                    dirty = false;
-                    last_flush = Instant::now();
-                }
-            }
-
-            if let Some(ref mid) = status_msg_id {
-                let text = format!("✅ Done\n{}", lines.join("\n"));
-                if edit_count < MAX_EDITS {
-                    let _ = update_feishu_message(
-                        &progress_http,
-                        &progress_base,
-                        &progress_token,
-                        mid,
-                        &text,
-                    )
-                    .await;
-                }
-            }
-
-            let _ = progress_done_tx.send(ProgressState {
-                used_send_message_tool,
-            });
-        });
-
-        match process_with_agent_with_events_guarded(
-            &app_state,
-            AgentRequestContext {
-                caller_channel: &runtime.channel_name,
-                chat_id,
-                chat_type: feishu_chat_type,
-            },
-            None,
-            image_data,
-            Some(&event_tx),
-            Some(turn_guard),
+    let runtime = build_feishu_runtime_contexts(&cfg).remove(0);
+    let (text, mentions) = if sample.group && sample.mention {
+        (
+            format!("@_user_1 {}", sample.text),
+            serde_json::json!([{ "key": "@_user_1", "id": { "open_id": "ou_bot" } }]),
         )
-        .await
-        {
-            Ok(response) => {
-                drop(event_tx);
-                let _ = progress_handle.await;
-                let used_send_message_tool = progress_done_rx
-                    .await
-                    .map(|s| s.used_send_message_tool)
-                    .unwrap_or(false);
-                let (visible_response, thinking_text) =
-                    split_feishu_visible_and_thinking(&response);
-                if !thinking_text.is_empty() {
-                    info!(
-                        "Feishu: separated thinking block from visible reply ({} chars)",
-                        thinking_text.chars().count()
-                    );
-                }
-                let reaction_plan = parse_feishu_reaction_plan(&visible_response);
-                let mut sent_reaction = false;
-                if let Some(reaction_token) = reaction_plan.token.as_deref() {
-                    sent_reaction = try_send_feishu_reaction_token(
-                        reaction_token,
-                        FeishuReactionReplyContext {
-                            app_state: &app_state,
-                            http_client: &http_client,
-                            base_url,
-                            token: &token,
-                            message_id,
-                            chat_id,
-                            bot_username: &runtime.bot_username,
-                        },
-                    )
-                    .await;
-                }
-
-                if used_send_message_tool {
-                    if !visible_response.is_empty() {
-                        info!(
-                            "Feishu: suppressing final response for chat {} because send_message already delivered output",
-                            chat_id
-                        );
-                    } else {
-                        info!(
-                            "Feishu: no final response for chat {} because send_message tool handled output",
-                            chat_id
-                        );
-                    }
-                } else if !visible_response.is_empty() {
-                    if reaction_plan.reaction_only {
-                        if sent_reaction {
-                            return;
-                        }
-                        if reaction_plan.allow_text_fallback_on_reaction_failure {
-                            let outbound = compose_feishu_outbound(
-                                app_state.config.show_thinking,
-                                &thinking_text,
-                                &visible_response,
-                            );
-                            if let Err(e) = send_feishu_response(
-                                &http_client,
-                                base_url,
-                                &token,
-                                external_chat_id,
-                                &outbound,
-                                message_id,
-                                topic_mode,
-                            )
-                            .await
-                            {
-                                error!("Feishu: failed to send response: {e}");
-                            }
-
-                            let bot_msg = StoredMessage {
-                                id: uuid::Uuid::new_v4().to_string(),
-                                chat_id,
-                                sender_name: runtime.bot_username.clone(),
-                                content: outbound,
-                                is_from_bot: true,
-                                timestamp: chrono::Utc::now().to_rfc3339(),
-                            };
-                            let _ = call_blocking(app_state.db.clone(), move |db| {
-                                db.store_message(&bot_msg)
-                            })
-                            .await;
-                            return;
-                        }
-                        warn!(
-                            "Feishu: reaction-only requested but reaction send failed chat_id={}",
-                            chat_id
-                        );
-                        return;
-                    }
-
-                    let outbound_visible = if reaction_plan.token.is_some() {
-                        reaction_plan.text.clone()
-                    } else {
-                        visible_response.clone()
-                    };
-                    let outbound = compose_feishu_outbound(
-                        app_state.config.show_thinking,
-                        &thinking_text,
-                        &outbound_visible,
-                    );
-                    if outbound.is_empty() {
-                        return;
-                    }
-                    if let Err(e) = send_feishu_response(
-                        &http_client,
-                        base_url,
-                        &token,
-                        external_chat_id,
-                        &outbound,
-                        message_id,
-                        topic_mode,
-                    )
-                    .await
-                    {
-                        error!("Feishu: failed to send response: {e}");
-                    }
-
-                    let bot_msg = StoredMessage {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        chat_id,
-                        sender_name: runtime.bot_username.clone(),
-                        content: outbound,
-                        is_from_bot: true,
-                        timestamp: chrono::Utc::now().to_rfc3339(),
-                    };
-                    let _ =
-                        call_blocking(app_state.db.clone(), move |db| db.store_message(&bot_msg))
-                            .await;
-                } else {
-                    info!(
-                        "Feishu: agent returned empty response for chat {}, sending fallback",
-                        chat_id
-                    );
-                    let fallback =
-                        "I couldn't produce a visible reply after an automatic retry. Please try again.";
-                    let _ = send_feishu_response(
-                        &http_client,
-                        base_url,
-                        &token,
-                        external_chat_id,
-                        fallback,
-                        message_id,
-                        topic_mode,
-                    )
-                    .await;
-
-                    let bot_msg = StoredMessage {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        chat_id,
-                        sender_name: runtime.bot_username.clone(),
-                        content: fallback.to_string(),
-                        is_from_bot: true,
-                        timestamp: chrono::Utc::now().to_rfc3339(),
-                    };
-                    let _ =
-                        call_blocking(app_state.db.clone(), move |db| db.store_message(&bot_msg))
-                            .await;
-                }
-            }
-            Err(e) => {
-                drop(event_tx);
-                let _ = progress_handle.await;
-                error!("Error processing Feishu message: {e}");
-                if !should_suppress_user_error(&e) {
-                    let _ = send_feishu_response(
-                        &http_client,
-                        base_url,
-                        &token,
-                        external_chat_id,
-                        &format!("Error: {e}"),
-                        message_id,
-                        topic_mode,
-                    )
-                    .await;
-                }
-            }
-        }
     } else {
-        // Live event tap: echo MidTurnInjection acks concurrently with the
-        // agent loop. `used_send_message_tool` is still detected post-hoc
-        // below via ToolResult (Feishu uses the success-only signal).
-        let injection_ack: Option<crate::channels::event_tap::InjectionAck> =
-            if app_state.config.mid_turn_injection_echo {
-                let http_for_tap = http_client.clone();
-                let base_for_tap = base_url.to_string();
-                let token_for_tap = token.clone();
-                let chat_for_tap = external_chat_id.to_string();
-                let reply_to_for_tap = message_id.to_string();
-                let topic_mode_for_tap = topic_mode;
-                Some(Box::new(move |count| {
-                    let http = http_for_tap.clone();
-                    let base = base_for_tap.clone();
-                    let token = token_for_tap.clone();
-                    let chat = chat_for_tap.clone();
-                    let reply_to = reply_to_for_tap.clone();
-                    Box::pin(async move {
-                        let text = crate::channels::event_tap::mid_turn_injection_ack_text(count);
-                        if let Err(e) = send_feishu_response(
-                            &http,
-                            &base,
-                            &token,
-                            &chat,
-                            &text,
-                            &reply_to,
-                            topic_mode_for_tap,
-                        )
-                        .await
-                        {
-                            warn!("Feishu: failed to send mid-turn injection ack: {e}");
-                        }
-                    })
-                }))
-            } else {
-                None
-            };
-        let mut tap = crate::channels::event_tap::EventTap::spawn(event_rx, injection_ack);
-        match process_with_agent_with_events_guarded(
-            &app_state,
-            AgentRequestContext {
-                caller_channel: &runtime.channel_name,
-                chat_id,
-                chat_type: feishu_chat_type,
-            },
-            None,
-            image_data,
-            Some(&event_tx),
-            Some(turn_guard),
-        )
-        .await
-        {
-            Ok(response) => {
-                drop(event_tx);
-                let mut used_send_message_tool = false;
-                while let Some(event) = tap.replay_rx.recv().await {
-                    if let AgentEvent::ToolResult { name, is_error, .. } = event {
-                        if name == "send_message" && !is_error {
-                            used_send_message_tool = true;
-                        }
-                    }
-                }
-                let _ = tap.join.await;
-                let (visible_response, thinking_text) =
-                    split_feishu_visible_and_thinking(&response);
-                if !thinking_text.is_empty() {
-                    info!(
-                        "Feishu: separated thinking block from visible reply ({} chars)",
-                        thinking_text.chars().count()
-                    );
-                }
-                let reaction_plan = parse_feishu_reaction_plan(&visible_response);
-                let mut sent_reaction = false;
-                if let Some(reaction_token) = reaction_plan.token.as_deref() {
-                    sent_reaction = try_send_feishu_reaction_token(
-                        reaction_token,
-                        FeishuReactionReplyContext {
-                            app_state: &app_state,
-                            http_client: &http_client,
-                            base_url,
-                            token: &token,
-                            message_id,
-                            chat_id,
-                            bot_username: &runtime.bot_username,
-                        },
-                    )
-                    .await;
-                }
-
-                if used_send_message_tool {
-                    if !visible_response.is_empty() {
-                        info!(
-                            "Feishu: suppressing final response for chat {} because send_message already delivered output",
-                            chat_id
-                        );
-                    } else {
-                        info!(
-                            "Feishu: no final response for chat {} because send_message tool handled output",
-                            chat_id
-                        );
-                    }
-                } else if !visible_response.is_empty() {
-                    if reaction_plan.reaction_only {
-                        if sent_reaction {
-                            return;
-                        }
-                        if reaction_plan.allow_text_fallback_on_reaction_failure {
-                            let outbound = compose_feishu_outbound(
-                                app_state.config.show_thinking,
-                                &thinking_text,
-                                &visible_response,
-                            );
-                            if let Err(e) = send_feishu_response(
-                                &http_client,
-                                base_url,
-                                &token,
-                                external_chat_id,
-                                &outbound,
-                                message_id,
-                                topic_mode,
-                            )
-                            .await
-                            {
-                                error!("Feishu: failed to send response: {e}");
-                            }
-
-                            let bot_msg = StoredMessage {
-                                id: uuid::Uuid::new_v4().to_string(),
-                                chat_id,
-                                sender_name: runtime.bot_username.clone(),
-                                content: outbound,
-                                is_from_bot: true,
-                                timestamp: chrono::Utc::now().to_rfc3339(),
-                            };
-                            let _ = call_blocking(app_state.db.clone(), move |db| {
-                                db.store_message(&bot_msg)
-                            })
-                            .await;
-                            return;
-                        }
-                        warn!(
-                            "Feishu: reaction-only requested but reaction send failed chat_id={}",
-                            chat_id
-                        );
-                        return;
-                    }
-
-                    let outbound_visible = if reaction_plan.token.is_some() {
-                        reaction_plan.text.clone()
-                    } else {
-                        visible_response.clone()
-                    };
-                    let outbound = compose_feishu_outbound(
-                        app_state.config.show_thinking,
-                        &thinking_text,
-                        &outbound_visible,
-                    );
-                    if outbound.is_empty() {
-                        return;
-                    }
-                    if let Err(e) = send_feishu_response(
-                        &http_client,
-                        base_url,
-                        &token,
-                        external_chat_id,
-                        &outbound,
-                        message_id,
-                        topic_mode,
-                    )
-                    .await
-                    {
-                        error!("Feishu: failed to send response: {e}");
-                    }
-
-                    let bot_msg = StoredMessage {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        chat_id,
-                        sender_name: runtime.bot_username.clone(),
-                        content: outbound,
-                        is_from_bot: true,
-                        timestamp: chrono::Utc::now().to_rfc3339(),
-                    };
-                    let _ =
-                        call_blocking(app_state.db.clone(), move |db| db.store_message(&bot_msg))
-                            .await;
-                } else {
-                    info!(
-                        "Feishu: agent returned empty response for chat {}, sending fallback",
-                        chat_id
-                    );
-                    let fallback =
-                        "I couldn't produce a visible reply after an automatic retry. Please try again.";
-                    let _ = send_feishu_response(
-                        &http_client,
-                        base_url,
-                        &token,
-                        external_chat_id,
-                        fallback,
-                        message_id,
-                        topic_mode,
-                    )
-                    .await;
-
-                    let bot_msg = StoredMessage {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        chat_id,
-                        sender_name: runtime.bot_username.clone(),
-                        content: fallback.to_string(),
-                        is_from_bot: true,
-                        timestamp: chrono::Utc::now().to_rfc3339(),
-                    };
-                    let _ =
-                        call_blocking(app_state.db.clone(), move |db| db.store_message(&bot_msg))
-                            .await;
-                }
-            }
-            Err(e) => {
-                error!("Error processing Feishu message: {e}");
-                if !should_suppress_user_error(&e) {
-                    let _ = send_feishu_response(
-                        &http_client,
-                        base_url,
-                        &token,
-                        external_chat_id,
-                        &format!("Error: {e}"),
-                        message_id,
-                        topic_mode,
-                    )
-                    .await;
-                }
+        (sample.text.clone(), serde_json::json!([]))
+    };
+    let event = serde_json::json!({
+        "schema": "2.0",
+        "header": { "event_type": "im.message.receive_v1", "event_id": format!("ev{}", sample.seq) },
+        "event": {
+            "sender": { "sender_id": { "open_id": "ou_alice" }, "sender_type": "user" },
+            "message": {
+                "message_id": format!("om_{}", sample.seq),
+                "chat_id": if sample.group { "oc_team" } else { "oc_alice" },
+                "chat_type": if sample.group { "group" } else { "p2p" },
+                "message_type": "text",
+                "content": serde_json::json!({ "text": text }).to_string(),
+                "create_time": sample.timestamp_ms.to_string(),
+                "mentions": mentions,
             }
         }
+    });
+    let evt = parse_feishu_message_event(&event, "ou_bot")?;
+    let mut inbound = translate_feishu_message(&runtime, &evt, FeishuMedia::default());
+    // Feishu renders a mention as a placeholder; the stored text keeps it.
+    if sample.group && !sample.mention {
+        assert_eq!(inbound.text, sample.text);
     }
-
-    // If messages were queued during this run, re-dispatch to process them.
-    maybe_rerun_for_pending(app_state, &runtime.channel_name, chat_id, feishu_chat_type);
+    inbound.text = inbound.text.replace("@_user_1 ", "");
+    Some(inbound)
 }
 
 #[cfg(test)]
@@ -3593,6 +3307,75 @@ mod mention_tests {
 // Webhook mode
 // ---------------------------------------------------------------------------
 
+/// Whether a webhook body carries the configured verification token. The
+/// token sits at `token` (challenge and legacy bodies) or `header.token`
+/// (schema 2.0 events). No configured token = nothing to verify.
+fn feishu_webhook_token_ok(body: &serde_json::Value, expected: Option<&str>) -> bool {
+    let Some(expected) = expected.map(str::trim).filter(|v| !v.is_empty()) else {
+        return true;
+    };
+    let presented = body
+        .get("token")
+        .and_then(|v| v.as_str())
+        .or_else(|| body.pointer("/header/token").and_then(|v| v.as_str()))
+        .unwrap_or("");
+    use sha2::{Digest, Sha256};
+    let (a, b) = (
+        Sha256::digest(expected.as_bytes()),
+        Sha256::digest(presented.as_bytes()),
+    );
+    a.iter()
+        .zip(b.iter())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
+}
+
+/// Registry entry: one runtime per configured app.
+pub struct FeishuChannel;
+
+pub static DESCRIPTOR: FeishuChannel = FeishuChannel;
+
+impl ChannelDescriptor for FeishuChannel {
+    fn declaration(&self) -> &'static capabilities::ChannelDeclaration {
+        &capabilities::FEISHU
+    }
+
+    fn build(&self, config: &crate::config::Config) -> Result<Vec<ChannelRuntime>, String> {
+        Ok(build_feishu_runtime_contexts(config)
+            .into_iter()
+            .map(|runtime| {
+                let adapter = Arc::new(
+                    FeishuAdapter::new(
+                        runtime.channel_name.clone(),
+                        runtime.config.app_id.clone(),
+                        runtime.config.app_secret.clone(),
+                        runtime.config.domain.clone(),
+                    )
+                    .with_reply_options(runtime.config.topic_mode, config.show_thinking),
+                );
+                let summary = format!(
+                    "Feishu bot adapter '{}' as @{}",
+                    runtime.channel_name, runtime.bot_username
+                );
+                let model = runtime.model.clone();
+                ChannelRuntime::new(
+                    runtime.channel_name.clone(),
+                    adapter,
+                    summary,
+                    move |state| async move {
+                        start_feishu_bot(state, runtime).await;
+                    },
+                )
+                .with_model(model)
+            })
+            .collect())
+    }
+
+    fn webhook_routes(&self, router: axum::Router, state: Arc<AppState>) -> axum::Router {
+        register_feishu_webhook(router, state)
+    }
+}
+
 /// Register Feishu webhook routes on the given axum Router.
 /// Called when connection_mode is "webhook".
 pub fn register_feishu_webhook(router: axum::Router, app_state: Arc<AppState>) -> axum::Router {
@@ -3604,7 +3387,7 @@ pub fn register_feishu_webhook(router: axum::Router, app_state: Arc<AppState>) -
     let mut router = router;
     for runtime in runtimes {
         let cfg = runtime.config.clone();
-        mark_runtime_started(&runtime.channel_name);
+        mark_channel_started(&runtime.channel_name);
         if cfg.connection_mode != "webhook" {
             continue;
         }
@@ -3624,21 +3407,21 @@ pub fn register_feishu_webhook(router: axum::Router, app_state: Arc<AppState>) -
                 let base = base_url.clone();
                 let vtoken = verification_token.clone();
                 async move {
-                    // Handle URL verification challenge
+                    // Event verification: when a verification token is
+                    // configured, every request (challenge, message event,
+                    // card callback) must carry it.
+                    if !feishu_webhook_token_ok(&body, vtoken.as_deref()) {
+                        return (
+                            axum::http::StatusCode::UNAUTHORIZED,
+                            axum::Json(serde_json::json!({"error": "invalid token"})),
+                        );
+                    }
+                    // URL verification challenge
                     if let Some(challenge) = body.get("challenge").and_then(|v| v.as_str()) {
-                        // Optionally verify token
-                        if let Some(ref expected) = vtoken {
-                            if !expected.is_empty() {
-                                let token =
-                                    body.get("token").and_then(|v| v.as_str()).unwrap_or("");
-                                if token != expected {
-                                    return axum::Json(
-                                        serde_json::json!({"error": "invalid token"}),
-                                    );
-                                }
-                            }
-                        }
-                        return axum::Json(serde_json::json!({ "challenge": challenge }));
+                        return (
+                            axum::http::StatusCode::OK,
+                            axum::Json(serde_json::json!({ "challenge": challenge })),
+                        );
                     }
 
                     let bot_id = runtime_bot_open_id(&runtime_ctx.channel_name).unwrap_or_default();
@@ -3659,7 +3442,10 @@ pub fn register_feishu_webhook(router: axum::Router, app_state: Arc<AppState>) -
                         .await;
                     });
 
-                    axum::Json(serde_json::json!({"code": 0}))
+                    (
+                        axum::http::StatusCode::OK,
+                        axum::Json(serde_json::json!({"code": 0})),
+                    )
                 }
             }),
         );
@@ -3671,31 +3457,477 @@ pub fn register_feishu_webhook(router: axum::Router, app_state: Arc<AppState>) -
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn test_feishu_plugin_slash_dispatch_helper() {
-        let root = std::env::temp_dir().join(format!("mc_feishu_plugin_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(
-            root.join("plugin.yaml"),
-            r#"
-name: feishuplug
-enabled: true
-commands:
-  - command: /feishuplug
-    response: "feishu-ok"
-"#,
-        )
-        .unwrap();
-
+    fn runtime_with(topic_mode: bool) -> FeishuRuntimeContext {
         let mut cfg = crate::config::Config::test_defaults();
-        cfg.plugins.enabled = true;
-        cfg.plugins.dir = Some(root.to_string_lossy().to_string());
-
-        let out = maybe_plugin_slash_response(&cfg, "/feishuplug", 1, "feishu").await;
-        assert_eq!(out.as_deref(), Some("feishu-ok"));
-        let _ = std::fs::remove_dir_all(root);
+        cfg.channels.insert(
+            "feishu".into(),
+            serde_yaml::from_str(&format!(
+                "app_id: cli_a\napp_secret: s\nbot_username: claw\ntopic_mode: {topic_mode}\n"
+            ))
+            .unwrap(),
+        );
+        build_feishu_runtime_contexts(&cfg).remove(0)
     }
 
+    fn message_event(
+        chat_type: &str,
+        content: &str,
+        mentions: serde_json::Value,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "schema": "2.0",
+            "header": { "event_type": "im.message.receive_v1", "event_id": "ev1", "token": "vt" },
+            "event": {
+                "sender": { "sender_id": { "open_id": "ou_user" }, "sender_type": "user" },
+                "message": {
+                    "message_id": "om_1",
+                    "parent_id": "om_0",
+                    "chat_id": "oc_1",
+                    "chat_type": chat_type,
+                    "message_type": "text",
+                    "content": content,
+                    "create_time": "1795946400000",
+                    "mentions": mentions
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn parses_a_direct_message_event() {
+        let event = message_event("p2p", r#"{"text":"hello"}"#, serde_json::json!([]));
+        let evt = parse_feishu_message_event(&event, "ou_bot").expect("message");
+        assert_eq!(evt.chat_id, "oc_1");
+        assert!(evt.is_dm);
+        assert_eq!(evt.sender_open_id, "ou_user");
+        assert_eq!(evt.message_id, "om_1");
+        assert_eq!(evt.parent_id.as_deref(), Some("om_0"));
+        assert_eq!(evt.text, "hello");
+        assert_eq!(evt.create_time_ms, Some(1_795_946_400_000));
+
+        let inbound = translate_feishu_message(&runtime_with(false), &evt, FeishuMedia::default());
+        assert_eq!(inbound.channel, "feishu");
+        assert_eq!(inbound.external_chat_id, "oc_1");
+        assert_eq!(inbound.chat_kind, ConversationKind::Private);
+        assert_eq!(inbound.db_chat_type, "feishu_dm");
+        assert_eq!(inbound.chat_title.as_deref(), Some("feishu-oc_1"));
+        assert_eq!(inbound.sender_id.as_deref(), Some("ou_user"));
+        assert_eq!(inbound.message_id, "om_1");
+        assert_eq!(inbound.timestamp_ms, Some(1_795_946_400_000));
+        assert_eq!(inbound.text, "hello");
+        assert!(inbound.addressed);
+        assert_eq!(inbound.thread, None);
+        assert_eq!(inbound.bot_username, "claw");
+    }
+
+    #[test]
+    fn group_messages_are_addressed_by_mention_or_at_all() {
+        let plain = message_event("group", r#"{"text":"hello"}"#, serde_json::json!([]));
+        let evt = parse_feishu_message_event(&plain, "ou_bot").unwrap();
+        let inbound = translate_feishu_message(&runtime_with(true), &evt, FeishuMedia::default());
+        assert_eq!(inbound.chat_kind, ConversationKind::Group);
+        assert_eq!(inbound.db_chat_type, "feishu_group");
+        assert!(!inbound.addressed);
+        // Topic mode: outbound actions hang off the inbound message.
+        assert_eq!(inbound.thread.as_deref(), Some("om_1"));
+
+        let mentioned = message_event(
+            "group",
+            r#"{"text":"@_user_1 /status"}"#,
+            serde_json::json!([{ "key": "@_user_1", "id": { "open_id": "ou_bot" } }]),
+        );
+        let evt = parse_feishu_message_event(&mentioned, "ou_bot").unwrap();
+        assert!(evt.bot_mentioned);
+        let inbound = translate_feishu_message(&runtime_with(false), &evt, FeishuMedia::default());
+        assert!(inbound.addressed);
+        assert!(crate::chat_commands::is_slash_command(&inbound.text));
+
+        let at_all = message_event("group", r#"{"text":"@_all hi"}"#, serde_json::json!([]));
+        let evt = parse_feishu_message_event(&at_all, "ou_bot").unwrap();
+        let inbound = translate_feishu_message(&runtime_with(false), &evt, FeishuMedia::default());
+        assert!(inbound.addressed);
+        assert!(inbound
+            .text
+            .starts_with("[Feishu metadata] This group message included @all.\n"));
+    }
+
+    #[test]
+    fn ignores_bot_messages_other_events_and_empty_content() {
+        let event = message_event("p2p", r#"{"text":"hello"}"#, serde_json::json!([]));
+        assert!(parse_feishu_message_event(&event, "ou_user").is_none());
+
+        let mut from_bot = event.clone();
+        from_bot["event"]["sender"]["sender_type"] = serde_json::json!("bot");
+        assert!(parse_feishu_message_event(&from_bot, "ou_bot").is_none());
+
+        let mut other = event.clone();
+        other["header"]["event_type"] = serde_json::json!("im.chat.updated_v1");
+        assert!(parse_feishu_message_event(&other, "ou_bot").is_none());
+
+        let empty = message_event("p2p", "", serde_json::json!([]));
+        assert!(parse_feishu_message_event(&empty, "ou_bot").is_none());
+    }
+
+    #[test]
+    fn image_media_is_stored_as_an_image_marker() {
+        let event = message_event("p2p", r#"{"image_key":"img_1"}"#, serde_json::json!([]));
+        let mut event = event;
+        event["event"]["message"]["message_type"] = serde_json::json!("image");
+        let evt = parse_feishu_message_event(&event, "ou_bot").unwrap();
+        let media = FeishuMedia {
+            text: Some(String::new()),
+            images: vec![InboundImage {
+                base64: "QUJD".into(),
+                media_type: "image/png".into(),
+            }],
+            reply_quote: Some(ReplyQuote {
+                author: Some("ou_other".into()),
+                text: "earlier".into(),
+            }),
+        };
+        let inbound = translate_feishu_message(&runtime_with(false), &evt, media);
+        assert_eq!(inbound.stored_content(), "[image]");
+        assert_eq!(inbound.reply_quote.as_ref().unwrap().text, "earlier");
+    }
+
+    #[test]
+    fn quoted_message_is_parsed_from_the_get_message_response() {
+        let body = serde_json::json!({
+            "code": 0,
+            "data": { "items": [{
+                "message_id": "om_0",
+                "msg_type": "text",
+                "sender": { "id": "ou_other", "id_type": "open_id" },
+                "body": { "content": "{\"text\":\"the original question\"}" }
+            }]}
+        });
+        assert_eq!(
+            parse_feishu_quoted_message(&body),
+            Some(ReplyQuote {
+                author: Some("ou_other".into()),
+                text: "the original question".into()
+            })
+        );
+        assert_eq!(
+            parse_feishu_quoted_message(&serde_json::json!({"code": 0, "data": {"items": []}})),
+            None
+        );
+    }
+
+    #[test]
+    fn card_action_callback_is_parsed_in_both_shapes() {
+        let v2 = serde_json::json!({
+            "schema": "2.0",
+            "header": { "event_type": "card.action.trigger", "event_id": "ev9" },
+            "event": {
+                "operator": { "open_id": "ou_user" },
+                "action": { "tag": "button", "value": { "microclaw_button": "apv:2:42:g" } },
+                "context": { "open_message_id": "om_card", "open_chat_id": "oc_1" }
+            }
+        });
+        let expected = FeishuCardAction {
+            button_id: "apv:2:42:g".into(),
+            operator_open_id: "ou_user".into(),
+            open_message_id: "om_card".into(),
+            open_chat_id: "oc_1".into(),
+        };
+        assert_eq!(parse_feishu_card_action(&v2), Some(expected.clone()));
+        assert_eq!(
+            crate::channels::inbound::parse_approval_button_id(&expected.button_id),
+            Some((2, 42, ConversationKind::Group))
+        );
+
+        // Legacy flat callback, value sent as a JSON string.
+        let legacy = serde_json::json!({
+            "open_id": "ou_user",
+            "open_message_id": "om_card",
+            "open_chat_id": "oc_1",
+            "action": { "tag": "button", "value": "{\"microclaw_button\":\"apv:2:42:g\"}" }
+        });
+        assert_eq!(parse_feishu_card_action(&legacy), Some(expected));
+
+        // Someone else's card, and a message event, are not button taps.
+        let foreign = serde_json::json!({
+            "header": { "event_type": "card.action.trigger" },
+            "event": { "action": { "value": { "other": "x" } }, "context": { "open_chat_id": "oc_1" } }
+        });
+        assert_eq!(parse_feishu_card_action(&foreign), None);
+        let message = message_event("p2p", r#"{"text":"hello"}"#, serde_json::json!([]));
+        assert_eq!(parse_feishu_card_action(&message), None);
+    }
+
+    #[test]
+    fn button_card_carries_the_button_ids_and_the_ack_card_has_no_buttons() {
+        let buttons = crate::channels::inbound::approval_buttons(
+            crate::config::UserMessageLanguage::En,
+            42,
+            ConversationKind::Private,
+        );
+        let card = feishu_button_card("Choose an option:", &buttons);
+        assert_eq!(card["elements"][0]["text"]["content"], "Choose an option:");
+        let actions = card["elements"][1]["actions"].as_array().unwrap();
+        assert_eq!(actions.len(), 3);
+        assert_eq!(actions[0]["tag"], "button");
+        assert_eq!(actions[0]["value"]["microclaw_button"], "apv:1:42:p");
+        assert_eq!(actions[0]["type"], "primary");
+        assert_eq!(actions[2]["value"]["microclaw_button"], "apv:3:42:p");
+        assert_eq!(actions[2]["type"], "danger");
+
+        let ack = feishu_ack_card("Selected: Deny");
+        assert_eq!(ack["elements"].as_array().unwrap().len(), 1);
+        let body = feishu_card_update_body(&ack);
+        let content: serde_json::Value =
+            serde_json::from_str(body["content"].as_str().unwrap()).unwrap();
+        assert_eq!(content["elements"][0]["text"]["content"], "Selected: Deny");
+    }
+
+    #[test]
+    fn send_request_targets_the_chat_or_the_thread() {
+        let (path, body) =
+            feishu_send_request("oc_1", "text", feishu_text_content("hi"), None, Some("u1"));
+        assert_eq!(path, "/open-apis/im/v1/messages?receive_id_type=chat_id");
+        assert_eq!(
+            body,
+            serde_json::json!({"receive_id": "oc_1", "msg_type": "text", "content": "{\"text\":\"hi\"}", "uuid": "u1"})
+        );
+        let (path, body) =
+            feishu_send_request("oc_1", "interactive", "{}".into(), Some("om_1"), None);
+        assert_eq!(path, "/open-apis/im/v1/messages/om_1/reply");
+        assert_eq!(
+            body,
+            serde_json::json!({"msg_type": "interactive", "content": "{}", "reply_in_thread": true})
+        );
+        assert_eq!(
+            feishu_text_update_body("x"),
+            serde_json::json!({"msg_type": "text", "content": "{\"text\":\"x\"}"})
+        );
+        let uuid = feishu_uuid_for("delivery-0b2c1c1e-5a7b-4a53-9a6e-7d3c3f1f2a10:12");
+        assert_eq!(uuid.len(), 40);
+        assert_eq!(
+            uuid,
+            feishu_uuid_for("delivery-0b2c1c1e-5a7b-4a53-9a6e-7d3c3f1f2a10:12")
+        );
+    }
+
+    #[test]
+    fn webhook_events_must_carry_the_verification_token() {
+        let event = message_event("p2p", r#"{"text":"hello"}"#, serde_json::json!([]));
+        assert!(feishu_webhook_token_ok(&event, Some("vt")));
+        assert!(!feishu_webhook_token_ok(&event, Some("other")));
+        assert!(feishu_webhook_token_ok(&event, None));
+        assert!(feishu_webhook_token_ok(&event, Some("  ")));
+        let challenge =
+            serde_json::json!({"challenge": "c", "token": "vt", "type": "url_verification"});
+        assert!(feishu_webhook_token_ok(&challenge, Some("vt")));
+        assert!(!feishu_webhook_token_ok(
+            &serde_json::json!({"challenge": "c"}),
+            Some("vt")
+        ));
+    }
+
+    /// A local stand-in for the Feishu Open API that records every request.
+    async fn mock_open_api() -> (String, Arc<Mutex<Vec<(String, String, serde_json::Value)>>>) {
+        use axum::extract::{Request, State};
+        type Log = Arc<Mutex<Vec<(String, String, serde_json::Value)>>>;
+        async fn record(State(log): State<Log>, req: Request) -> axum::Json<serde_json::Value> {
+            let method = req.method().to_string();
+            let path = req
+                .uri()
+                .path_and_query()
+                .map(|p| p.to_string())
+                .unwrap_or_default();
+            let bytes = axum::body::to_bytes(req.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let body = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+            let n = {
+                let mut log = log.lock().unwrap();
+                log.push((method, path.clone(), body));
+                log.len()
+            };
+            if path.contains("tenant_access_token") {
+                return axum::Json(
+                    serde_json::json!({"code": 0, "tenant_access_token": "t-1", "expire": 7200}),
+                );
+            }
+            axum::Json(
+                serde_json::json!({"code": 0, "data": {"message_id": format!("om_sent_{n}")}}),
+            )
+        }
+        let log: Log = Arc::new(Mutex::new(Vec::new()));
+        let app = axum::Router::new().fallback(record).with_state(log.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{addr}"), log)
+    }
+
+    #[tokio::test]
+    async fn adapter_actions_issue_the_expected_open_api_requests() {
+        let (base, log) = mock_open_api().await;
+        let adapter =
+            FeishuAdapter::new("feishu".into(), "cli_a".into(), "s".into(), "feishu".into())
+                .with_reply_options(true, false)
+                .with_base_url(&base);
+        assert_eq!(adapter.capabilities(), capabilities::FEISHU.capabilities);
+        assert_eq!(adapter.max_edits_per_message(), Some(20));
+
+        let in_thread = OutboundContext {
+            thread: Some("om_1".into()),
+            reply_to_message_id: None,
+        };
+        let replying = OutboundContext {
+            thread: Some("om_1".into()),
+            reply_to_message_id: Some("om_1".into()),
+        };
+
+        // Progress heartbeat: a notice, then an edit of that message.
+        let progress_id = adapter
+            .send_notice("oc_1", "⏳ Working — step 1…", &in_thread)
+            .await
+            .unwrap()
+            .expect("message id");
+        adapter
+            .edit_text("oc_1", &progress_id, "✅ Done — reply below.")
+            .await
+            .unwrap();
+        adapter.pin("oc_1", &progress_id).await.unwrap();
+        adapter.unpin("oc_1", &progress_id).await.unwrap();
+
+        // Approval prompt: a card with buttons, then the acknowledgement.
+        let buttons = crate::channels::inbound::approval_buttons(
+            crate::config::UserMessageLanguage::En,
+            42,
+            ConversationKind::Private,
+        );
+        let card_id = adapter
+            .send_buttons("oc_1", "Choose an option:", &buttons, &in_thread)
+            .await
+            .unwrap()
+            .expect("card id");
+        adapter
+            .answer_button(
+                &ButtonTapHandle {
+                    external_chat_id: "oc_1".into(),
+                    message_id: Some(card_id.clone()),
+                    callback_token: None,
+                },
+                "Selected: ✅ Approve once",
+            )
+            .await
+            .unwrap();
+
+        // Final reply with a reaction line, then an idempotent outbox chunk.
+        adapter
+            .send_reply("oc_1", "reaction: 👍\ndone", &replying)
+            .await
+            .unwrap();
+        adapter
+            .send_text_chunk("oc_1", "retry me", "delivery-1:1")
+            .await
+            .unwrap();
+
+        let log = log.lock().unwrap().clone();
+        let calls: Vec<(&str, &str)> = log
+            .iter()
+            .map(|(m, p, _)| (m.as_str(), p.as_str()))
+            .collect();
+        assert_eq!(
+            calls,
+            vec![
+                ("POST", "/open-apis/auth/v3/tenant_access_token/internal"),
+                ("POST", "/open-apis/im/v1/messages/om_1/reply"),
+                ("PUT", "/open-apis/im/v1/messages/om_sent_2"),
+                ("POST", "/open-apis/im/v1/pins"),
+                ("DELETE", "/open-apis/im/v1/pins/om_sent_2"),
+                ("POST", "/open-apis/im/v1/messages/om_1/reply"),
+                ("PATCH", "/open-apis/im/v1/messages/om_sent_6"),
+                ("POST", "/open-apis/im/v1/messages/om_1/reactions"),
+                ("POST", "/open-apis/im/v1/messages/om_1/reply"),
+                ("POST", "/open-apis/im/v1/messages?receive_id_type=chat_id"),
+            ]
+        );
+        assert_eq!(log[2].2, feishu_text_update_body("✅ Done — reply below."));
+        assert_eq!(log[3].2, serde_json::json!({"message_id": "om_sent_2"}));
+        assert_eq!(log[5].2["msg_type"], "interactive");
+        let card: serde_json::Value =
+            serde_json::from_str(log[5].2["content"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            card["elements"][1]["actions"][1]["value"]["microclaw_button"],
+            "apv:2:42:p"
+        );
+        assert_eq!(log[7].2["reaction_type"]["emoji_type"], "THUMBSUP");
+        assert_eq!(log[8].2["content"], "{\"text\":\"done\"}");
+        assert_eq!(log[9].2["uuid"], feishu_uuid_for("delivery-1:1"));
+        assert_eq!(log[9].2["receive_id"], "oc_1");
+    }
+
+    #[tokio::test]
+    async fn reaction_only_reply_sends_no_text_and_api_errors_fail_the_reply() {
+        let (base, log) = mock_open_api().await;
+        let adapter =
+            FeishuAdapter::new("feishu".into(), "cli_a".into(), "s".into(), "feishu".into())
+                .with_base_url(&base);
+        let replying = OutboundContext {
+            thread: None,
+            reply_to_message_id: Some("om_1".into()),
+        };
+        adapter
+            .send_reply("oc_1", "reaction-only: OK", &replying)
+            .await
+            .unwrap();
+        // Without topic mode a plain reply is a new message in the chat.
+        adapter
+            .send_reply("oc_1", "hello", &replying)
+            .await
+            .unwrap();
+        let paths: Vec<String> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, p, _)| p.clone())
+            .collect();
+        assert_eq!(
+            paths,
+            vec![
+                "/open-apis/auth/v3/tenant_access_token/internal",
+                "/open-apis/im/v1/messages/om_1/reactions",
+                "/open-apis/im/v1/messages?receive_id_type=chat_id",
+            ]
+        );
+
+        assert_eq!(
+            feishu_api_ok(
+                &serde_json::json!({"code": 230001, "msg": "bad"}),
+                "send_message"
+            ),
+            Err("Feishu send_message error: code=230001 msg=bad".to_string())
+        );
+        // An unreachable API is a delivery failure, so the pipeline queues
+        // the reply in the outbox.
+        let down = FeishuAdapter::new("feishu".into(), "cli_a".into(), "s".into(), "feishu".into())
+            .with_base_url("http://127.0.0.1:1");
+        assert!(down.send_reply("oc_1", "hello", &replying).await.is_err());
+    }
+
+    #[test]
+    fn descriptor_builds_one_runtime_per_app() {
+        let mut cfg = crate::config::Config::test_defaults();
+        cfg.channels.insert(
+            "feishu".into(),
+            serde_yaml::from_str("app_id: cli_a\napp_secret: s\nmodel: m1\n").unwrap(),
+        );
+        let runtimes = DESCRIPTOR.build(&cfg).expect("build");
+        assert_eq!(runtimes.len(), 1);
+        assert_eq!(runtimes[0].name, "feishu");
+        assert_eq!(runtimes[0].model.as_deref(), Some("m1"));
+        assert_eq!(
+            runtimes[0].adapter.capabilities(),
+            capabilities::FEISHU.capabilities
+        );
+    }
     #[test]
     fn test_build_runtime_inherits_channel_topic_mode_when_account_not_set() {
         let mut cfg = crate::config::Config::test_defaults();

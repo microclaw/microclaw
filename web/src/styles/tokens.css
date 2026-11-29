@@ -1,0 +1,63 @@
+/*
+ * Design tokens.
+ *
+ * Two modes only, dark and light. `color-scheme: light dark` lets the browser
+ * follow the system; `data-theme` on <html> pins one when the operator used
+ * the toggle. Backgrounds and text are CSS system colours (Canvas,
+ * CanvasText, Field, ButtonFace, GrayText), so dark mode sits on the system
+ * window background instead of a hand-picked hex. Surfaces, borders and hover
+ * states are derived from those two with color-mix(). There is one accent
+ * colour; ok/warn/danger are status colours used only for state.
+ */
+:root {
+  color-scheme: light dark;
+
+  --bg: Canvas;
+  --fg: CanvasText;
+  --fg-muted: color-mix(in srgb, CanvasText 62%, Canvas);
+  --fg-faint: GrayText;
+  --surface: color-mix(in srgb, CanvasText 4%, Canvas);
+  --surface-2: color-mix(in srgb, CanvasText 9%, Canvas);
+  --hover: color-mix(in srgb, CanvasText 8%, transparent);
+  --pressed: color-mix(in srgb, CanvasText 14%, transparent);
+  --border: color-mix(in srgb, CanvasText 14%, transparent);
+  --border-strong: color-mix(in srgb, CanvasText 28%, transparent);
+  --scrim: color-mix(in srgb, CanvasText 35%, transparent);
+
+  --accent: light-dark(#0b62d6, #5ea4ff);
+  --on-accent: Canvas;
+  --ok: light-dark(#17753a, #62c987);
+  --warn: light-dark(#8a5a00, #e0b050);
+  --danger: light-dark(#b3261e, #ff8a80);
+
+  --font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+
+  --text: 15px;
+  --text-small: 12.5px;
+  --text-input: 16px; /* 16px keeps iOS Safari from zooming on focus */
+  --line: 1.4;
+
+  --radius: 8px;
+  --gap: 8px;
+  --pad: 12px;
+  --control: 44px; /* touch target */
+  --nav-size: 52px;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+/* Wide screens with a fine pointer: denser text and controls. */
+@media (min-width: 1024px) and (pointer: fine) {
+  :root {
+    --text: 14px;
+    --text-input: 14px;
+    --control: 32px;
+  }
+}
