@@ -5,13 +5,14 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
 
-# Upper bounds for the number of crates in a preset's normal dependency tree
-# (`cargo tree -e normal --prefix none | sort -u | wc -l`, the library itself included).
-# Measured for 1.0.0: minimal 20, runtime 29, standard 208. Raise a bound only on purpose,
+# Upper bounds for the number of crates in a preset's normal dependency tree, counted for
+# every target at once (`cargo tree -e normal --target all --prefix none | sort -u | wc -l`,
+# the library itself included), so the count is the same on Linux, macOS and Windows.
+# Measured for 1.0.0: minimal 20, runtime 30, standard 250. Raise a bound only on purpose,
 # in the same change that adds the dependency, and say why in the pull request.
 max_minimal_crates=24
 max_runtime_crates=40
-max_standard_crates=220
+max_standard_crates=260
 
 tree() {
   cargo tree -p microclaw --no-default-features --features "$1" -e normal --prefix none \
@@ -58,8 +59,9 @@ for forbidden in typst typst-pdf typst-layout pulldown-cmark opentelemetry opent
 done
 
 check_bound() {
-  local preset="$1" tree_text="$2" max="$3" count
-  count="$(printf '%s\n' "$tree_text" | wc -l | tr -d ' ')"
+  local preset="$1" max="$3" count
+  count="$(cargo tree -p microclaw --no-default-features --features "$preset" -e normal \
+    --target all --prefix none | sed 's/ (\*)$//' | sort -u | wc -l | tr -d ' ')"
   printf 'microclaw %s: %s crates (limit %s)\n' "$preset" "$count" "$max"
   if (( count > max )); then
     printf 'microclaw %s grew to %s crates; the limit is %s. See the comment at the top of %s.\n' \

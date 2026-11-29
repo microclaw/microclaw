@@ -277,7 +277,11 @@ fn upgrade_031_data_dir_dry_run_migrate_start_and_roll_back() {
     assert!(backups[0].join("manifest.json").is_file());
 
     // What the guide tells the user to do by hand for the removed channel.
-    let migrated = std::fs::read_to_string(&install.config).unwrap();
+    // `--migrate` keeps the file's line endings; on Windows the checkout gives
+    // the fixture CRLF, so compare with LF line endings.
+    let migrated = std::fs::read_to_string(&install.config)
+        .unwrap()
+        .replace("\r\n", "\n");
     assert!(migrated.contains("\nversion: 1\n"));
     assert!(migrated.contains("# timezone: \"Asia/Shanghai\""));
     assert!(
