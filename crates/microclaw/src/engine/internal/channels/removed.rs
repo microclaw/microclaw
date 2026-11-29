@@ -44,3 +44,35 @@ pub fn check_removed_channels<'a>(
     errors.sort();
     Err(errors.join("\n"))
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::engine::config::Config;
+
+    #[test]
+    fn a_config_file_with_a_removed_channel_fails_at_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("microclaw.config.yaml");
+        std::fs::write(
+            &path,
+            "llm_provider: anthropic\napi_key: k\nchannels:\n  web:\n    enabled: true\n  dingtalk:\n    robot_webhook_url: https://example.invalid/hook\n",
+        )
+        .unwrap();
+        let err = Config::load_from_path(&path)
+            .expect_err("must fail")
+            .to_string();
+        assert!(err.contains("channels.dingtalk"), "{err}");
+        assert!(err.contains("generic `webhook` channel"), "{err}");
+        assert!(err.contains("channels.webhook.accounts.dingtalk"), "{err}");
+        assert!(err.contains(super::MIGRATION_DOC), "{err}");
+
+        // The same file without the removed section loads.
+        std::fs::write(
+            &path,
+            "llm_provider: anthropic\napi_key: k\nchannels:\n  web:\n    enabled: true\n  webhook:\n    accounts:\n      dingtalk:\n        token: t\n        outbound_url: http://127.0.0.1:9/out\n",
+        )
+        .unwrap();
+        let cfg = Config::load_from_path(&path).expect("loads");
+        assert!(cfg.channel_enabled("webhook"));
+    }
+}

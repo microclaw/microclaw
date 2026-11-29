@@ -129,7 +129,7 @@ pub const FEISHU: ChannelDeclaration = ChannelDeclaration {
     notes: &[
         "Buttons are interactive cards; taps arrive through the card-action callback (`card.action.trigger`).",
         "Feishu has no typing indicator API; set `ack_reaction: true` to acknowledge with a reaction instead.",
-        "Pin and unpin use the message pin API; the app needs the `im:message.pins` permission.",
+        "Pin and unpin use the message pin API; the app needs the pin permission in the Feishu developer console.",
     ],
 };
 
@@ -169,7 +169,7 @@ pub const WEB: ChannelDeclaration = ChannelDeclaration {
         reply_quote: false,
         typing_indicator: true,
         pin: false,
-        idempotent_send: true,
+        idempotent_send: false,
         max_text_len: None,
     },
     notes: &[
