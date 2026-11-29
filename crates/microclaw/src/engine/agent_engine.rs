@@ -10,10 +10,14 @@ use crate::engine::config::{
     normalize_model_name, resolve_model_name_with_fallback, ResolvedLlmProviderProfile,
 };
 use crate::engine::hooks::HookOutcome;
+use crate::engine::internal::observability::semconv::{
+    GEN_AI_OPERATION_NAME, GEN_AI_REQUEST_MODEL, GEN_AI_SYSTEM, GEN_AI_USAGE_INPUT_TOKENS,
+    GEN_AI_USAGE_OUTPUT_TOKENS, USER_ID,
+};
+use crate::engine::internal::observability::traces::Status;
 use crate::engine::internal::observability::traces::{
     kv, kv_int, new_span_id, new_trace_id, now_unix_nano, SpanData,
 };
-use crate::engine::internal::runtime::{ExecutionContext, ExecutionResult, RunExecutor, Runtime};
 use crate::engine::internal::storage::db::{call_blocking, SessionSettings, StoredMessage};
 use crate::engine::memory_service::{
     build_db_memory_context, maybe_handle_explicit_memory_command,
@@ -30,11 +34,7 @@ use crate::protocol::run_protocol::{
 };
 pub use crate::protocol::runtime_event::RuntimeEvent as AgentEvent;
 use crate::protocol::text::floor_char_boundary;
-use opentelemetry_proto::tonic::trace::v1::Status;
-use opentelemetry_semantic_conventions::attribute::{
-    GEN_AI_OPERATION_NAME, GEN_AI_REQUEST_MODEL, GEN_AI_SYSTEM, GEN_AI_USAGE_INPUT_TOKENS,
-    GEN_AI_USAGE_OUTPUT_TOKENS, USER_ID,
-};
+use crate::runtime::{ExecutionContext, ExecutionResult, RunExecutor, Runtime};
 
 tokio::task_local! {
     static EXPERIENCE_RUN_ID: String;
@@ -2193,9 +2193,7 @@ async fn process_with_agent_logic(
     let tool_defs = if profile_workspace_write {
         available_tools
             .iter()
-            .filter(|definition| {
-                crate::engine::internal::tool_runtime::runtime::is_workspace_tool(&definition.name)
-            })
+            .filter(|definition| state.tools.is_workspace_tool(&definition.name))
             .cloned()
             .collect()
     } else if profile_read_only {
@@ -2205,9 +2203,7 @@ async fn process_with_agent_logic(
             .iter()
             .filter(|definition| {
                 matches!(
-                    crate::engine::internal::tool_runtime::runtime::tool_concurrency_class(
-                        &definition.name
-                    ),
+                    state.tools.concurrency_class(&definition.name),
                     crate::engine::internal::tool_runtime::runtime::ToolConcurrencyClass::ReadOnly
                 ) || definition.name == "activate_skill"
             })
@@ -2219,9 +2215,7 @@ async fn process_with_agent_logic(
             .iter()
             .filter(|definition| {
                 matches!(
-                    crate::engine::internal::tool_runtime::runtime::tool_concurrency_class(
-                        &definition.name
-                    ),
+                    state.tools.concurrency_class(&definition.name),
                     crate::engine::internal::tool_runtime::runtime::ToolConcurrencyClass::ReadOnly
                 ) || matches!(
                     definition.name.as_str(),
@@ -2258,12 +2252,20 @@ async fn process_with_agent_logic(
     if state.config.context_tools && !plan_mode_active && !learning_foundry_mode {
         tool_defs.extend(crate::engine::context_window::context_tool_definitions());
     }
-    let profile_allowed_tools = (profile_read_only || profile_workspace_write).then(|| {
-        tool_defs
-            .iter()
-            .map(|definition| definition.name.clone())
-            .collect::<std::collections::HashSet<_>>()
-    });
+    // Per-profile tool lists (`allowed_tools` / `denied_tools`) narrow the catalog further.
+    let profile_lists_tools = runtime_profile
+        .as_ref()
+        .is_some_and(|profile| profile.allowed_tools.is_some() || !profile.denied_tools.is_empty());
+    if let Some(profile) = runtime_profile.as_ref().filter(|_| profile_lists_tools) {
+        tool_defs.retain(|definition| profile.permits_tool(&definition.name));
+    }
+    let profile_allowed_tools =
+        (profile_read_only || profile_workspace_write || profile_lists_tools).then(|| {
+            tool_defs
+                .iter()
+                .map(|definition| definition.name.clone())
+                .collect::<std::collections::HashSet<_>>()
+        });
 
     // Agentic tool-use loop
     let mut failed_tools: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -3175,6 +3177,11 @@ async fn process_with_agent_logic(
                             content: if profile_read_only {
                                 format!(
                                     "Tool `{}` is unavailable because this Agent Profile is read-only.",
+                                    call.name
+                                )
+                            } else if !profile_workspace_write {
+                                format!(
+                                    "Tool `{}` is not available to this Agent Profile.",
                                     call.name
                                 )
                             } else {
@@ -4642,6 +4649,9 @@ pub struct CompactOptions {
     pub force_summary: bool,
     /// Stop after pruning when the estimate falls to this many tokens.
     pub target_tokens: Option<usize>,
+    /// The conversation is at rest (no user message is waiting for an answer), so its
+    /// last message is the assistant's reply and must be kept. Set by manual compaction.
+    pub between_turns: bool,
 }
 
 /// Result of [`compact_conversation`].
@@ -4823,10 +4833,12 @@ pub async fn compact_conversation(
         compacted.push(msg.clone());
     }
 
-    // Ensure last message is from user
-    if let Some(last) = compacted.last() {
-        if last.role == "assistant" {
-            compacted.pop();
+    // Mid-turn the conversation must end with the user message being answered.
+    if !options.between_turns {
+        if let Some(last) = compacted.last() {
+            if last.role == "assistant" {
+                compacted.pop();
+            }
         }
     }
 

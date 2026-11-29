@@ -14,44 +14,63 @@ keywords = ["ai", "agent", "sdk", "llm", "microclaw"]
 categories = ["api-bindings", "asynchronous"]
 
 [package.metadata.docs.rs]
-# `server-internals` is deliberately left out: it is not part of the public API.
-features = ["full"]
+# `server-internals` and `cli` are deliberately left out: they are not part of the public API.
+features = ["full", "test-support"]
 
 [features]
 default = ["standard"]
-# Protocol contracts only (`microclaw::protocol` and the root re-exports). No engine dependency.
+# Protocol contracts only (`microclaw::protocol` and the root re-exports). No async runtime.
 minimal = []
-# The embeddable runtime.
+# `Runtime`, `RunExecutor`, Agent and Run handles and the local Worker, for hosts that bring
+# their own executor. Needs Tokio; does not compile the Agent Engine.
+runtime = ["dep:tokio", "tokio/sync", "tokio/rt", "tokio/macros", "tokio/time", "dep:async-trait", "dep:uuid"]
+# The embeddable Agent Engine: providers, built-in and custom tools, sessions, Skills, MCP,
+# approvals, checkpoints and the OS shell sandbox.
 standard = ["engine"]
-remote-worker = ["standard"]
-# Configuration-driven Agent Engine construction, Skill discovery and document tools.
-full = ["remote-worker", "document-tools"]
-document-tools = ["engine", "dep:typst", "dep:typst-pdf", "dep:typst-layout"]
+# Authenticated WebSocket Worker client and host.
+remote-worker = ["runtime", "tokio/net", "dep:tokio-tungstenite", "dep:rustls", "dep:futures-util", "dep:http"]
+# Everything an embedder can switch on: `standard` plus remote Workers, PDF rendering,
+# OpenTelemetry export and ACP sub-agents.
+full = ["standard", "remote-worker", "document-tools", "otel", "acp"]
+# The `render_pdf` tool (Typst).
+document-tools = ["engine", "dep:typst", "dep:typst-pdf", "dep:typst-layout", "dep:pulldown-cmark"]
+# OTLP export of traces, metrics and logs (configured in the `observability` section).
+otel = [
+    "engine",
+    "dep:opentelemetry-proto",
+    "dep:opentelemetry",
+    "dep:opentelemetry_sdk",
+    "dep:opentelemetry-otlp",
+    "dep:opentelemetry-appender-tracing",
+    "dep:opentelemetry-semantic-conventions",
+]
+# Sub-agents that run an external Agent Client Protocol agent.
+acp = ["engine", "dep:agent-client-protocol", "dep:tokio-util"]
 sqlite-vec = ["engine", "dep:sqlite-vec"]
 journald = ["engine", "dep:tracing-journald"]
+# Test doubles for hosts and for this crate's own tests (`microclaw::testing`).
 test-support = ["engine"]
 # Exposes the Agent Engine module tree to the MicroClaw Server. Exempt from semver.
 server-internals = ["engine"]
+# Command-line parsers behind `microclaw hooks` and `microclaw skill`. Server only; exempt
+# from semver like `server-internals`.
+cli = ["engine", "dep:clap"]
 # Optional conversions on the protocol error type.
 http-errors = ["dep:reqwest"]
 sqlite-errors = ["dep:rusqlite"]
 # The Agent Engine module tree and every dependency only it needs. Enabled through the presets
 # above; not meant to be selected on its own.
 engine = [
+    "runtime",
+    "tokio/full",
     "http-errors",
     "sqlite-errors",
-    "dep:tokio",
-    "dep:tokio-native-tls",
-    "dep:native-tls",
     "dep:serde_yaml",
     "dep:tracing",
     "dep:tracing-subscriber",
     "dep:glob",
     "dep:ignore",
     "dep:anyhow",
-    "dep:async-trait",
-    "dep:agent-client-protocol",
-    "dep:uuid",
     "dep:chrono",
     "dep:cron",
     "dep:urlencoding",
@@ -60,25 +79,11 @@ engine = [
     "dep:iana-time-zone",
     "dep:zip",
     "dep:sha2",
-    "dep:md5",
     "dep:include_dir",
     "dep:futures-util",
-    "dep:tokio-util",
-    "dep:tokio-tungstenite",
-    "dep:rustls",
-    "dep:opentelemetry-proto",
-    "dep:opentelemetry",
-    "dep:opentelemetry_sdk",
-    "dep:opentelemetry-otlp",
-    "dep:opentelemetry-appender-tracing",
-    "dep:opentelemetry-semantic-conventions",
-    "dep:prost",
     "dep:rmcp",
     "dep:shellexpand",
     "dep:serde_ignored",
-    "dep:pulldown-cmark",
-    "dep:qrcode",
-    "dep:clap",
     "dep:http",
     "dep:toml",
     "dep:url",
@@ -94,10 +99,16 @@ once_cell = "1"
 regex = "1"
 similar = "2"
 
+# Runtime (feature `runtime`).
+tokio = { version = "1", optional = true }
+async-trait = { version = "0.1", optional = true }
+uuid = { version = "1", features = ["v4"], optional = true }
+
+# Remote Workers (feature `remote-worker`).
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
+
 # Engine (feature `engine`).
-tokio = { version = "1", features = ["full"], optional = true }
-tokio-native-tls = { version = "0.3", optional = true }
-native-tls = { version = "0.2", optional = true }
 reqwest = { version = "0.12", features = ["json", "blocking", "stream", "multipart"], optional = true }
 rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"], optional = true }
 serde_yaml = { version = "0.9", optional = true }
@@ -107,9 +118,6 @@ tracing-journald = { version = "0.3", optional = true }
 glob = { version = "0.3", optional = true }
 ignore = { version = "0.4", optional = true }
 anyhow = { version = "1", optional = true }
-async-trait = { version = "0.1", optional = true }
-agent-client-protocol = { version = "0.10.4", optional = true }
-uuid = { version = "1", features = ["v4"], optional = true }
 chrono = { version = "0.4", features = ["serde"], optional = true }
 cron = { version = "0.15", optional = true }
 urlencoding = { version = "2", optional = true }
@@ -118,57 +126,122 @@ chrono-tz = { version = "0.10", optional = true }
 iana-time-zone = { version = "0.1", optional = true }
 zip = { version = "9", default-features = false, features = ["deflate"], optional = true }
 sha2 = { version = "0.10", optional = true }
-md5 = { version = "0.7", optional = true }
 include_dir = { version = "0.7", optional = true }
 futures-util = { version = "0.3", optional = true }
+rmcp = { version = "3.9", features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"], optional = true }
+shellexpand = { version = "3.1.2", optional = true }
+serde_ignored = { version = "0.1", optional = true }
+http = { version = "1", optional = true }
+toml = { version = "0.8", optional = true }
+url = { version = "2", optional = true }
+sqlite-vec = { version = "0.1.8", optional = true }
+
+# ACP sub-agents (feature `acp`).
+agent-client-protocol = { version = "0.10.4", optional = true }
 tokio-util = { version = "0.7", features = ["compat"], optional = true }
-tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"], optional = true }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
+
+# OpenTelemetry export (feature `otel`).
 opentelemetry-proto = { version = "0.28", features = ["gen-tonic-messages"], optional = true }
 opentelemetry = { version = "0.30", optional = true }
 opentelemetry_sdk = { version = "0.30", features = ["rt-tokio", "experimental_async_runtime", "experimental_trace_batch_span_processor_with_async_runtime", "experimental_logs_batch_log_processor_with_async_runtime", "experimental_metrics_periodicreader_with_async_runtime"], optional = true }
 opentelemetry-otlp = { version = "0.30", features = ["http-proto", "trace", "metrics", "logs", "reqwest-client"], optional = true }
 opentelemetry-appender-tracing = { version = "0.30", optional = true }
 opentelemetry-semantic-conventions = { version = "0.30", features = ["semconv_experimental"], optional = true }
-prost = { version = "0.13", optional = true }
-rmcp = { version = "3.9", features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"], optional = true }
-shellexpand = { version = "3.1.2", optional = true }
-serde_ignored = { version = "0.1", optional = true }
-pulldown-cmark = { version = "0.12", default-features = false, optional = true }
-qrcode = { version = "0.14", optional = true }
-clap = { version = "4.6", features = ["derive"], optional = true }
-http = { version = "1", optional = true }
+
+# PDF rendering (feature `document-tools`).
 typst = { version = "0.15", optional = true }
 typst-pdf = { version = "0.15", optional = true }
 typst-layout = { version = "0.15", optional = true }
-toml = { version = "0.8", optional = true }
-url = { version = "2", optional = true }
-sqlite-vec = { version = "0.1.8", optional = true }
+pulldown-cmark = { version = "0.12", default-features = false, optional = true }
+
+# Server command-line parsers (feature `cli`).
+clap = { version = "4.6", features = ["derive"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
 
-[[example]]
-name = "configured_skilled_agent"
-required-features = ["full"]
-
-[[example]]
-name = "custom_executor"
-required-features = ["standard"]
-
+# Examples. Each one is compiled in CI (`cargo build -p microclaw --examples`).
 [[example]]
 name = "minimal_protocol"
 required-features = ["minimal"]
 
 [[example]]
+name = "custom_executor"
+required-features = ["runtime"]
+
+[[example]]
+name = "custom_tool"
+required-features = ["standard"]
+
+[[example]]
+name = "streaming_events"
+required-features = ["standard"]
+
+[[example]]
+name = "approvals"
+required-features = ["standard"]
+
+[[example]]
+name = "cancellation"
+required-features = ["standard"]
+
+[[example]]
+name = "workspace_sandbox"
+required-features = ["standard"]
+
+[[example]]
+name = "axum_service"
+required-features = ["standard"]
+
+[[example]]
+name = "sessions"
+required-features = ["standard"]
+
+[[example]]
+name = "checkpoints"
+required-features = ["standard"]
+
+[[example]]
+name = "configured_skilled_agent"
+required-features = ["standard"]
+
+[[example]]
 name = "managed_skills"
-required-features = ["full"]
+required-features = ["standard"]
 
 [[example]]
 name = "delegated_tasks"
-required-features = ["full"]
+required-features = ["standard"]
+
+# Public-API tests. They drive the Agent Engine with `microclaw::testing::ScriptedModel`, so
+# they need `test-support`: `cargo test -p microclaw --features test-support`.
+[[test]]
+name = "custom_tools"
+required-features = ["test-support"]
+
+[[test]]
+name = "sessions"
+required-features = ["test-support"]
+
+[[test]]
+name = "runs"
+required-features = ["test-support"]
+
+[[test]]
+name = "workspace"
+required-features = ["test-support"]
+
+[[test]]
+name = "configuration"
+required-features = ["test-support"]
+
+[[test]]
+name = "sandbox_unavailable"
+required-features = ["test-support"]
 
 [dev-dependencies]
-async-trait = "0.1"
+# Only the `axum_service` example uses axum and futures-util.
+axum = "0.7"
+futures-util = "0.3"
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

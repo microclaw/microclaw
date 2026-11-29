@@ -244,7 +244,7 @@ impl Tool for ExploreTool {
             caller_channel: parent
                 .as_ref()
                 .map(|a| a.caller_channel.clone())
-                .unwrap_or_else(|| "code".into()),
+                .unwrap_or_else(|| "embedded".into()),
             caller_chat_id: parent.as_ref().map(|a| a.caller_chat_id).unwrap_or(0),
             principal: "subagent:explore".into(),
             control_chat_ids: Vec::new(),

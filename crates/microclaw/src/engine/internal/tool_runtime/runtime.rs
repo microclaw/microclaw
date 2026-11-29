@@ -455,7 +455,7 @@ pub struct ApprovalPolicy {
 
 impl Default for ApprovalPolicy {
     fn default() -> Self {
-        Self::new(["web", "code"])
+        Self::new(["web"])
     }
 }
 
@@ -637,7 +637,7 @@ mod tests {
     }
 
     #[test]
-    fn work_requires_high_risk_approval_but_cli_headless_remains_noninteractive() {
+    fn web_requires_high_risk_approval_but_cli_headless_remains_noninteractive() {
         let auth = |channel: &str| ToolAuthContext {
             caller_channel: channel.into(),
             caller_chat_id: 42,
@@ -646,7 +646,9 @@ mod tests {
             env_files: Vec::new(),
         };
 
-        assert!(require_high_risk_approval("bash", &auth("code"), &json!({})).is_some());
+        assert!(require_high_risk_approval("bash", &auth("web"), &json!({})).is_some());
+        // No channel name is special: an embedder's channel asks only when it is listed.
+        assert!(require_high_risk_approval("bash", &auth("code"), &json!({})).is_none());
         assert!(require_high_risk_approval("bash", &auth("headless"), &json!({})).is_none());
     }
 }

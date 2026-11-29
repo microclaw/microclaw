@@ -11,6 +11,7 @@ use serde_json::Value;
 use tracing::{info, warn};
 
 use crate::engine::hooks::HookOutcome;
+use crate::engine::internal::observability::traces::Status;
 use crate::engine::internal::observability::traces::{kv, new_span_id, now_unix_nano, SpanData};
 use crate::engine::internal::tool_runtime::runtime::{
     parse_concurrency_class, tool_concurrency_class, ToolConcurrencyClass, ToolResult,
@@ -18,7 +19,6 @@ use crate::engine::internal::tool_runtime::runtime::{
 use crate::engine::runtime::AppState;
 use crate::engine::tools::ToolAuthContext;
 use crate::protocol::llm_types::ContentBlock;
-use opentelemetry_proto::tonic::trace::v1::Status;
 
 use crate::engine::agent_engine::AgentEvent;
 use crate::engine::approval_broker::ApprovalDecision;
@@ -165,7 +165,7 @@ pub async fn execute_tool_batch(
         .await;
     }
 
-    let waves = partition_into_waves(calls, &state.config.tool_concurrency_overrides);
+    let waves = partition_into_waves(calls, &state.tools.concurrency_overrides());
     let mut all_results: Vec<(usize, ContentBlock)> = Vec::with_capacity(calls.len());
 
     for (wave_idx, wave) in waves.iter().enumerate() {

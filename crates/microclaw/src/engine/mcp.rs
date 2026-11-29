@@ -647,10 +647,30 @@ impl McpManager {
     }
 
     pub async fn from_config_paths(paths: &[PathBuf], default_request_timeout_secs: u64) -> Self {
+        Self::from_sources(paths, &[], default_request_timeout_secs).await
+    }
+
+    /// Like [`Self::from_config_paths`], plus servers declared in code as
+    /// `(name, server configuration)` in the per-server shape of `mcp.json`. A server
+    /// declared in code replaces a file-configured one of the same name.
+    pub async fn from_sources(
+        paths: &[PathBuf],
+        inline_servers: &[(String, serde_json::Value)],
+        default_request_timeout_secs: u64,
+    ) -> Self {
         let default_request_timeout_secs =
             resolve_request_timeout_secs(None, default_request_timeout_secs);
-        let (loaded_any_config, merged_default_protocol_version, merged_servers) =
+        let (mut loaded_any_config, merged_default_protocol_version, mut merged_servers) =
             merge_config_sources(paths);
+        for (name, value) in inline_servers {
+            match serde_json::from_value::<McpServerConfig>(value.clone()) {
+                Ok(server) => {
+                    loaded_any_config = true;
+                    merged_servers.insert(name.clone(), server);
+                }
+                Err(e) => error!("Invalid MCP server '{name}' declared in code: {e}"),
+            }
+        }
         if !loaded_any_config {
             return McpManager {
                 servers: Vec::new(),

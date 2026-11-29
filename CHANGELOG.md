@@ -106,12 +106,13 @@ Engine: the Server and the Rust SDK.
   `microclaw::protocol` is the former `microclaw-core`, and the Agent Engine
   is an internal module. Depend on `microclaw` and replace
   `use microclaw_sdk::…` with `use microclaw::…` and `microclaw_core::…`
-  with `microclaw::protocol::…`. The presets `minimal`, `standard` (default),
-  `remote-worker` and `full` are cargo features of that crate;
+  with `microclaw::protocol::…`. The presets `minimal`, `runtime`,
+  `standard` (default) and `full` are cargo features of that crate;
   `default-features = false, features = ["minimal"]` compiles no engine
   dependency. The engine modules are reachable only through the
   `server-internals` feature, which exists for the MicroClaw Server and is
-  exempt from semver. The three old crates are deprecated.
+  exempt from semver. The three old crates are deprecated. The library's
+  API changed for 1.0: see "Library (`microclaw` crate)" below.
 - **Server package renamed `microclaw-server`.** The root package (never
   published) no longer shares the library's name; the binary is still
   `microclaw`. Build scripts that pass `-p microclaw` / `--package microclaw`
@@ -166,6 +167,154 @@ Engine: the Server and the Rust SDK.
 - **Inbound contract tests**: one harness runs every channel's translation
   through the pipeline against a recording adapter.
 
+### Library (`microclaw` crate)
+
+1.0.0 is the library's one planned break. The public surface is now owned by
+the facade: no Agent Engine type is nameable without `server-internals`, and
+the full list of what 1.0 commits to is in
+`docs/operations/sdk-public-api-1.0.md` (660 public items with `full` and
+`test-support`; the 0.32 tree exposed 579 with `full`, 125 of them defined
+inside engine modules and 84 in helper modules that are no longer public).
+
+#### Added
+
+- **Custom tools.** `Tool::builder(name).description(…).parameters(schema)
+  .risk(…).read_only(…).timeout(…).handler(|args, ctx| async { … })`, or
+  `typed_handler` for a `serde::Deserialize` argument type, registered with
+  `MicroClawBuilder::tool`. Arguments are validated against the JSON schema
+  before the handler runs. Invalid arguments, handler errors, panics and
+  timeouts are returned to the model as tool errors (`invalid_arguments`,
+  `tool_error`, `tool_panicked`, `tool_timeout`) and the run continues. The
+  risk level feeds the approval policy and the tool policy, the `ToolGate`
+  sees custom tools, and a name that clashes with a built-in, MCP or plugin
+  tool is rejected by `build()`.
+- **Per-agent tool lists.** `AgentBuilder::allow_tools` / `deny_tools`
+  (`AgentProfile::allowed_tools` / `denied_tools`), enforced at the catalog
+  and at the call.
+- **Configuration in code.** `MicroClaw::builder()` takes provider, model,
+  key, base URL, storage (`data_dir` or `temporary_storage`), working
+  directory and layout, tool limits (`allow_tools`, `deny_tools`,
+  `max_tool_risk`), approvals, sub-agent access, shell sandbox, context
+  settings, Skills directory, plugin sources, MCP servers (`McpServer::stdio`
+  / `http`), iteration and time limits (`max_tool_iterations`,
+  `tool_timeout`, `mcp_request_timeout`, `run_timeout`). It reads no file and
+  no environment variable; only `builder_from_environment` does.
+- **`ApprovalMode` and `SubagentAccess`.** The host chooses when tool calls
+  wait for a person and what sub-agents may do, for its own caller channel.
+- **`runtime` feature.** `Runtime`, `RunExecutor`, Agent and Run handles and
+  Workers without the Agent Engine (29 crates instead of 208).
+- **`microclaw::testing::ScriptedModel`** (feature `test-support`): a model
+  that answers from a script, for tests without a network.
+- `MicroClaw::sandbox_backend`, `available_sandbox`, `tool_names`,
+  `caller_channel`, `shutdown`; `Agent::run_in_session`;
+  `RunRequest::session` / `with_metadata`; `image_metadata`;
+  `RuntimeError::new`; `AgentProfile::new`; `microclaw::async_trait`.
+- Eight new examples (custom tool, event streaming, approvals, cancellation,
+  workspace and sandbox, axum service, sessions, checkpoints) and 41
+  public-API tests under `crates/microclaw/tests`.
+
+#### Changed
+
+- **Errors are structured.** `SdkError` is replaced by `Error`, a
+  `#[non_exhaustive]` enum with `Configuration`, `Provider { status,
+  retryable, .. }`, `Tool`, `SandboxUnavailable`, `Storage`, `Cancelled`,
+  `Timeout`, `ApprovalDenied`, `InvalidRequest`, `SkillUnavailable`,
+  `Unavailable` and `Internal`, with `kind()`, `is_retryable()` and
+  `source()`. Failed runs are classified (`RuntimeErrorCode::Provider`,
+  `Storage`, `Configuration`) instead of always `Internal`, and a cancelled
+  run ends with `RunStatus::Cancelled` instead of `Completed` with a stop
+  notice.
+- **A requested sandbox is never dropped silently.** With
+  `ShellSandbox::workspace_write()` on a machine without an OS sandbox,
+  `build()` returns `Error::SandboxUnavailable`. `allow_unsandboxed_fallback(true)`
+  is the explicit opt-in, and `sandbox_backend()` reports what is active.
+- **`.workspace(path)` is a documented preset** of nine settings, each with
+  its own setter (`working_dir`, `working_dir_layout`, `checkpoints`,
+  `max_session_messages`, `compact_keep_recent_tokens`, `tool_result_limit`,
+  `explore_tool`, `context_budget_hint`, `detachable_commands`).
+- **No caller channel is special.** The engine defaults no longer treat a
+  channel named `code` as interactive-approval and read-only-sub-agent:
+  `approval_channels` defaults to `["web"]` and
+  `read_only_subagent_channels` to none. A runtime configured in code asks
+  before high-risk tools on its own channel by default. Server behaviour for
+  `web` and control chats is unchanged; a Server configuration that relied
+  on a channel literally named `code` must list it explicitly.
+- **Presets have real weight differences.** `standard` (default) is now the
+  Agent Engine and no longer compiles OpenTelemetry, ACP, Typst, the
+  WebSocket Worker transport, clap, or the unused `qrcode`, `md5`, `prost`
+  and `native-tls` dependencies: 208 crates instead of 298. They are
+  optional features (`otel`, `acp`, `document-tools`, `remote-worker`);
+  `full` enables all four. Measured clean debug builds and tree sizes are in
+  `site/docs/sdk-features.md`; CI bounds the `minimal`, `runtime` and
+  `standard` trees.
+- Protocol enums and structs that will grow (`RuntimeEvent`, `RunStatus`,
+  `RuntimeErrorCode`, `ToolPolicy`, `RuntimeControl`, `AgentProfile`,
+  `RunRequest`, `RunResult`, `RuntimeError`, Worker types, …) and the
+  facade's data types are `#[non_exhaustive]`.
+- `Config::for_embedded` no longer toggles `web_enabled` to pass Server
+  validation: embedded validation does not require a delivery channel.
+- Manual compaction (`compact_session`) keeps the last assistant reply.
+
+#### Removed
+
+- `SdkError`, `SdkErrorCode`, `FullRuntimeConfig`, `MicroClaw::configure`,
+  `MicroClawBuilder::from_config_file` / `from_environment` /
+  `from_runtime_config`, `compact_session_with`, `local_sandbox`, the
+  `ShellSandbox` enum variants, and the public
+  `microclaw::protocol::{diff, error, injection_scan, llm_types, redact,
+  text}` modules.
+
+#### Migrating from `microclaw-sdk` 0.31
+
+| 0.31 | 1.0 |
+|---|---|
+| `microclaw-sdk = { version = "0.31", features = ["full"] }` | `microclaw = "1"` (the default `standard` feature contains the Agent Engine) |
+| `microclaw-sdk` with `standard` and your own `RunExecutor` | `microclaw = { version = "1", default-features = false, features = ["runtime"] }` |
+| `microclaw-sdk` with `remote-worker` | `features = ["runtime", "remote-worker"]`, or `full` |
+| `microclaw-core` | `microclaw = { version = "1", default-features = false, features = ["minimal"] }` |
+| `microclaw-engine` | no replacement: the engine is internal |
+| `use microclaw_sdk::X` | `use microclaw::X` |
+| `use microclaw_core::run_protocol::X` / `runtime_event::X` | `use microclaw::X` (or `microclaw::protocol::…`) |
+| `microclaw_core::{error, llm_types, text, diff, redact, injection_scan}` | removed from the public API |
+| feature `standard` (`Runtime` + `RunExecutor`) | feature `runtime` |
+| feature `full` (the configured Agent Engine) | feature `standard` (default); `full` adds `remote-worker`, `document-tools`, `otel`, `acp` |
+| `MicroClaw::configure(FullRuntimeConfig::new(p, m, key).base_url(u))` | `MicroClaw::builder().provider(p).model(m).api_key(key).base_url(u)` plus `.data_dir(path)` or `.temporary_storage()` (storage is required) |
+| `FullRuntimeConfig` | removed |
+| `MicroClaw::builder(path)` | `MicroClaw::builder_from_config_file(path)` |
+| `MicroClawBuilder::from_config_file` / `from_environment` / `from_runtime_config` | `MicroClaw::builder_from_config_file` / `builder_from_environment` / `builder` |
+| `.compact_instructions(Option<String>)`, `.context_window(Option<usize>)`, `.project_agents_dir(Option<PathBuf>)`, `.summary_model(Option<String>)`, `.subagent_model(Option<String>)` | the same setters take the value directly |
+| `PluginSources { agents_dirs, skills_dirs, mcp_configs }` literal | `PluginSources::new().agents_dir(…).skills_dir(…).mcp_config(…)`; added to a configuration file's sources instead of replacing them |
+| `.workspace(path)` changed context settings only where the configuration still had defaults | always applies its nine documented settings; call individual setters afterwards to override |
+| `ShellSandbox::Off` | `ShellSandbox::off()` |
+| `ShellSandbox::WorkspaceWrite { network, writable_roots }` | `ShellSandbox::workspace_write().network(bool).writable_root(path)` |
+| sandbox silently off when the OS has none | `build()` returns `Error::SandboxUnavailable`; opt in with `.allow_unsandboxed_fallback(true)` |
+| `local_sandbox() -> Option<&'static str>` | `available_sandbox() -> SandboxBackend`; `MicroClaw::sandbox_backend()` |
+| caller channel `code` got in-run approvals and read-only sub-agents | `.approvals(ApprovalMode::HighRisk)` and `.subagents(SubagentAccess::ReadOnly)` on any channel |
+| high-risk tools ran without asking on other channels | a runtime configured in code asks before high-risk tools; `.approvals(ApprovalMode::Never)` restores the old behaviour |
+| `SdkError` | `Error`; `microclaw::Result<T>` |
+| `SdkErrorCode`, `SdkError::code()` | `ErrorKind`, `Error::kind()` |
+| `SdkError::retryable()` | `Error::is_retryable()` |
+| `SdkError::Configuration(String)` | `Error::Configuration { message, .. }` |
+| `SdkError::Initialization(String)` | `Error::Configuration`, `Error::Storage` or `Error::SandboxUnavailable` |
+| `SdkError::Runtime(String)` | `Error::InvalidRequest`, `Error::Unavailable`, `Error::Storage`, `Error::Provider` or `Error::Internal` |
+| `SdkError::EmptyAgentName` | `Error::InvalidRequest { .. }` |
+| `SdkError::SkillUnavailable(String)` | `Error::SkillUnavailable { name, .. }` |
+| `SdkError::SkillManagement(String)` | `Error::InvalidRequest { .. }` |
+| failed runs always had `RuntimeErrorCode::Internal` | `Provider` (with `retryable`), `Storage`, `Configuration`, `Tool` or `Internal` |
+| a cancelled run ended `Completed` with the text `Current run aborted.` | `RunStatus::Cancelled` with `RuntimeErrorCode::Cancelled` |
+| `compact_session(session, keep_recent) -> (usize, usize)`, `compact_session_with(session, keep_recent, focus)` | `compact_session(session, keep_recent, focus) -> SessionCompaction` |
+| `SessionCompaction::method: String` | `CompactionMethod` enum |
+| struct literals for `SkillSummary`, `Checkpoint`, `SessionUsage`, `ContextUsage`, `DelegatedTask`, … | `#[non_exhaustive]`: build `SkillSummary::new(name, description)`, read the others |
+| `AgentProfile { name, ..Default::default() }` | `AgentProfile::new(name)`, then set public fields |
+| `RunRequest { .. }` literal | `RunRequest::new(prompt).session(id).with_metadata(key, value)` |
+| `RuntimeError { code, message, retryable }` literal | `RuntimeError::new(code, message).with_retryable(bool)` |
+| `RuntimeCapabilities { streaming: true, .. }` literal | `let mut c = RuntimeCapabilities::default(); c.streaming = true;` |
+| `WorkerDescriptor { .. }` / `WorkerHealth { .. }` literals | `WorkerDescriptor::new(id, name)` / `WorkerHealth::new(id, status, observed_at)` |
+| `ExecutionResult { .. }` literal | `ExecutionResult::new(session, text)`, then set `metadata` |
+| exhaustive `match` on `RuntimeEvent`, `RunStatus`, `RuntimeErrorCode`, `ToolPolicy`, `RuntimeControl`, `WorkerCommand`, `WorkerFrame`, … | add a wildcard arm |
+| `ToolGateOutcome { decision, updated_input }` literal | `ToolGateOutcome::allow()` / `approve()` / `ask(reason)` / `deny(reason)` / `with(decision)`, `.with_updated_input(json)` |
+| default caller channel `embedded-app` | unchanged |
+
 ### Removed
 
 - **DingTalk, QQ, WhatsApp, Signal, Nostr, Email and iMessage channels.** Six
@@ -194,9 +343,9 @@ Engine: the Server and the Rust SDK.
   `POST /api/runs/:run_id/cancel` stay as general Server API features.
 - Engine and SDK features first built for coding hosts stay: workspace tool
   policies, checkpoints, the embedder tool gate, the local OS sandbox,
-  `apply_patch`, background commands, token-based context compaction,
-  `plugin_sources` and the `code` caller channel. No public SDK API was
-  removed.
+  `apply_patch`, background commands, token-based context compaction and
+  `plugin_sources`. The special treatment of a caller channel named `code`
+  is gone (see below).
 
 ### Security
 

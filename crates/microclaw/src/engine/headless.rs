@@ -17,7 +17,6 @@ use crate::engine::chat_turn_queue::PendingMessage;
 use crate::engine::config::Config;
 use crate::engine::hooks::HookManager;
 use crate::engine::internal::channels::channel_adapter::ChannelRegistry;
-use crate::engine::internal::runtime::{ExecutionContext, ExecutionResult, RunExecutor};
 use crate::engine::internal::storage::db::{call_blocking, Database, StoredMessage};
 use crate::engine::memory::MemoryManager;
 use crate::engine::memory_backend::{MemoryBackend, MemoryMcpClient};
@@ -31,9 +30,9 @@ use crate::protocol::run_protocol::{
     SessionId,
 };
 use crate::protocol::runtime_event::RuntimeEventEnvelope;
+use crate::runtime::{ExecutionContext, ExecutionResult, RunExecutor};
 
 pub const HEADLESS_CHANNEL: &str = "headless";
-pub const CODE_CHANNEL: &str = "code";
 /// `RunRequest::metadata` key: `true` makes gated tool calls wait in-run for
 /// `RuntimeControl::ResolveApproval` (see [`crate::engine::approval_broker`]).
 pub const INTERACTIVE_APPROVALS_KEY: &str = "interactive_approvals";
@@ -57,17 +56,6 @@ impl HeadlessRunRequest {
             sender_name: "cli".into(),
             run_id: None,
             caller_channel: HEADLESS_CHANNEL.into(),
-            image: None,
-        }
-    }
-
-    pub fn code(prompt: String, session: Option<String>, run_id: String) -> Self {
-        Self {
-            prompt,
-            session,
-            sender_name: "code".into(),
-            run_id: Some(run_id),
-            caller_channel: CODE_CHANNEL.into(),
             image: None,
         }
     }
@@ -225,6 +213,7 @@ pub struct HeadlessRuntime {
 pub struct HeadlessRunExecutor {
     runtime: HeadlessRuntime,
     caller_channel: String,
+    run_timeout: Option<std::time::Duration>,
 }
 
 impl HeadlessRunExecutor {
@@ -232,7 +221,14 @@ impl HeadlessRunExecutor {
         Self {
             runtime,
             caller_channel: caller_channel.into(),
+            run_timeout: None,
         }
+    }
+
+    /// Stop a run that takes longer than `timeout` and report it as timed out.
+    pub fn with_run_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
+        self.run_timeout = timeout;
+        self
     }
 }
 
@@ -282,10 +278,28 @@ impl RunExecutor for HeadlessRunExecutor {
             Some(legacy_event_tx),
         );
         tokio::pin!(run);
+        let deadline = async {
+            match self.run_timeout {
+                Some(limit) => tokio::time::sleep(limit).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(deadline);
 
         let result = loop {
             tokio::select! {
                 result = &mut run => break result,
+                _ = &mut deadline => {
+                    let limit = self.run_timeout.unwrap_or_default();
+                    let _ = self.runtime
+                        .cancel_session_for_channel(&self.caller_channel, session.as_str())
+                        .await;
+                    return Err(RuntimeError {
+                        code: RuntimeErrorCode::TimedOut,
+                        message: format!("the run exceeded its time limit of {} s", limit.as_secs_f64()),
+                        retryable: false,
+                    });
+                }
                 event = legacy_event_rx.recv() => {
                     if let Some(envelope) = event {
                         forward_runtime_event(&context, envelope.event)?;
@@ -369,10 +383,20 @@ impl RunExecutor for HeadlessRunExecutor {
                 }
             }
         }
-        .map_err(runtime_internal_error)?;
+        .map_err(|error| classify_run_error(&error))?;
 
         while let Ok(envelope) = legacy_event_rx.try_recv() {
             forward_runtime_event(&context, envelope.event)?;
+        }
+
+        // The agent loop reports an aborted turn through its stop notice; give the run
+        // the status a host can match on.
+        if result.response == crate::engine::run_control::STOPPED_TEXT {
+            return Err(RuntimeError {
+                code: RuntimeErrorCode::Cancelled,
+                message: result.response,
+                retryable: false,
+            });
         }
 
         let mut output = ExecutionResult::new(session, result.response);
@@ -415,6 +439,58 @@ fn runtime_internal_error(error: impl std::fmt::Display) -> RuntimeError {
         code: RuntimeErrorCode::Internal,
         message: error.to_string(),
         retryable: false,
+    }
+}
+
+/// HTTP status in a provider error message of the form `HTTP <status>: …`.
+pub fn provider_status(message: &str) -> Option<u16> {
+    let rest = &message[message.find("HTTP ")? + 5..];
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits
+        .parse()
+        .ok()
+        .filter(|status| (100..600).contains(status))
+}
+
+/// Classify a failed run so that hosts can react to the category instead of the text.
+pub fn classify_run_error(error: &anyhow::Error) -> RuntimeError {
+    use crate::protocol::error::MicroClawError;
+    let message = error.to_string();
+    let (code, retryable) = match error.downcast_ref::<MicroClawError>() {
+        Some(MicroClawError::LlmApi(_)) => (
+            RuntimeErrorCode::Provider,
+            provider_status(&message)
+                .is_none_or(|status| status == 408 || status == 429 || status >= 500),
+        ),
+        Some(MicroClawError::RateLimited) => (RuntimeErrorCode::Provider, true),
+        Some(MicroClawError::Http(http)) => (
+            RuntimeErrorCode::Provider,
+            http.is_timeout() || http.is_connect(),
+        ),
+        Some(MicroClawError::Database(_)) => (RuntimeErrorCode::Storage, false),
+        Some(MicroClawError::Config(_)) => (RuntimeErrorCode::Configuration, false),
+        Some(MicroClawError::ToolExecution(_)) => (RuntimeErrorCode::Tool, false),
+        _ if error.downcast_ref::<rusqlite::Error>().is_some() => {
+            (RuntimeErrorCode::Storage, false)
+        }
+        // The agent loop flattens some provider errors to text before they get here;
+        // recognise them by the `MicroClawError` display prefixes.
+        _ if message.contains("LLM API error:") => (
+            RuntimeErrorCode::Provider,
+            provider_status(&message)
+                .is_none_or(|status| status == 408 || status == 429 || status >= 500),
+        ),
+        _ if message.contains("Rate limited, retry after backoff") => {
+            (RuntimeErrorCode::Provider, true)
+        }
+        _ if message.contains("Database error:") => (RuntimeErrorCode::Storage, false),
+        _ if message.contains("Config error:") => (RuntimeErrorCode::Configuration, false),
+        _ => (RuntimeErrorCode::Internal, false),
+    };
+    RuntimeError {
+        code,
+        message,
+        retryable,
     }
 }
 
@@ -780,6 +856,7 @@ impl HeadlessRuntime {
                 focus: focus.map(str::to_string),
                 force_summary: true,
                 target_tokens: None,
+                between_turns: true,
             },
         )
         .await;
@@ -1075,6 +1152,40 @@ impl HeadlessRuntime {
             .map_err(|e| anyhow::anyhow!(e))
     }
 
+    /// Names of the tools this runtime offers, sorted.
+    pub fn tool_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .state
+            .tools
+            .definitions()
+            .into_iter()
+            .map(|definition| definition.name)
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Embedder tools whose name is already taken (see `ToolRegistry::custom_tool_conflicts`).
+    pub fn custom_tool_conflicts(&self) -> Vec<String> {
+        self.state.tools.custom_tool_conflicts()
+    }
+
+    /// `(mode, local OS sandbox name, runtime available)` of the shell sandbox.
+    pub fn sandbox_state(
+        &self,
+    ) -> (
+        crate::engine::internal::tool_runtime::sandbox::SandboxMode,
+        Option<&'static str>,
+        bool,
+    ) {
+        self.state.tools.sandbox_state()
+    }
+
+    /// Name of the container runtime or sandbox backend selected by the configuration.
+    pub fn sandbox_backend_config(&self) -> crate::engine::config::SandboxBackend {
+        self.state.config.sandbox.backend
+    }
+
     /// Build a standalone runtime from a loaded product config.
     ///
     /// This is the Code/headless bootstrap path. It intentionally initializes
@@ -1096,8 +1207,9 @@ impl HeadlessRuntime {
                 .iter()
                 .map(std::path::PathBuf::from),
         );
-        let mcp_manager = crate::engine::mcp::McpManager::from_config_paths(
+        let mcp_manager = crate::engine::mcp::McpManager::from_sources(
             &mcp_paths,
+            &config.embedder.mcp_servers,
             config.mcp_request_timeout_secs(),
         )
         .await;
@@ -1115,7 +1227,10 @@ impl HeadlessRuntime {
         mcp_manager: crate::engine::mcp::McpManager,
     ) -> Self {
         let db = Arc::new(db);
-        let llm = llm::create_provider(&config);
+        let llm: Arc<dyn llm::LlmProvider> = match config.embedder.llm.clone() {
+            Some(double) => double,
+            None => Arc::from(llm::create_provider(&config)),
+        };
         let embedding = embedding::create_provider(&config);
         let channel_registry = Arc::new(ChannelRegistry::new());
 
@@ -1144,7 +1259,7 @@ impl HeadlessRuntime {
             memory: Arc::new(memory),
             skills: Arc::new(skills),
             hooks: Arc::new(HookManager::from_config(&config).with_db(db.clone())),
-            llm: Arc::from(llm),
+            llm,
             llm_provider_overrides: Arc::new(RwLock::new(HashMap::new())),
             llm_model_overrides: Arc::new(RwLock::new(HashMap::new())),
             embedding,
@@ -1164,12 +1279,19 @@ impl HeadlessRuntime {
         self,
         caller_channel: impl Into<String>,
         max_concurrent_runs: usize,
-    ) -> Result<
-        crate::engine::internal::runtime::Runtime,
-        crate::engine::internal::runtime::RuntimeBuildError,
-    > {
-        crate::engine::internal::runtime::Runtime::builder()
-            .executor(HeadlessRunExecutor::new(self, caller_channel))
+    ) -> Result<crate::runtime::Runtime, crate::runtime::RuntimeBuildError> {
+        self.into_embedded_runtime_with(caller_channel, max_concurrent_runs, None)
+    }
+
+    /// [`Self::into_embedded_runtime`] with a time limit per run.
+    pub fn into_embedded_runtime_with(
+        self,
+        caller_channel: impl Into<String>,
+        max_concurrent_runs: usize,
+        run_timeout: Option<std::time::Duration>,
+    ) -> Result<crate::runtime::Runtime, crate::runtime::RuntimeBuildError> {
+        crate::runtime::Runtime::builder()
+            .executor(HeadlessRunExecutor::new(self, caller_channel).with_run_timeout(run_timeout))
             .max_concurrent_runs(max_concurrent_runs)
             .build()
     }
@@ -1262,10 +1384,6 @@ impl HeadlessRuntime {
             .await
     }
 
-    pub async fn cancel_code_session(&self, session: &str) -> anyhow::Result<usize> {
-        self.cancel_session_for_channel(CODE_CHANNEL, session).await
-    }
-
     async fn cancel_session_for_channel(
         &self,
         channel: &str,
@@ -1285,11 +1403,6 @@ impl HeadlessRuntime {
             .await
     }
 
-    pub async fn steer_code_session(&self, session: &str, content: &str) -> anyhow::Result<bool> {
-        self.steer_session_for_channel(CODE_CHANNEL, session, content)
-            .await
-    }
-
     async fn steer_session_for_channel(
         &self,
         channel: &str,
@@ -1304,7 +1417,7 @@ impl HeadlessRuntime {
         let message_id = uuid::Uuid::new_v4().to_string();
         let timestamp = chrono::Utc::now().to_rfc3339();
         let pending = PendingMessage {
-            sender_name: "code".into(),
+            sender_name: channel.to_string(),
             content: content.to_string(),
             message_id: message_id.clone(),
             timestamp: timestamp.clone(),
@@ -1321,7 +1434,7 @@ impl HeadlessRuntime {
         let stored = StoredMessage {
             id: message_id,
             chat_id,
-            sender_name: "code".into(),
+            sender_name: channel.to_string(),
             content: content.to_string(),
             is_from_bot: false,
             timestamp,
@@ -1433,6 +1546,24 @@ mod tests {
         Message, MessagesResponse, ResponseContentBlock, ToolDefinition,
     };
     use crate::protocol::runtime_event::RuntimeEvent;
+
+    /// Caller channel of an embedding host in these tests.
+    const TEST_CHANNEL: &str = "embedded";
+
+    fn embedded_request(
+        prompt: String,
+        session: Option<String>,
+        run_id: String,
+    ) -> HeadlessRunRequest {
+        HeadlessRunRequest {
+            prompt,
+            session,
+            sender_name: TEST_CHANNEL.into(),
+            run_id: Some(run_id),
+            caller_channel: TEST_CHANNEL.into(),
+            image: None,
+        }
+    }
 
     static RUNTIME_TEST_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
         std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
@@ -1577,6 +1708,8 @@ mod tests {
         config.data_dir = runtime_dir.display().to_string();
         config.working_dir = base.display().to_string();
         config.working_dir_isolation = WorkingDirIsolation::Shared;
+        // The host declares its channel as one that asks before high-risk tools.
+        config.approval_channels.push(TEST_CHANNEL.into());
         let runtime_dir = runtime_dir.display().to_string();
         let db = Arc::new(Database::new(&runtime_dir).unwrap());
         let memory_backend = Arc::new(MemoryBackend::local_only(db.clone()));
@@ -1644,7 +1777,7 @@ mod tests {
 
         let result = runtime
             .run(
-                HeadlessRunRequest::code(
+                embedded_request(
                     "answer through the shared loop".into(),
                     Some("work-test".into()),
                     "work-run-test".into(),
@@ -1728,7 +1861,7 @@ mod tests {
             "---\nname: rust-review\ndescription: Review Rust\n---\nCHECK_AGENT_SKILL_BODY\n",
         )
         .unwrap();
-        let runtime = headless.into_embedded_runtime(CODE_CHANNEL, 1).unwrap();
+        let runtime = headless.into_embedded_runtime(TEST_CHANNEL, 1).unwrap();
         let profile = AgentProfile {
             name: "reviewer".into(),
             system_prompt: Some("CHECK_AGENT_PROFILE_PROMPT".into()),
@@ -1760,7 +1893,7 @@ mod tests {
                 tools: captured.clone(),
             }),
         )
-        .into_embedded_runtime(CODE_CHANNEL, 1)
+        .into_embedded_runtime(TEST_CHANNEL, 1)
         .unwrap();
         let profile = AgentProfile {
             name: "reviewer".into(),
@@ -1791,7 +1924,7 @@ mod tests {
         let run = tokio::spawn(async move {
             running_runtime
                 .run(
-                    HeadlessRunRequest::code(
+                    embedded_request(
                         "wait for cancellation".into(),
                         Some("cancel-test".into()),
                         "cancel-run-test".into(),
@@ -1803,7 +1936,12 @@ mod tests {
 
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
-                if runtime.cancel_code_session("cancel-test").await.unwrap() > 0 {
+                if runtime
+                    .cancel_session_for_channel(TEST_CHANNEL, "cancel-test")
+                    .await
+                    .unwrap()
+                    > 0
+                {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -1849,7 +1987,7 @@ mod tests {
             .drain_pending(HEADLESS_CHANNEL, chat_id)
             .await;
         assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].sender_name, "code");
+        assert_eq!(pending[0].sender_name, HEADLESS_CHANNEL);
         assert_eq!(pending[0].content, "Focus on the parser first");
         drop(turn);
 
@@ -1878,7 +2016,7 @@ mod tests {
         let run = tokio::spawn(async move {
             running_runtime
                 .run(
-                    HeadlessRunRequest::code(
+                    embedded_request(
                         "Start with the whole task".into(),
                         Some("live-steer".into()),
                         "live-steer-run".into(),
@@ -1895,7 +2033,7 @@ mod tests {
         .await
         .expect("first model call should start");
         assert!(runtime
-            .steer_code_session("live-steer", "Focus on the parser first")
+            .steer_session_for_channel(TEST_CHANNEL, "live-steer", "Focus on the parser first")
             .await
             .unwrap());
         let result = run.await.unwrap().unwrap();
@@ -1960,7 +2098,7 @@ mod tests {
                 calls: calls.clone(),
             }),
         );
-        let runtime = engine.into_embedded_runtime(CODE_CHANNEL, 1).unwrap();
+        let runtime = engine.into_embedded_runtime(TEST_CHANNEL, 1).unwrap();
         let mut request = RunRequest::new("run the command");
         request.session_id = Some(SessionId::new(session));
         if answer.is_some() {
@@ -2025,7 +2163,7 @@ mod tests {
         assert_eq!(approvals, 1);
         assert!(text.contains("bash"), "{text}");
         assert!(!crate::engine::approval_broker::is_registered(
-            CODE_CHANNEL,
+            TEST_CHANNEL,
             1
         ));
     }
@@ -2040,7 +2178,7 @@ mod tests {
                 calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             }),
         );
-        let runtime = engine.into_embedded_runtime(CODE_CHANNEL, 1).unwrap();
+        let runtime = engine.into_embedded_runtime(TEST_CHANNEL, 1).unwrap();
         for prompt in ["run the command", reply] {
             let mut request = RunRequest::new(prompt);
             request.session_id = Some(SessionId::new(session));
@@ -2082,7 +2220,7 @@ mod tests {
         assert_eq!(empty.messages, 0);
         runtime
             .run(
-                HeadlessRunRequest::code("first".into(), Some("s".into()), "r1".into()),
+                embedded_request("first".into(), Some("s".into()), "r1".into()),
                 None,
             )
             .await
@@ -2091,13 +2229,13 @@ mod tests {
         assert!(after_first.messages >= 2);
         runtime
             .run(
-                HeadlessRunRequest::code("second".into(), Some("s".into()), "r2".into()),
+                embedded_request("second".into(), Some("s".into()), "r2".into()),
                 None,
             )
             .await
             .unwrap();
         let removed = runtime
-            .rewind_session_to(CODE_CHANNEL, "s", &after_first)
+            .rewind_session_to(TEST_CHANNEL, "s", &after_first)
             .await
             .unwrap();
         assert!(removed >= 2, "removed {removed}");
@@ -2105,7 +2243,7 @@ mod tests {
         // Rewinding to the same point again changes nothing.
         assert_eq!(
             runtime
-                .rewind_session_to(CODE_CHANNEL, "s", &after_first)
+                .rewind_session_to(TEST_CHANNEL, "s", &after_first)
                 .await
                 .unwrap(),
             0
@@ -2116,12 +2254,12 @@ mod tests {
             fingerprint: after_first.fingerprint ^ 1,
         };
         assert!(runtime
-            .rewind_session_to(CODE_CHANNEL, "s", &stale)
+            .rewind_session_to(TEST_CHANNEL, "s", &stale)
             .await
             .is_err());
         // Back to the very start.
         runtime
-            .rewind_session_to(CODE_CHANNEL, "s", &empty)
+            .rewind_session_to(TEST_CHANNEL, "s", &empty)
             .await
             .unwrap();
         assert_eq!(runtime.session_mark("s").await.unwrap().messages, 0);
@@ -2134,7 +2272,7 @@ mod tests {
         let runtime = runtime_with_fake_llm(directory.path());
         runtime
             .run(
-                HeadlessRunRequest::code("first".into(), Some("orig".into()), "r1".into()),
+                embedded_request("first".into(), Some("orig".into()), "r1".into()),
                 None,
             )
             .await
@@ -2146,33 +2284,33 @@ mod tests {
         assert!(runtime.fork_session("orig", "copy").await.is_err());
         assert!(runtime.fork_session("missing", "x").await.is_err());
 
-        let default_model = runtime.session_model(CODE_CHANNEL, "copy").await.unwrap();
+        let default_model = runtime.session_model(TEST_CHANNEL, "copy").await.unwrap();
         assert_eq!(
             runtime
-                .set_session_model(CODE_CHANNEL, "copy", Some("other-model"))
+                .set_session_model(TEST_CHANNEL, "copy", Some("other-model"))
                 .await
                 .unwrap(),
             "other-model"
         );
         assert_eq!(
-            runtime.session_model(CODE_CHANNEL, "orig").await.unwrap(),
+            runtime.session_model(TEST_CHANNEL, "orig").await.unwrap(),
             default_model
         );
         assert_eq!(
             runtime
-                .set_session_model(CODE_CHANNEL, "copy", None)
+                .set_session_model(TEST_CHANNEL, "copy", None)
                 .await
                 .unwrap(),
             default_model
         );
 
         let short = runtime
-            .compact_session(CODE_CHANNEL, "orig", 8, None)
+            .compact_session(TEST_CHANNEL, "orig", 8, None)
             .await
             .unwrap();
         assert_eq!(short.messages_before, short.messages_after);
         assert!(runtime
-            .compact_session(CODE_CHANNEL, "never-ran", 8, None)
+            .compact_session(TEST_CHANNEL, "never-ran", 8, None)
             .await
             .is_err());
     }
@@ -2218,7 +2356,7 @@ mod tests {
         for (index, prompt) in prompts.iter().enumerate() {
             runtime
                 .run(
-                    HeadlessRunRequest::code(
+                    embedded_request(
                         prompt.clone(),
                         Some(session.into()),
                         format!("{session}-{index}"),
@@ -2265,7 +2403,7 @@ mod tests {
         prompts.extend((0..5).map(|i| format!("step {i}")));
         run_turns(&runtime, "long", &prompts).await;
 
-        let usage = runtime.context_usage(CODE_CHANNEL, "long").await.unwrap();
+        let usage = runtime.context_usage(TEST_CHANNEL, "long").await.unwrap();
         assert_eq!(usage.conversation.messages, 12);
         assert!(usage.window > 0 && usage.auto_compact_threshold > 0);
         // Anthropic (the test default) reports the prompt cache lifetime.
@@ -2275,7 +2413,7 @@ mod tests {
         );
 
         let compaction = runtime
-            .compact_session(CODE_CHANNEL, "long", 2, Some("the package manager"))
+            .compact_session(TEST_CHANNEL, "long", 2, Some("the package manager"))
             .await
             .unwrap();
         assert_eq!(compaction.method, "summarized");
@@ -2298,7 +2436,7 @@ mod tests {
         )
         .await;
         runtime
-            .compact_session(CODE_CHANNEL, "long", 2, None)
+            .compact_session(TEST_CHANNEL, "long", 2, None)
             .await
             .unwrap();
         let request = requests.lock().unwrap().last().cloned().unwrap();
@@ -2325,7 +2463,7 @@ mod tests {
         )
         .await;
         runtime
-            .handoff_session(CODE_CHANNEL, "src", "next", "add a release target")
+            .handoff_session(TEST_CHANNEL, "src", "next", "add a release target")
             .await
             .unwrap();
         let request = requests.lock().unwrap().last().cloned().unwrap();
@@ -2341,7 +2479,7 @@ mod tests {
         // The source session is unchanged and the target cannot be reused.
         assert_eq!(stored_session(&runtime, "src").len(), 4);
         assert!(runtime
-            .handoff_session(CODE_CHANNEL, "src", "next", "again")
+            .handoff_session(TEST_CHANNEL, "src", "next", "again")
             .await
             .is_err());
     }
@@ -2410,7 +2548,7 @@ mod tests {
             .context_tools = true;
         let result = runtime
             .run(
-                HeadlessRunRequest::code("find it".into(), Some("rw".into()), "rw-1".into()),
+                embedded_request("find it".into(), Some("rw".into()), "rw-1".into()),
                 None,
             )
             .await
@@ -2447,7 +2585,7 @@ mod tests {
             }),
         );
         let mut request =
-            HeadlessRunRequest::code("what is this?".into(), Some("img".into()), "img-1".into());
+            embedded_request("what is this?".into(), Some("img".into()), "img-1".into());
         request.image = Some(("iVBORw==".into(), "image/png".into()));
         runtime.run(request, None).await.unwrap();
         let seen = last_seen.lock().unwrap().clone();
@@ -2482,7 +2620,7 @@ mod tests {
         prompts.extend((0..4).map(|i| format!("step {i}")));
         run_turns(&runtime, "fb", &prompts).await;
         let compaction = runtime
-            .compact_session(CODE_CHANNEL, "fb", 2, None)
+            .compact_session(TEST_CHANNEL, "fb", 2, None)
             .await
             .unwrap();
         assert_eq!(compaction.method, "fallback");
@@ -2538,13 +2676,13 @@ mod tests {
         std::fs::write(workspace.join("a.txt"), "one").unwrap();
 
         let first = runtime
-            .checkpoint_session(CODE_CHANNEL, "cp", "start")
+            .checkpoint_session(TEST_CHANNEL, "cp", "start")
             .await
             .unwrap()
             .unwrap();
         // Nothing changed: the same checkpoint comes back.
         let again = runtime
-            .checkpoint_session(CODE_CHANNEL, "cp", "again")
+            .checkpoint_session(TEST_CHANNEL, "cp", "again")
             .await
             .unwrap()
             .unwrap();
@@ -2553,7 +2691,7 @@ mod tests {
         std::fs::write(workspace.join("a.txt"), "two").unwrap();
         std::fs::write(workspace.join("b.txt"), "new").unwrap();
         let before = runtime
-            .restore_session_checkpoint(CODE_CHANNEL, "cp", &first.commit)
+            .restore_session_checkpoint(TEST_CHANNEL, "cp", &first.commit)
             .await
             .unwrap()
             .unwrap();
@@ -2564,7 +2702,7 @@ mod tests {
         assert!(!workspace.join("b.txt").exists());
         // The state before the restore was kept and can be restored too.
         runtime
-            .restore_session_checkpoint(CODE_CHANNEL, "cp", &before.commit)
+            .restore_session_checkpoint(TEST_CHANNEL, "cp", &before.commit)
             .await
             .unwrap();
         assert_eq!(
@@ -2574,7 +2712,7 @@ mod tests {
         assert!(workspace.join("b.txt").exists());
         assert!(
             runtime
-                .session_checkpoints(CODE_CHANNEL, "cp", 10)
+                .session_checkpoints(TEST_CHANNEL, "cp", 10)
                 .await
                 .unwrap()
                 .len()

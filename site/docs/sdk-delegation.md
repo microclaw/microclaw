@@ -30,9 +30,25 @@ let accepted = microclaw.cancel_delegated_task("session-1", "subagent-run-id")?;
 ```
 
 `true` means the cancellation request was recorded and signalled; the terminal
-task state remains authoritative. Subagents of a workspace host are read-only at the Workspace
-tool boundary, so the Main Agent remains the single writer and presents one
-ordered change set for review.
+task state remains authoritative.
+
+What Subagents may do is the host's choice, made on the builder:
+
+```rust
+use microclaw::SubagentAccess;
+
+let microclaw = MicroClaw::builder()
+    /* … */
+    .subagents(SubagentAccess::ReadOnly)
+    .build()
+    .await?;
+```
+
+With `SubagentAccess::ReadOnly`, Subagents may read, search, and report only,
+so the Main Agent remains the single writer and presents one ordered change
+set for review. The default, `SubagentAccess::Full`, gives Subagents the
+engine's Subagent tool set, including file writes and shell commands. Custom
+tools registered by the host are offered to the Main Agent only.
 
 This contract intentionally exposes one Main Agent with bounded delegated work,
 not arbitrary peer-agent topology or recursive UI conversation trees.

@@ -204,6 +204,11 @@ impl LocalSandbox {
         })
     }
 
+    /// The OS mechanism in use.
+    pub fn kind(&self) -> crate::engine::internal::tool_runtime::local_sandbox::LocalSandboxKind {
+        self.kind
+    }
+
     /// The command line that runs `command` in `cwd` under this sandbox.
     pub fn command_spec(
         &self,

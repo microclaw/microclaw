@@ -1,6 +1,9 @@
-use async_trait::async_trait;
+//! Use MicroClaw's run lifecycle (queueing, events, controls, results) around an executor of
+//! your own. Needs only the `runtime` feature: the Agent Engine is not compiled.
+//! Run: cargo run -p microclaw --no-default-features --features runtime --example custom_executor
+
 use microclaw::{
-    AgentProfile, ExecutionContext, ExecutionResult, RunExecutor, RunRequest, Runtime,
+    async_trait, AgentProfile, ExecutionContext, ExecutionResult, RunExecutor, RunRequest, Runtime,
     RuntimeError, RuntimeEvent,
 };
 
@@ -24,10 +27,7 @@ impl RunExecutor for AppExecutor {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let runtime = Runtime::builder().executor(AppExecutor).build()?;
-    let agent = runtime.agent(AgentProfile {
-        name: "embedded-agent".into(),
-        ..AgentProfile::default()
-    });
+    let agent = runtime.agent(AgentProfile::new("embedded-agent"));
     let mut run = agent.run(RunRequest::new("Hello from an embedded app"));
 
     while let Some(event) = run.next_event().await {

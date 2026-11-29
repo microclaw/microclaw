@@ -6,6 +6,7 @@ pub mod bash;
 pub mod browser;
 pub mod clarify;
 pub mod consult_specialist;
+pub mod custom;
 pub mod deep_research;
 pub mod describe_image;
 pub mod edit_file;
@@ -89,6 +90,8 @@ pub struct ToolRegistry {
     tools: Vec<Box<dyn Tool>>,
     sandbox_mode: SandboxMode,
     sandbox_runtime_available: bool,
+    /// Name of the local OS sandbox wrapping shell commands, when one is active.
+    sandbox_backend: Option<&'static str>,
     cached_static_definitions: OnceLock<Vec<ToolDefinition>>,
     /// For sealing tool-policy decisions into the audit chain. `None` only in
     /// unit tests; both real constructors set it.
@@ -105,6 +108,88 @@ impl ToolRegistry {
     /// Background shell processes started through this registry.
     pub fn processes(&self) -> Option<Arc<background_process::ProcessRegistry>> {
         self.processes.clone()
+    }
+
+    /// How shell commands of this registry are confined: `(mode, local OS sandbox name)`.
+    /// The name is `None` when commands run on the host or in a container runtime.
+    pub fn sandbox_state(&self) -> (SandboxMode, Option<&'static str>, bool) {
+        (
+            self.sandbox_mode,
+            self.sandbox_backend,
+            self.sandbox_runtime_available,
+        )
+    }
+
+    /// Names of embedder tools that clash with another tool of this registry
+    /// (a built-in, an MCP tool, a plugin tool or another embedder tool).
+    pub fn custom_tool_conflicts(&self) -> Vec<String> {
+        let mut seen = std::collections::HashMap::<String, usize>::new();
+        for tool in &self.tools {
+            *seen.entry(tool.name().to_ascii_lowercase()).or_default() += 1;
+        }
+        for definition in crate::engine::plugins::dynamic_plugin_tool_definitions(&self.config) {
+            *seen
+                .entry(definition.name.to_ascii_lowercase())
+                .or_default() += 1;
+        }
+        for definition in crate::engine::context_window::context_tool_definitions() {
+            *seen
+                .entry(definition.name.to_ascii_lowercase())
+                .or_default() += 1;
+        }
+        let mut conflicts: Vec<String> = self
+            .config
+            .embedder
+            .tools
+            .iter()
+            .filter(|tool| {
+                seen.get(&tool.name.to_ascii_lowercase())
+                    .copied()
+                    .unwrap_or(0)
+                    > 1
+            })
+            .map(|tool| tool.name.clone())
+            .collect();
+        conflicts.sort();
+        conflicts.dedup();
+        conflicts
+    }
+
+    /// Concurrency class of a tool: an embedder tool's own declaration first, then the
+    /// built-in table.
+    pub fn concurrency_class(
+        &self,
+        name: &str,
+    ) -> crate::engine::internal::tool_runtime::runtime::ToolConcurrencyClass {
+        use crate::engine::internal::tool_runtime::runtime::{
+            tool_concurrency_class, ToolConcurrencyClass,
+        };
+        match self.config.embedder.tool(name) {
+            Some(tool) if tool.read_only => ToolConcurrencyClass::ReadOnly,
+            Some(_) => ToolConcurrencyClass::SideEffect,
+            None => tool_concurrency_class(name),
+        }
+    }
+
+    /// Whether a `WorkspaceWrite` Agent Profile is offered the tool. Embedder tools are:
+    /// the host registered them for its agents.
+    pub fn is_workspace_tool(&self, name: &str) -> bool {
+        self.config.embedder.tool(name).is_some()
+            || crate::engine::internal::tool_runtime::runtime::is_workspace_tool(name)
+    }
+
+    /// `tool_concurrency_overrides` plus the read-only embedder tools, so they run in the
+    /// parallel wave. An operator override for the same name wins.
+    pub fn concurrency_overrides(&self) -> std::collections::HashMap<String, String> {
+        let mut overrides = self.config.tool_concurrency_overrides.clone();
+        for tool in &self.config.embedder.tools {
+            if tool.read_only {
+                overrides
+                    .entry(tool.name.clone())
+                    .or_insert_with(|| "read_only".to_string());
+            }
+        }
+        overrides
     }
 
     fn should_inject_default_chat_id(tool_name: &str) -> bool {
@@ -433,14 +518,34 @@ impl ToolRegistry {
             ));
         }
 
+        // Tools of the embedding host. They are registered last; a name that is already
+        // taken is reported by `custom_tool_conflicts` and rejected when the host builds
+        // its runtime.
+        let mut risk_overrides = std::collections::HashMap::new();
+        for tool in &config.embedder.tools {
+            risk_overrides.insert(
+                tool.name.clone(),
+                match tool.risk {
+                    crate::tool::ToolRisk::Low => ToolRisk::Low,
+                    crate::tool::ToolRisk::Medium => ToolRisk::Medium,
+                    crate::tool::ToolRisk::High => ToolRisk::High,
+                },
+            );
+            tools.push(Box::new(custom::CustomToolAdapter::new(
+                tool.clone(),
+                db.clone(),
+            )));
+        }
+
         ToolRegistry {
             config: config.clone(),
             tools,
             sandbox_mode: sandbox_router.mode(),
             sandbox_runtime_available: sandbox_router.runtime_available(),
+            sandbox_backend: sandbox_router.local().map(|local| local.kind().name()),
             cached_static_definitions: OnceLock::new(),
             audit_db,
-            risk_overrides: std::collections::HashMap::new(),
+            risk_overrides,
             processes: Some(processes),
         }
     }
@@ -612,6 +717,7 @@ impl ToolRegistry {
             tools,
             sandbox_mode: sandbox_router.mode(),
             sandbox_runtime_available: sandbox_router.runtime_available(),
+            sandbox_backend: sandbox_router.local().map(|local| local.kind().name()),
             cached_static_definitions: OnceLock::new(),
             audit_db,
             risk_overrides: std::collections::HashMap::new(),
@@ -1336,6 +1442,7 @@ mod tests {
             config,
             sandbox_mode: SandboxMode::Off,
             sandbox_runtime_available: false,
+            sandbox_backend: None,
             cached_static_definitions: OnceLock::new(),
             audit_db: None,
             risk_overrides: std::collections::HashMap::new(),
@@ -1364,6 +1471,7 @@ mod tests {
             config: warn_config,
             sandbox_mode: SandboxMode::Off,
             sandbox_runtime_available: false,
+            sandbox_backend: None,
             cached_static_definitions: OnceLock::new(),
             audit_db: None,
             risk_overrides: std::collections::HashMap::new(),
@@ -1386,6 +1494,7 @@ mod tests {
             config: crate::engine::config::Config::test_defaults(),
             sandbox_mode: SandboxMode::Off,
             sandbox_runtime_available: false,
+            sandbox_backend: None,
             cached_static_definitions: OnceLock::new(),
             audit_db: None,
             risk_overrides: std::collections::HashMap::new(),
@@ -1423,9 +1532,14 @@ mod tests {
     #[tokio::test]
     async fn work_subagent_is_read_only_but_main_agent_can_write() {
         let make_registry = || ToolRegistry {
-            config: crate::engine::config::Config::test_defaults(),
+            config: {
+                let mut config = crate::engine::config::Config::test_defaults();
+                config.read_only_subagent_channels = vec!["code".into()];
+                config
+            },
             sandbox_mode: SandboxMode::Off,
             sandbox_runtime_available: false,
+            sandbox_backend: None,
             cached_static_definitions: OnceLock::new(),
             audit_db: None,
             risk_overrides: std::collections::HashMap::new(),
@@ -1473,6 +1587,7 @@ mod tests {
             config: crate::engine::config::Config::test_defaults(),
             sandbox_mode: SandboxMode::Off,
             sandbox_runtime_available: false,
+            sandbox_backend: None,
             cached_static_definitions: OnceLock::new(),
             audit_db: None,
             risk_overrides: std::collections::HashMap::new(),
@@ -1514,6 +1629,7 @@ mod tests {
             config: crate::engine::config::Config::test_defaults(),
             sandbox_mode: SandboxMode::Off,
             sandbox_runtime_available: false,
+            sandbox_backend: None,
             cached_static_definitions: OnceLock::new(),
             audit_db: None,
             risk_overrides: std::collections::HashMap::new(),
@@ -1553,6 +1669,7 @@ mod tests {
             config,
             sandbox_mode: SandboxMode::Off,
             sandbox_runtime_available: false,
+            sandbox_backend: None,
             cached_static_definitions: OnceLock::new(),
             audit_db: None,
             risk_overrides: std::collections::HashMap::new(),
@@ -1583,6 +1700,7 @@ mod tests {
             config,
             sandbox_mode: SandboxMode::Off,
             sandbox_runtime_available: false,
+            sandbox_backend: None,
             cached_static_definitions: OnceLock::new(),
             audit_db: None,
             risk_overrides: std::collections::HashMap::new(),
@@ -1610,6 +1728,7 @@ mod tests {
             config: crate::engine::config::Config::test_defaults(),
             sandbox_mode: SandboxMode::Off,
             sandbox_runtime_available: false,
+            sandbox_backend: None,
             cached_static_definitions: OnceLock::new(),
             audit_db: None,
             risk_overrides: std::collections::HashMap::new(),
@@ -1668,6 +1787,7 @@ tools:
             tools: vec![],
             sandbox_mode: SandboxMode::Off,
             sandbox_runtime_available: false,
+            sandbox_backend: None,
             cached_static_definitions: OnceLock::new(),
             audit_db: None,
             risk_overrides: std::collections::HashMap::new(),
@@ -1710,6 +1830,7 @@ tools:
             config,
             sandbox_mode: SandboxMode::Off,
             sandbox_runtime_available: false,
+            sandbox_backend: None,
             cached_static_definitions: OnceLock::new(),
             audit_db: None,
             risk_overrides: std::collections::HashMap::new(),
@@ -1752,6 +1873,7 @@ tools:
             config,
             sandbox_mode: SandboxMode::Off,
             sandbox_runtime_available: false,
+            sandbox_backend: None,
             cached_static_definitions: OnceLock::new(),
             audit_db: None,
             risk_overrides: std::collections::HashMap::new(),
@@ -1791,6 +1913,7 @@ tools:
             config: crate::engine::config::Config::test_defaults(),
             sandbox_mode: SandboxMode::Off,
             sandbox_runtime_available: false,
+            sandbox_backend: None,
             cached_static_definitions: OnceLock::new(),
             audit_db: None,
             risk_overrides: std::collections::HashMap::new(),
@@ -1825,6 +1948,7 @@ tools:
             config: crate::engine::config::Config::test_defaults(),
             sandbox_mode: SandboxMode::Off,
             sandbox_runtime_available: false,
+            sandbox_backend: None,
             cached_static_definitions: OnceLock::new(),
             audit_db: None,
             risk_overrides: std::collections::HashMap::new(),
@@ -1859,6 +1983,7 @@ tools:
             config: crate::engine::config::Config::test_defaults(),
             sandbox_mode: SandboxMode::Off,
             sandbox_runtime_available: false,
+            sandbox_backend: None,
             cached_static_definitions: OnceLock::new(),
             audit_db: None,
             risk_overrides: std::collections::HashMap::new(),
@@ -1930,6 +2055,7 @@ tools:
             config,
             sandbox_mode: SandboxMode::Off,
             sandbox_runtime_available: false,
+            sandbox_backend: None,
             cached_static_definitions: OnceLock::new(),
             audit_db: None,
             risk_overrides: std::collections::HashMap::new(),

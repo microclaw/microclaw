@@ -50,6 +50,9 @@ const sidebars = {
       items: [
         'sdk-quickstart',
         'sdk-concepts',
+        'sdk-tools',
+        'sdk-sessions',
+        'sdk-workspace',
         'sdk-skills',
         'sdk-delegation',
         'sdk-workers',

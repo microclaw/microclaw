@@ -303,6 +303,10 @@ pub struct Config {
     /// rules, user hooks). Never read from or written to the file.
     #[serde(skip)]
     pub tool_gate: crate::engine::tool_gate::ToolGateHandle,
+    /// What an embedding host adds in code: custom tools, MCP servers and
+    /// test doubles. Never read from or written to the file.
+    #[serde(skip)]
+    pub embedder: crate::engine::embedder::EmbedderExtensions,
     /// Offer the model the context tools `context_note` and
     /// `rewind_context`. Default: false.
     #[serde(default)]
@@ -402,12 +406,14 @@ pub struct Config {
     #[serde(default = "default_high_risk_tool_user_confirmation_required")]
     pub high_risk_tool_user_confirmation_required: bool,
     /// Caller channels whose high-risk tool calls (shell commands) need an
-    /// explicit human approval. Control chats always do. Default:
-    /// `["web", "code"]` — the interactive operator surfaces.
+    /// explicit human approval. Control chats always do. Default: `["web"]`.
+    /// An embedding host adds its own caller channel through the builder
+    /// (`MicroClawBuilder::approvals`).
     #[serde(default = "default_approval_channels")]
     pub approval_channels: Vec<String>,
     /// Caller channels whose sub-agents may only use read-only tools, so
-    /// workspace writes stay with the main agent. Default: `["code"]`.
+    /// workspace writes stay with the main agent. Default: none. An embedding
+    /// host opts in through the builder (`MicroClawBuilder::subagents`).
     #[serde(default = "default_read_only_subagent_channels")]
     pub read_only_subagent_channels: Vec<String>,
     /// Regex patterns that always require operator approval before bash will
@@ -1119,6 +1125,7 @@ impl Config {
             extra_skills_dirs: Vec::new(),
             extra_mcp_configs: Vec::new(),
             tool_gate: Default::default(),
+            embedder: Default::default(),
             context_tools: false,
             detachable_foreground_commands: false,
             context_budget_hint: false,
@@ -1212,7 +1219,9 @@ impl Config {
     /// Skills directory. Priority: MICROCLAW_SKILLS_DIR env var > skills_dir config > <data_dir>/skills
     pub fn skills_data_dir(&self) -> String {
         // 1. Check env var first
-        if let Ok(explicit_dir) = std::env::var("MICROCLAW_SKILLS_DIR") {
+        if self.embedder.ignore_env {
+            // A configuration assembled in code is not overridden from the environment.
+        } else if let Ok(explicit_dir) = std::env::var("MICROCLAW_SKILLS_DIR") {
             let trimmed = explicit_dir.trim();
             if !trimmed.is_empty() {
                 return expand_path(trimmed).to_string_lossy().to_string();
@@ -1402,6 +1411,18 @@ impl Config {
         Self::load_from_path_inner(path, true)
     }
 
+    /// The defaults of a channel-free configuration for an embedding host,
+    /// before validation. No configuration file is read. They differ from the
+    /// Server defaults in one value: there is no web channel, because an
+    /// embedded runtime serves no web UI. Call [`Self::validate_embedded`]
+    /// once the host has filled it in.
+    pub fn embedded_defaults() -> Result<Self, MicroClawError> {
+        let mut config: Config = serde_yaml::from_str("{}")
+            .map_err(|error| MicroClawError::Config(error.to_string()))?;
+        config.web_enabled = false;
+        Ok(config)
+    }
+
     /// Build and validate a channel-free configuration for an embedded caller.
     pub fn for_embedded(
         provider: impl Into<String>,
@@ -1409,17 +1430,20 @@ impl Config {
         api_key: impl Into<String>,
         base_url: Option<String>,
     ) -> Result<Self, MicroClawError> {
-        let mut config: Config = serde_yaml::from_str("{}")
-            .map_err(|error| MicroClawError::Config(error.to_string()))?;
+        let mut config = Self::embedded_defaults()?;
         config.llm_provider = provider.into();
         config.model = model.into();
         config.api_key = api_key.into();
         config.llm_base_url = base_url;
-        config.web_enabled = true;
-        config.post_deserialize()?;
-        config.web_enabled = false;
-        config.channels.remove("web");
+        config.validate_embedded()?;
         Ok(config)
+    }
+
+    /// Normalize and validate a configuration for an embedding host. The same
+    /// provider, tool, path and security checks as the Server run; a delivery
+    /// channel is not required, because the host delivers results itself.
+    pub fn validate_embedded(&mut self) -> Result<(), MicroClawError> {
+        self.normalize_and_validate(false)
     }
 
     fn load_from_path_inner(path: &Path, allow_no_channels: bool) -> Result<Self, MicroClawError> {
@@ -1435,20 +1459,16 @@ impl Config {
         }
         let mut config: Config = serde_yaml::from_str(&content)
             .map_err(|error| MicroClawError::Config(friendly_yaml_error(&path_str, &error)))?;
-        let synthesized_channel = allow_no_channels && config.channel_status().0.is_empty();
-        if synthesized_channel {
-            config.web_enabled = true;
+        if allow_no_channels {
+            config.validate_embedded()?;
+        } else {
+            config.post_deserialize()?;
         }
-        config.post_deserialize()?;
         if crate::engine::tool_guardrails::global_policy_has_no_rules(&config.tool_policy) {
             tracing::warn!(
                 "tool_policy.mode is on but allow_tools, deny_tools and max_risk are all empty: \
                  every tool is still permitted. Add an allowlist, a deny list or a max_risk ceiling."
             );
-        }
-        if synthesized_channel {
-            config.web_enabled = false;
-            config.channels.remove("web");
         }
         Ok(config)
     }
@@ -1460,6 +1480,12 @@ impl Config {
             self.channels.keys().map(String::as_str),
         )
         .map_err(MicroClawError::Config)?;
+        self.normalize_and_validate(true)
+    }
+
+    /// `require_channel`: the configuration is for the MicroClaw Server, which
+    /// needs at least one delivery channel. An embedding host does not.
+    fn normalize_and_validate(&mut self, require_channel: bool) -> Result<(), MicroClawError> {
         self.llm_provider = self.llm_provider.trim().to_lowercase();
 
         self.model = resolve_model_name_with_fallback(&self.llm_provider, Some(&self.model), None);
@@ -1850,7 +1876,7 @@ Use operator password + API keys for Web auth."
 
         // Validate required fields
         let (enabled_channels, configured_but_disabled) = self.channel_status();
-        if enabled_channels.is_empty() {
+        if require_channel && enabled_channels.is_empty() {
             let hint = if configured_but_disabled.is_empty() {
                 String::new()
             } else {

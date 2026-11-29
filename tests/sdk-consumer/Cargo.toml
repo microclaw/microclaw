@@ -9,10 +9,11 @@ publish = false
 [features]
 default = ["standard"]
 minimal = ["microclaw/minimal"]
-standard = ["microclaw/standard"]
-full = ["microclaw/full"]
+runtime = ["microclaw/runtime", "dep:tokio"]
+standard = ["runtime", "microclaw/standard", "dep:serde_json"]
+full = ["standard", "microclaw/full"]
 
 [dependencies]
-async-trait = "0.1"
 microclaw = { path = "../../crates/microclaw", default-features = false }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+serde_json = { version = "1", optional = true }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"], optional = true }

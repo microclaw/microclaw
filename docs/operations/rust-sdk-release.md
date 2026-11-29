@@ -18,9 +18,45 @@ from an immutable release tag. The Server package (`microclaw-server`) uses
 Run the normal CI and the local publication preflight:
 
 ```sh
+scripts/ci/check_runtime_boundaries.sh
 scripts/ci/check_sdk_consumers.sh
+cargo test -p microclaw --features full,test-support
+RUSTDOCFLAGS="-D warnings" cargo doc -p microclaw --no-deps --features full,test-support
 scripts/publish_sdk_crates.sh --check
 ```
+
+The public surface that 1.0 commits to is listed in
+[`sdk-public-api-1.0.md`](./sdk-public-api-1.0.md). Regenerate it when the
+public API changes on purpose:
+
+```sh
+scripts/sdk_public_api.sh > docs/operations/sdk-public-api-1.0.md
+```
+
+### API compatibility
+
+The **Library API** job in `ci.yml` runs `cargo semver-checks` on every pull
+request, for the default feature set and for `full`, never with
+`server-internals` or `cli` (both are exempt from semver). The baseline is the
+newest `microclaw` release on crates.io that is 1.0.0 or later. Until 1.0.0 is
+published there is no baseline (crates.io only has an empty `0.0.1`
+placeholder) and the job reports that and passes; from the first 1.x release
+on, a pull request that breaks the public API fails unless it also bumps the
+major version.
+
+Rules for changing the public API after 1.0.0:
+
+- Additions are minor releases. New enum variants and struct fields are only
+  additive on `#[non_exhaustive]` types.
+- To remove or rename an item, deprecate it first (`#[deprecated(since, note)]`
+  naming the replacement) and keep it for at least two minor releases. Removal
+  needs a major release.
+- Raising the minimum supported Rust version (`rust-version` in the workspace
+  manifest) is a minor release, never a patch, and stays at least two stable
+  releases behind the newest toolchain.
+- A database schema change appends a migration to
+  `crates/microclaw/src/engine/internal/storage/db/schema.rs`; existing
+  migrations are never edited.
 
 The `microclaw` crate and the Server package must have the same version (the
 Server depends on `microclaw` with an exact `=` requirement). Record
@@ -50,7 +86,7 @@ resolve the registry release rather than a path dependency:
 
 ```toml
 [dependencies]
-microclaw = { version = "0.32.0", features = ["full"] }
+microclaw = { version = "0.32.0" }
 ```
 
 Run `cargo check`, open the matching docs.rs build, and confirm the release

@@ -59,7 +59,9 @@ sqlite-vec = ["microclaw/sqlite-vec"]
 journald = ["microclaw/journald"]
 
 [dependencies]
-microclaw = { version = "=0.32.0", path = "crates/microclaw", default-features = false, features = ["server-internals", "document-tools"] }
+# The Server switches on the parts of the library it ships: PDF rendering, OTLP export,
+# ACP sub-agents and the `hooks` / `skill` command-line parsers.
+microclaw = { version = "=0.32.0", path = "crates/microclaw", default-features = false, features = ["server-internals", "document-tools", "otel", "acp", "cli"] }
 teloxide = { version = "0.17", features = ["macros"], optional = true }
 tokio = { version = "1", features = ["full"] }
 tokio-native-tls = "0.3"

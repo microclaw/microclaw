@@ -37,7 +37,7 @@ It is designed for work that lasts longer than one request: multi-step tool use,
 | Entry point | Best for | Availability |
 |---|---|---|
 | MicroClaw Server | Always-on agents, chat channels, Web/API access, scheduled work, and remote automation | macOS, Linux, and Windows |
-| `microclaw` crate (SDK) | Embedding the same Agent Engine, Skills, events, controls, and Workers in a Rust application | Rust 1.93+; `minimal`, `standard`, `full`, and `remote-worker` feature sets |
+| `microclaw` crate (SDK) | Embedding the same Agent Engine, Skills, events, controls, and Workers in a Rust application | Rust 1.93+; `minimal`, `runtime`, `standard` (default), and `full` feature sets |
 
 <p align="center">
   <img src="screenshots/screenshot1.png" alt="MicroClaw conversation view" width="45%" />
@@ -118,34 +118,41 @@ Server channel adapters translate ingress and delivery events only. Embedded app
 
 ## Embed MicroClaw in Rust
 
-The `microclaw` crate exposes the shared run lifecycle to other Rust applications. Its `full` preset
-includes the configured Agent Engine, Skills, tools, MCP, memory, hooks, Subagents, and Local
-Worker support without pulling in the Server, Web console, or concrete channel adapters.
+The `microclaw` crate exposes the shared run lifecycle to other Rust applications. Its default
+`standard` feature set contains the Agent Engine with Skills, tools, MCP, memory, hooks, Subagents,
+and Local Worker support without pulling in the Server, Web console, or concrete channel adapters.
 
 ```toml
 [dependencies]
-microclaw = { version = "0.32.0", features = ["full"] }
+microclaw = { version = "0.32.0" }
 ```
 
 ```rust
-use microclaw::{FullRuntimeConfig, MicroClaw};
+use microclaw::MicroClaw;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let config = FullRuntimeConfig::new("openai", "gpt-5", std::env::var("OPENAI_API_KEY")?);
-    let microclaw = MicroClaw::configure(config).build().await?;
+    let microclaw = MicroClaw::builder()
+        .provider("openai")
+        .model("gpt-5")
+        .api_key(std::env::var("OPENAI_API_KEY")?)
+        .data_dir("./agent-data")
+        .build()
+        .await?;
     let result = microclaw.agent("assistant").build()?.run("Plan this task").result().await?;
     println!("{}", result.final_text);
     Ok(())
 }
 ```
 
-Use `MicroClaw::builder` for YAML configuration or `MicroClaw::configure` for an entirely
-programmatic setup, inspect the Skill catalog, build an Agent with selected Skills, and
-consume ordered runtime events plus the terminal `RunResult`. See the compiling
-[`configured_skilled_agent`](crates/microclaw/examples/configured_skilled_agent.rs) example and
+`MicroClaw::builder()` configures everything in code (no file, no environment variable);
+`MicroClaw::builder_from_config_file` starts from a YAML configuration. Register your own tools with
+`Tool::builder`, inspect the Skill catalog, build an Agent with selected Skills, and consume ordered
+runtime events plus the terminal `RunResult`. See the compiling
+[examples](crates/microclaw/examples) and
 the [SDK quickstart](site/docs/sdk-quickstart.md), [concept guide](site/docs/sdk-concepts.md),
-[Skills guide](site/docs/sdk-skills.md), and [Worker guide](site/docs/sdk-workers.md). From 1.0.0 the library is published on crates.io as the single crate `microclaw`; the 0.x crates `microclaw-core`, `microclaw-engine`, and `microclaw-sdk` (last released at `0.31.0`) are deprecated in favour of it.
+[custom tools guide](site/docs/sdk-tools.md), [Skills guide](site/docs/sdk-skills.md), and
+[Worker guide](site/docs/sdk-workers.md). From 1.0.0 the library is published on crates.io as the single crate `microclaw`; the 0.x crates `microclaw-core`, `microclaw-engine`, and `microclaw-sdk` (last released at `0.31.0`) are deprecated in favour of it ([migration list](site/docs/embedding-rust.md#migrating-from-microclaw-sdk-031)).
 
 ## Capabilities
 
@@ -185,7 +192,7 @@ Start with the [documentation map](docs/README.md). It separates everyday use, e
 | Need | Canonical source |
 |---|---|
 | Install, configure, and run | [Getting started](docs/getting-started.md) |
-| Embed the Agent Engine in Rust | [SDK guide](crates/microclaw/README.md) and [compiling example](crates/microclaw/examples/configured_skilled_agent.rs) |
+| Embed the Agent Engine in Rust | [SDK guide](crates/microclaw/README.md) and [compiling examples](crates/microclaw/examples) |
 | Publish the Rust SDK crates | [Rust SDK release runbook](docs/operations/rust-sdk-release.md) |
 | Browse examples | [Cookbook](docs/cookbook.md) |
 | See every built-in tool | [Generated tool catalog](docs/generated/tools.md) |

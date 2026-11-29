@@ -6,76 +6,73 @@ description: Run a MicroClaw agent from a Rust application and consume its resul
 
 # SDK quickstart
 
-This path embeds the complete MicroClaw Agent Engine and keeps configuration in
-your application. It requires Rust 1.93 or newer and a Tokio runtime.
+This path embeds the MicroClaw Agent Engine and keeps configuration in your
+application: no configuration file and no MicroClaw environment variable is
+needed. It requires Rust 1.93 or newer and a multi-threaded Tokio runtime.
 
 ## 1. Add dependencies
 
-Use the published SDK from crates.io:
-
 ```toml title="Cargo.toml"
 [dependencies]
-microclaw = { version = "0.32.0", features = ["full"] }
+microclaw = { version = "0.32.0" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+serde_json = "1"
 ```
+
+The default feature set (`standard`) contains the Agent Engine. See
+[Features and dependency weight](./sdk-features) for the other presets.
 
 ## 2. Configure and run an Agent
 
 ```rust title="src/main.rs"
-use microclaw::{FullRuntimeConfig, MicroClaw};
+use microclaw::MicroClaw;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let config = FullRuntimeConfig::new(
-        "openai",
-        "gpt-5",
-        std::env::var("OPENAI_API_KEY")?,
-    );
-    let microclaw = MicroClaw::configure(config)
-        .workspace(std::env::current_dir()?)
+    let microclaw = MicroClaw::builder()
+        .provider("openai")
+        .model("gpt-5")
+        .api_key(std::env::var("OPENAI_API_KEY")?)
+        .data_dir("./agent-data")
         .caller_channel("my-rust-app")
-        .max_concurrent_runs(4)
         .build()
         .await?;
 
     let agent = microclaw
         .agent("assistant")
-        .system_prompt("Be concise and cite the files you inspect.")
+        .system_prompt("Be concise.")
         .build()?;
 
-    let result = agent.run("Summarize this project").result().await?;
+    let result = agent.run("Summarize what you can do in two sentences.").result().await?;
     println!("{}", result.final_text);
-    microclaw.runtime().shutdown().await;
+    microclaw.shutdown().await;
     Ok(())
 }
 ```
 
 Set `OPENAI_API_KEY`, then run the application with `cargo run`. The API key
-stays owned by the host application; it does not need to be written to a
-MicroClaw configuration file.
+stays owned by the host application: the builder reads nothing from the
+environment, and the key is never written to disk.
 
-## Integration checklist
-
-A first integration is complete when the host application can:
-
-- build one `MicroClaw` value and reuse it rather than rebuilding per request;
-- create an Agent profile with an explicit name and tool policy;
-- consume ordered events for live progress and use `RunResult` for completion;
-- classify failures through `RuntimeErrorCode` instead of matching text;
-- cancel an active run and shut the Runtime down cleanly.
-
-Start with one local Agent. Add managed Skills only after the basic run works,
-and add a Worker only when the application needs queueing or isolation. This
-keeps the first integration small while preserving the same API as it grows.
+`data_dir` is where sessions, memory, Skills, and checkpoints live. Use
+`.temporary_storage()` instead for tests and one-shot jobs. Any
+OpenAI-compatible service works with `.provider(...)` plus `.base_url(...)`;
+`microclaw::model_providers()` lists the providers known by name.
 
 ## 3. Stream progress
 
 Keep the `RunHandle` mutable and read events before taking its terminal result:
 
 ```rust
-let mut run = agent.run("Review this repository");
+use microclaw::RuntimeEvent;
+
+let mut run = agent.run("What day is it today?");
 while let Some(envelope) = run.next_event().await {
-    println!("{}: {:?}", envelope.sequence, envelope.event);
+    match envelope.event {
+        RuntimeEvent::TextDelta { delta } => print!("{delta}"),
+        RuntimeEvent::ToolStart { name, .. } => eprintln!("[tool] {name}"),
+        _ => {} // new event kinds arrive in minor versions
+    }
 }
 let result = run.result().await?;
 ```
@@ -83,27 +80,78 @@ let result = run.result().await?;
 Events are ordered by `sequence`. Treat `RunResult` as the authoritative
 terminal outcome; events are the live projection for a UI, log, or protocol.
 
-## YAML configuration instead
-
-Applications that already use MicroClaw configuration can load it directly:
+## 4. Add a tool of your own
 
 ```rust
-let microclaw = MicroClaw::builder("microclaw.config.yaml")
+use microclaw::{Tool, ToolOutput};
+use serde_json::json;
+
+let weather = Tool::builder("get_weather")
+    .description("Current weather for a city.")
+    .parameters(json!({
+        "type": "object",
+        "properties": { "city": { "type": "string" } },
+        "required": ["city"]
+    }))
+    .read_only(true)
+    .handler(|args, _ctx| async move {
+        Ok(ToolOutput::text(format!("Sunny in {}", args["city"])))
+    });
+
+let microclaw = MicroClaw::builder()
+    /* provider, model, api_key, data_dir as above */
+    .tool(weather)
+    .build()
+    .await?;
+```
+
+[Custom tools, approvals, and the tool gate](./sdk-tools) covers validation,
+errors, risk levels, and human approval.
+
+## Integration checklist
+
+A first integration is complete when the host application can:
+
+- build one `MicroClaw` value and reuse it rather than rebuilding per request;
+- create an Agent with an explicit name and tool access;
+- consume ordered events for live progress and use `RunResult` for completion;
+- classify failures through `RunStatus`, `RuntimeErrorCode`, and `Error`
+  instead of matching text;
+- cancel an active run and shut the runtime down cleanly.
+
+## Defaults worth knowing
+
+| Setting | Default for a runtime built in code |
+|---|---|
+| Approvals | The agent asks before high-risk tool calls (shell commands). A run that needs an approval ends with a prompt unless it opted in to [interactive approvals](./sdk-tools#interactive-approvals). Use `.approvals(ApprovalMode::Never)` for unattended hosts. |
+| Shell sandbox | Off. Turn it on with `.shell_sandbox(ShellSandbox::workspace_write())`. |
+| Working directory | `<data dir>/working_dir`, one sub-directory per session. Use `.workspace(path)` for a project. |
+| Concurrent runs | 4; further runs queue. |
+
+## YAML configuration instead
+
+Applications that already use a MicroClaw configuration file can load it:
+
+```rust
+let microclaw = MicroClaw::builder_from_config_file("microclaw.config.yaml")
     .caller_channel("my-rust-app")
     .build()
     .await?;
 ```
 
-Use `builder_from_environment()` to follow MicroClaw's normal configuration
-discovery. Continue with [SDK concepts](./sdk-concepts) before wiring events and
-controls into your UI.
+Builder setters override the file. `MicroClaw::builder_from_environment()`
+follows MicroClaw's configuration discovery (`MICROCLAW_CONFIG`, then
+`microclaw.config.yaml` in the current directory); it is the only constructor
+that reads the environment. A file used this way does not need an enabled
+channel.
 
 ## Common failures
 
 | Symptom | What to check |
 |---|---|
-| `Unavailable` | Provider reachability, credentials, or Worker health; retry only when `retryable` is true. |
-| `InvalidRequest` | Agent profile, selected Skill names, protocol version, and run identity. |
+| `Error::Configuration` from `build()` | A missing provider, model, key, or storage setting; a custom tool name that is already taken. |
+| `Error::SandboxUnavailable` from `build()` | A shell sandbox was requested and this machine has none. See [the sandbox section](./sdk-workspace#shell-sandbox). |
+| `RunStatus::Failed` with `RuntimeErrorCode::Provider` | Provider reachability or credentials; retry only when `retryable` is true. |
+| The final text is an approval prompt | A high-risk tool needs a person. Answer in the session, opt in to interactive approvals, or change the approval mode. |
 | A Skill is listed but unavailable | Read its catalog diagnostic; install its dependency or enable it before starting the run. |
-| Events stop after a disconnect | Keep the same run ID and last sequence; remote Workers resume and suppress duplicates automatically. |
-| Shutdown does not finish immediately | Stop accepting work, cancel or drain active runs, then await `Runtime::shutdown()`. |
+| Shutdown does not finish immediately | It waits for active runs: cancel them first if they should not complete. |

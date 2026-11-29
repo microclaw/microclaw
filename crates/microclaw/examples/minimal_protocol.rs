@@ -1,3 +1,6 @@
+//! The protocol types alone (`minimal`): no async runtime, no engine.
+//! Run: cargo run -p microclaw --no-default-features --features minimal --example minimal_protocol
+
 use microclaw::{RunRequest, RuntimeEvent, RuntimeEventEnvelope, WORKER_PROTOCOL_VERSION};
 
 fn main() {
