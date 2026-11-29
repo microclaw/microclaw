@@ -76,7 +76,7 @@ microclaw start
 
 Then open [http://127.0.0.1:10961](http://127.0.0.1:10961).
 
-The latest release is **v0.31.0** ([downloads](https://github.com/microclaw/microclaw/releases/tag/v0.31.0)); crates.io has the SDK crates at `0.31.0`. `main` is at v0.32.0, which is not released: it removes MicroClaw Code (`mccode`) and is heading straight to a breaking **1.0.0** for the Server and the Rust SDK. See the [1.0.0 plan](docs/roadmap/v1.0.0-plan-cn.md) and the [changelog](CHANGELOG.md).
+The latest release is **v1.0.0** ([downloads](https://github.com/microclaw/microclaw/releases/tag/v1.0.0)), the first stable release and a deliberate break from 0.31: two products on one Agent Engine, the Server and the Rust library, which is now one crate on crates.io, [`microclaw`](https://crates.io/crates/microclaw) 1.0.0. It moves the HTTP API under `/api/v1`, routes every channel through one inbound pipeline with a generic webhook channel, adds `microclaw upgrade --dry-run` / `--migrate` / `--rollback` with automatic backups, reports every scheduled run and its failures, rebuilds the Web console for phones, and removes MicroClaw Code. Upgrading from 0.31: run `microclaw upgrade --dry-run` and follow the [upgrade guide](https://microclaw.org/docs/upgrade-1.0). See the [changelog](CHANGELOG.md).
 
 For Homebrew, Docker, source builds, Linux compatibility, upgrades, and service installation, see the [getting-started guide](docs/getting-started.md).
 
@@ -124,7 +124,7 @@ and Local Worker support without pulling in the Server, Web console, or concrete
 
 ```toml
 [dependencies]
-microclaw = { version = "0.32.0" }
+microclaw = { version = "1.0.0" }
 ```
 
 ```rust

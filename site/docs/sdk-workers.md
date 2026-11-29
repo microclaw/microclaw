@@ -30,7 +30,7 @@ Enable the transport without the Agent Engine using `remote-worker`, or
 use `full`, which includes it:
 
 ```toml
-microclaw = { version = "0.32.0", default-features = false, features = ["runtime", "remote-worker"] }
+microclaw = { version = "1.0.0", default-features = false, features = ["runtime", "remote-worker"] }
 ```
 
 A process that *executes* the work hosts a Worker around a runtime that has
