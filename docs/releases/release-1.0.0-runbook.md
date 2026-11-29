@@ -186,7 +186,8 @@ with the notes from `CHANGELOG.md`, and uploads.
 Check the result:
 
 ```sh
-gh release view $TAG --repo $REPO --json assets,isPrerelease,isLatest --jq '{isLatest, isPrerelease, assets: [.assets[].name]}'
+gh release view $TAG --repo $REPO --json assets,isPrerelease --jq '{isPrerelease, assets: [.assets[].name]}'
+gh release list --repo $REPO --limit 2 --json tagName,isLatest          # v1.0.0 is the latest
 gh release view $TAG --repo $REPO --json body --jq .body | head -20     # the changelog section, not a PR list
 docker buildx imagetools inspect ghcr.io/microclaw/microclaw:$VERSION   # two platforms
 ```
