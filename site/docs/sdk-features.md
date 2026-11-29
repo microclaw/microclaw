@@ -89,4 +89,4 @@ may change in any release; do not enable them in applications.
 
 The 0.x crates `microclaw-core`, `microclaw-engine`, and `microclaw-sdk` are
 deprecated. See
-[Migrating from `microclaw-sdk` 0.31](./embedding-rust#migrating-from-microclaw-sdk-031).
+[Migrating from `microclaw-sdk` 0.31](./embedding-rust.md#migrating-from-microclaw-sdk-031).
