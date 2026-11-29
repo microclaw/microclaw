@@ -13,7 +13,7 @@ contracts while keeping Server, Web, channel adapters, and desktop UI code out
 of your dependency graph.
 
 :::info[Current distribution]
-The supported public crates are available on crates.io at `0.30.0`:
+The supported public crates are available on crates.io at `0.32.0`:
 `microclaw-core`, `microclaw-engine`, and `microclaw-sdk`.
 :::
 
@@ -22,10 +22,9 @@ The supported public crates are available on crates.io at `0.30.0`:
 | Choose | When you need | What owns the process |
 |---|---|---|
 | MicroClaw Server | Channels, Web/API access, schedules, and an always-on service | MicroClaw |
-| MicroClaw Code | A terminal coding agent with approvals, diffs and verification | MicroClaw Code (`mccode`) |
 | `microclaw-sdk` | Agent behavior inside your own Rust product or service | Your application |
 
-All three paths converge on the same provider-neutral Agent Engine. The SDK is
+Both paths converge on the same provider-neutral Agent Engine. The SDK is
 not a second or simplified agent loop.
 
 ## Choose a feature set

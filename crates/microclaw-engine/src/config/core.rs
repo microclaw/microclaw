@@ -308,7 +308,7 @@ pub struct Config {
     #[serde(default)]
     pub context_tools: bool,
     /// Run foreground shell commands so the user can move a running one to
-    /// the background (MicroClaw Code's Ctrl+B). Set by embedders for coding
+    /// the background (a coding host's detach key). Set by embedders for coding
     /// workspaces; never read from or written to the file.
     #[serde(skip)]
     pub detachable_foreground_commands: bool,
@@ -1376,7 +1376,7 @@ impl Config {
     ///
     /// All provider, tool, path, and security validation is retained. Only the
     /// Server requirement that at least one delivery channel be enabled is
-    /// waived, because MicroClaw Code and other headless callers deliver results through
+    /// waived, because SDK hosts and other headless callers deliver results through
     /// their own application boundary.
     pub fn load_from_path_for_headless(path: &Path) -> Result<Self, MicroClawError> {
         Self::load_from_path_inner(path, true)

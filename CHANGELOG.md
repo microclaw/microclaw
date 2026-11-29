@@ -4,6 +4,45 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## 0.32.0 - 2026-11-29
+
+MicroClaw Code is removed. MicroClaw now ships two products on one Agent
+Engine: the Server and the Rust SDK.
+
+### Removed
+
+- **MicroClaw Code (`mccode`).** The terminal coding agent
+  (`apps/microclaw-code`, `crates/microclaw-code-core`), the macOS desktop
+  app preview (`apps/microclaw-code-desktop`), the `mccode` release
+  archives, the `install-mccode` scripts, the `mccode` Homebrew formula, the
+  ACP Registry packaging and the Code pages of the website are gone.
+  Releases up to 0.31.0 keep their `mccode` downloads; they get no further
+  updates. `~/.mccode` is not touched and can be deleted by hand.
+- **`microclaw code`.** The Server subcommand that forwarded to `mccode`.
+- **`/api/code/*`.** The Server endpoints a paired `mccode` used for
+  notifications and approval cards in chat (`/api/code/notify`,
+  `/api/code/approvals`), and their `mcc:` buttons on Telegram, Discord and
+  Slack. The agent's own approval buttons are unchanged.
+
+### Kept
+
+- Device pairing (`/api/pairing/*`, the Paired devices settings panel) and
+  `POST /api/runs/:run_id/cancel` stay as general Server API features.
+- Engine and SDK features first built for coding hosts stay: workspace tool
+  policies, checkpoints, the embedder tool gate, the local OS sandbox,
+  `apply_patch`, background commands, token-based context compaction,
+  `plugin_sources` and the `code` caller channel. No public SDK API was
+  removed.
+
+### Security
+
+- `url` 2.5.9 (RUSTSEC-2026-0592, stack overflow in `Url::origin()` on
+  nested `blob:` URLs) and `zip` 9.9.0 (RUSTSEC-2026-0548, stream reader
+  entry names).
+- `chrono` and `chrono-tz` are now flagged unmaintained (RUSTSEC-2026-0543,
+  RUSTSEC-2026-0555, no vulnerability); recorded in `deny.toml` until the
+  date handling moves to a maintained crate.
+
 ## 0.31.0 - 2026-11-12
 
 MicroClaw Code 0.31: private project memory, Claude Code plugins and idle

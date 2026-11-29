@@ -18,8 +18,8 @@
 </p>
 
 <p align="center">
-  <strong>一套可嵌入的 Rust 智能体内核：Server、Code 和 SDK。</strong><br />
-  运行 MicroClaw Server、用 MicroClaw Code 在仓库里写代码，或把同一套 Agent Engine 嵌入自己的 Rust 应用。
+  <strong>一套可嵌入的 Rust 智能体内核：Server 和 SDK。</strong><br />
+  运行 MicroClaw Server，或把同一套 Agent Engine 嵌入自己的 Rust 应用。
 </p>
 
 <p align="center">
@@ -30,19 +30,14 @@
   <a href="#文档">文档</a>
 </p>
 
-MicroClaw 是一个用 Rust 编写、可自行托管的智能体平台，三个产品共享同一套 Agent Engine。**MicroClaw Server**（`microclaw`）持续运行，承载聊天渠道、Web、API、调度和自动化；**MicroClaw Code**（`mccode`）是可在 [Zed](https://zed.dev) 和终端里使用的编码 Agent，直接在你的仓库里工作，并用项目自己的检查命令验证改动；其他 Rust 应用可以通过 **`microclaw-sdk`** 使用同一套渠道无关 Agent Engine、工具、安全策略、记忆、技能和运行时事件。
+MicroClaw 是一个用 Rust 编写、可自行托管的智能体平台，两个产品共享同一套 Agent Engine。**MicroClaw Server**（`microclaw`）持续运行，承载聊天渠道、Web、API、调度和自动化；其他 Rust 应用可以通过 **`microclaw-sdk`** 使用同一套渠道无关 Agent Engine、工具、安全策略、记忆、技能和运行时事件。
 
 它面向的不只是一次问答，而是能够持续完成的工作：多步工具调用、可恢复会话、可靠投递、持久记忆、定时任务和受治理的扩展能力都运行在同一个系统中。
 
 | 使用入口 | 适用场景 | 当前支持 |
 |---|---|---|
 | MicroClaw Server | 常驻智能体、聊天渠道、Web/API、定时任务与远程自动化 | macOS、Linux 和 Windows |
-| MicroClaw Code（`mccode`） | 在本地仓库里写代码，推荐在 Zed 的 Agent 面板中使用，也可用全屏终端界面：plan/ask/auto 模式、Diff、审批、自动构建/lint/测试验证 | 预览版；提供 macOS、Linux、Windows 安装包 |
 | `microclaw-sdk` | 在 Rust 应用中嵌入同一套 Agent Engine、Skills、事件、控制与 Worker | Rust 1.93+；提供 `minimal`、`standard`、`full` 与 `remote-worker` feature |
-
-有关本地任务闭环、平台支持等级、原生设置、安全边界和打包方式，请阅读
-编码流程、权限模式、项目信任和自动验证见 [MicroClaw Code 指南](apps/microclaw-code/README.md)。当前稳定交付基线是
-[MicroClaw v0.11.0](docs/roadmap/v0.11.0-plan.md)。
 
 <p align="center">
   <img src="screenshots/screenshot1.png" alt="MicroClaw 对话界面" width="45%" />
@@ -56,29 +51,10 @@ MicroClaw 是一个用 Rust 编写、可自行托管的智能体平台，三个�
 
 | 我希望…… | 从这里开始 |
 |---|---|
-| 在 Zed（推荐）或终端里对本地仓库写代码 | 按下方步骤安装 MicroClaw Code |
 | 运行一个长期在线的智能体服务 | 安装下方的 MicroClaw Server |
 | 为现有 Rust 应用加入智能体能力 | 阅读 [SDK 快速接入](site/docs/sdk-quickstart.md) |
 
-安装 MicroClaw Code（预览版），配置一次模型：
-
-```sh
-curl -fsSL https://microclaw.org/install-mccode.sh | bash   # macOS、Linux
-# Windows：iwr https://microclaw.org/install-mccode.ps1 -UseBasicParsing | iex
-mccode setup
-```
-
-然后推荐在 [Zed](https://zed.dev) 里使用。Zed 免费，支持 macOS、Linux 和 Windows：可以[直接下载](https://zed.dev/download)，或运行 `brew install --cask zed`（macOS）、`curl -f https://zed.dev/install.sh | sh`（Linux）、`winget install -e --id ZedIndustries.Zed`（Windows）。在 Zed 设置中把 MicroClaw Code 加为 Agent（路径用 `which mccode` 查），再在 Agent 面板里选择 **MicroClaw Code**。详见 [Zed 指南](https://microclaw.org/docs/code-editors)；需要 `mccode` 0.27.0 或更高版本。
-
-```json
-"agent_servers": {
-  "MicroClaw Code": { "type": "custom", "command": "/path/to/mccode", "args": ["acp"] }
-}
-```
-
-也可以在终端里使用：`cd path/to/your/repo && mccode`。
-
-如需运行 MicroClaw Server，在 macOS 或 Linux 上安装：
+在 macOS 或 Linux 上安装 MicroClaw Server：
 
 ```sh
 curl -fsSL https://microclaw.org/install.sh | bash
@@ -100,15 +76,14 @@ microclaw start
 
 然后打开 [http://127.0.0.1:10961](http://127.0.0.1:10961)。
 
-最新版本为 **v0.31.0**：MicroClaw Code 为每个仓库保留一份私有记忆（`~/.mccode/projects/…/memory.md`，与共享的 `.microclaw/memory.md` 并存），可导入 Claude Code 和 Codex 的记忆；`mccode plugin add` 安装 Claude Code 格式的插件（命令、agent、skill、hook 与 MCP 服务器，也支持 marketplace 仓库）；终端界面会在 Anthropic 提示缓存过期前压缩长时间空闲的大会话；macOS 桌面版预览（`apps/microclaw-code-desktop`）可从源码构建。详情见[更新日志](CHANGELOG.md)与[版本下载](https://github.com/microclaw/microclaw/releases/tag/v0.31.0)。
+最新版本为 **v0.32.0**：移除 MicroClaw Code（`mccode`）、桌面版预览以及 Server 的 `/api/code/*` 接口，MicroClaw 现在只有 Server 和 Rust SDK 两个产品，共享同一套 Agent Engine。为编码场景做的引擎能力（工作区工具集、检查点、tool gate、本地 OS 沙箱、按 token 压缩）保留在 SDK 中。详情见[更新日志](CHANGELOG.md)与[版本下载](https://github.com/microclaw/microclaw/releases/tag/v0.32.0)。
 
 Homebrew、Docker、源码构建、Linux 兼容性、升级和常驻服务安装请查看[快速上手指南](docs/getting-started.md)。
 
 ## 为什么选择 MicroClaw
 
-- **一套内核，三个产品。** Server、Code 与基于 SDK 的应用共享同一套 Agent Engine、provider 层、工具、记忆、安全策略和恢复模型。
+- **一套内核，两个产品。** Server 与基于 SDK 的应用共享同一套 Agent Engine、provider 层、工具、记忆、安全策略和恢复模型。
 - **可嵌入的 Rust SDK。** 应用无需依赖 Server、Web、具体渠道或桌面 UI，即可使用稳定的 Agent、Run、事件、控制和 Worker 契约。
-- **会自我检查的编码 Agent。** MicroClaw Code 以可审阅的 Diff 和审批修改仓库，随后运行项目自己的构建和 lint 检查，失败时交回 Agent 修复。
 - **执行可以持续。** 会话、安全工具边界、定时任务和消息投递都可以在进程重启后继续。
 - **不绑定模型提供商。** 原生支持 Anthropic，并通过统一内部消息模型兼容大量 OpenAI-compatible 和本地服务。
 - **扩展边界清晰。** 技能、MCP Server、插件、Hook、工具和渠道适配器都能独立扩展，无需替换核心运行时。
@@ -139,7 +114,7 @@ Homebrew、Docker、源码构建、Linux 兼容性、升级和常驻服务安装
   <img src="docs/assets/readme/microclaw-architecture.svg" alt="MicroClaw 架构概览" width="96%" />
 </p>
 
-Server 渠道适配器只负责输入转换和结果投递；MicroClaw Code 通过 `microclaw-sdk` 消费同一套运行时事件，并在 Zed（通过 ACP）或终端界面中呈现。两个产品都不维护独立的 agent loop，也不重复实现 provider 逻辑。
+Server 渠道适配器只负责输入转换和结果投递；嵌入式应用通过 `microclaw-sdk` 消费同一套运行时事件。两者都不维护独立的 agent loop，也不重复实现 provider 逻辑。
 
 ## 在 Rust 中嵌入 MicroClaw
 
@@ -149,7 +124,7 @@ Web 控制台或具体渠道适配器。
 
 ```toml
 [dependencies]
-microclaw-sdk = { version = "0.31.0", features = ["full"] }
+microclaw-sdk = { version = "0.32.0", features = ["full"] }
 ```
 
 ```rust
@@ -179,7 +154,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | 连续性 | 会话恢复、上下文压缩、检查点、可靠投递、定时任务和取消 | [并发模型](docs/operations/concurrency-and-responsiveness.md)、[任务生命周期](docs/scheduled-task-lifecycle.md) |
 | 记忆与学习 | 文件和 SQLite 记忆、语义召回、时序知识图谱、经验凭证与受治理的技能演化 | [长期学习](docs/long-horizon-learning.md)、[Learning Foundry](docs/learning-foundry.md) |
 | 扩展 | 技能、Manifest 插件、Hook、MCP、ClawHub、A2A 与 ACP | [插件](docs/plugins/overview.md)、[MCP](docs/integrations/mcp.md)、[ClawHub](docs/clawhub/overview.md)、[A2A](docs/a2a.md) |
-| 交互入口 | Rust SDK、MicroClaw Code TUI、本地 Web UI、HTTP/SSE/WebSocket API、聊天渠道与智能体协议 | [SDK](crates/microclaw-sdk/README.md)、[MicroClaw Code](apps/microclaw-code/README.md)、[Web UI](docs/operations/web-ui.md)、[HTTP 触发](docs/operations/http-hook-trigger.md)、[ACP](docs/operations/acp-stdio.md) |
+| 交互入口 | Rust SDK、本地 Web UI、HTTP/SSE/WebSocket API、聊天渠道与智能体协议 | [SDK](crates/microclaw-sdk/README.md)、[Web UI](docs/operations/web-ui.md)、[HTTP 触发](docs/operations/http-hook-trigger.md)、[ACP](docs/operations/acp-stdio.md) |
 | 安全与运维 | 工具确认、能力授权、Docker 沙箱、出口策略、凭证脱敏、指标、链路追踪与诊断 | [执行模型](docs/security/execution-model.md)、[安全运行时](docs/security/secure-runtime.md)、[运维手册](docs/operations/runbook.md) |
 
 ### 渠道与模型提供商
@@ -200,7 +175,7 @@ Anthropic 使用原生 provider 通路。OpenAI、OpenAI Codex、OpenRouter、Ol
 
 预编译 Linux 二进制对 glibc 和 OpenSSL 有版本要求。旧发行版安装前请先阅读[快速上手指南](docs/getting-started.md)。
 
-MicroClaw Server 支持 macOS、Linux 和 Windows。MicroClaw Code 为预览版，三个平台都有安装包。
+MicroClaw Server 支持 macOS、Linux 和 Windows。
 
 ## 文档
 

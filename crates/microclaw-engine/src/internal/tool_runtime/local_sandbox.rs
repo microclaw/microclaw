@@ -62,6 +62,7 @@ const HIDDEN_HOME_DIRS: &[&str] = &[
     ".netrc",
     ".git-credentials",
     ".microclaw",
+    // Retired MicroClaw Code home; still hidden to protect leftover installs.
     ".mccode",
 ];
 

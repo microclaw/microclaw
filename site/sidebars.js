@@ -43,12 +43,6 @@ const sidebars = {
     },
     {
       type: 'category',
-      label: 'MicroClaw Code',
-      link: {type: 'doc', id: 'code'},
-      items: ['code-editors', 'code-usage', 'code-settings', 'code-remote'],
-    },
-    {
-      type: 'category',
       label: 'Rust SDK',
       link: {type: 'doc', id: 'embedding-rust'},
       items: [

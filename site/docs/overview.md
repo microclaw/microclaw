@@ -6,31 +6,25 @@ sidebar_position: 1
 
 # MicroClaw
 
-MicroClaw is a self-hosted Rust agent platform with one embeddable Agent Engine,
-three products that share one Agent Engine:
+MicroClaw is a self-hosted Rust agent platform: two products that share one
+embeddable Agent Engine:
 
 - **MicroClaw Server** is the always-on runtime for chat channels, the local
   Web console, APIs, schedules, background work, and agent protocols. It ships
   for macOS, Linux, and Windows.
-- **MicroClaw Code** (`mccode`, preview) is a terminal coding agent: a
-  full-screen TUI and a `-p` scripting mode that work directly in your
-  repository, show diffs, ask before running commands, and verify edits with
-  the project's own checks.
 - **`microclaw-sdk`** lets another Rust application use the same Agent, Run,
   event, control, Skill, and Worker model without importing Server or UI code.
 
-All three share the Agent Engine, provider abstraction, tool registry,
+Both share the Agent Engine, provider abstraction, tool registry,
 policy and approval path, memory, skills, MCP integration, checkpoints, and
-runtime event protocol. MicroClaw Code reaches the engine only through the SDK
-and does not maintain its own agent loop.
+runtime event protocol.
 
-The latest release is **v0.31.0**. Use the `stable` branch for conservative
+The latest release is **v0.32.0**. Use the `stable` branch for conservative
 production deployments; `main` is the active development branch.
 
 ## What makes it different
 
-- One shared agent loop across Server channels, Web, protocols, and MicroClaw Code
-- A terminal coding agent that verifies its edits with your project's own checks
+- One shared agent loop across Server channels, Web, protocols, and embedded applications
 - Humanlike chat surface: short-first / multi-bubble replies, mood-adaptive tone, group etiquette
 - Bounded, observable **Subagents** with named tasks, cancellation, native or ACP workers, and colleague-style progress reports
 - Long-lived memory backed by `AGENTS.md` files plus structured SQLite memory, with graph-augmented recall over a temporal knowledge graph

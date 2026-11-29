@@ -210,7 +210,7 @@ pub struct HeadlessSubagentRun {
 /// Reusable application service for one-shot tasks.
 ///
 /// It owns the existing provider-neutral Agent Engine state but starts no
-/// channel, Web server, or scheduler. Both `microclaw run` and MicroClaw Code call this
+/// channel, Web server, or scheduler. Both `microclaw run` and SDK hosts call this
 /// service instead of assembling or copying an Agent Loop.
 #[derive(Clone)]
 pub struct HeadlessRuntime {

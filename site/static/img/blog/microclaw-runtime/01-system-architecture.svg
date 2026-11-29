@@ -27,7 +27,7 @@
     </marker>
   </defs>
   <rect width="1680" height="1770" fill="url(#bg)" />
-  <text class="title" x="64" y="138.0">MicroClaw Server + Code Architecture</text>
+  <text class="title" x="64" y="138.0">MicroClaw Server + SDK Architecture</text>
   <text class="subtitle" x="64" y="195.0">Two product surfaces + one shared Agent Engine + provider abstraction + tools + memory + policy</text>
   <text class="group" x="76" y="312.0">Product Surfaces</text>
   <rect x="70" y="348.0" width="260" height="159.0" rx="18" fill="#93c5fd" stroke="#1d4ed8" stroke-width="3" />
@@ -37,8 +37,8 @@
   <text class="h" x="132" y="630.0">Web + APIs</text>
   <text class="xs" x="112" y="666.0">SSE + WebSocket + HTTP</text>
   <rect x="70" y="732.0" width="260" height="159.0" rx="18" fill="#67e8f9" stroke="#0e7490" stroke-width="3" />
-  <text class="h" x="106" y="822.0">MicroClaw Code</text>
-  <text class="xs" x="106" y="858.0">terminal coding agent</text>
+  <text class="h" x="138" y="822.0">Scheduler</text>
+  <text class="xs" x="104" y="858.0">cron + background tasks</text>
   <rect x="70" y="924.0" width="260" height="159.0" rx="18" fill="#86efac" stroke="#15803d" stroke-width="3" />
   <text class="h" x="118" y="1014.0">Agent Protocols</text>
   <text class="xs" x="130" y="1050.0">ACP + A2A + MCP</text>

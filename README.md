@@ -18,8 +18,8 @@
 </p>
 
 <p align="center">
-  <strong>One embeddable Rust agent core: Server, Code, and an SDK.</strong><br />
-  Run MicroClaw Server, code in your repository with MicroClaw Code, or embed the same Agent Engine in your own Rust application.
+  <strong>One embeddable Rust agent core: a Server and an SDK.</strong><br />
+  Run MicroClaw Server, or embed the same Agent Engine in your own Rust application.
 </p>
 
 <p align="center">
@@ -30,20 +30,14 @@
   <a href="#documentation">Documentation</a>
 </p>
 
-MicroClaw is a self-hosted Rust agent platform with three products that share one Agent Engine. **MicroClaw Server** (`microclaw`) runs continuously for chat channels, Web, APIs, scheduling, and automation. **MicroClaw Code** (`mccode`) is a coding agent for [Zed](https://zed.dev) and the terminal that works directly in your repository and verifies its edits with your project's own checks. **`microclaw-sdk`** lets other Rust applications run the same channel-independent Agent Engine, tools, policy, memory, skills, and runtime events.
+MicroClaw is a self-hosted Rust agent platform with two products that share one Agent Engine. **MicroClaw Server** (`microclaw`) runs continuously for chat channels, Web, APIs, scheduling, and automation. **`microclaw-sdk`** lets other Rust applications run the same channel-independent Agent Engine, tools, policy, memory, skills, and runtime events.
 
 It is designed for work that lasts longer than one request: multi-step tool use, resumable sessions, durable delivery, persistent memory, scheduled tasks, and governed extensions all run in the same runtime.
 
 | Entry point | Best for | Availability |
 |---|---|---|
 | MicroClaw Server | Always-on agents, chat channels, Web/API access, scheduled work, and remote automation | macOS, Linux, and Windows |
-| MicroClaw Code (`mccode`) | Coding in a local repository, best in Zed's Agent Panel or in a full-screen terminal UI: plan/ask/auto modes, diffs, approvals, automatic build/lint/test verification | Preview; installers for macOS, Linux, and Windows |
 | `microclaw-sdk` | Embedding the same Agent Engine, Skills, events, controls, and Workers in a Rust application | Rust 1.93+; `minimal`, `standard`, `full`, and `remote-worker` feature sets |
-
-Read the [MicroClaw Code guide](apps/microclaw-code/README.md) for the
-coding workflow, permission modes, project trust and verification. The current
-stable delivery baseline is
-[MicroClaw v0.11.0](docs/roadmap/v0.11.0-plan.md).
 
 <p align="center">
   <img src="screenshots/screenshot1.png" alt="MicroClaw conversation view" width="45%" />
@@ -57,36 +51,10 @@ Choose the path that matches what you are building:
 
 | I want to… | Start here |
 |---|---|
-| Code in a local repository from Zed (recommended) or the terminal | Install MicroClaw Code below |
 | Run an always-on agent service | Install MicroClaw Server below |
 | Add agents to an existing Rust application | Follow the [SDK quickstart](site/docs/sdk-quickstart.md) |
 
-Install MicroClaw Code (preview) and configure a model once:
-
-```sh
-curl -fsSL https://microclaw.org/install-mccode.sh | bash   # macOS, Linux
-# Windows: iwr https://microclaw.org/install-mccode.ps1 -UseBasicParsing | iex
-mccode setup
-```
-
-Then use it in [Zed](https://zed.dev), the recommended editor. Zed is free for
-macOS, Linux, and Windows: [download it](https://zed.dev/download) or run
-`brew install --cask zed` (macOS), `curl -f https://zed.dev/install.sh | sh`
-(Linux), or `winget install -e --id ZedIndustries.Zed` (Windows). Add MicroClaw
-Code as an agent in Zed's settings (`which mccode` gives the path) and pick
-**MicroClaw Code** in the Agent Panel. The
-[Zed guide](https://microclaw.org/docs/code-editors) has the details; it needs
-`mccode` 0.27.0 or later.
-
-```json
-"agent_servers": {
-  "MicroClaw Code": { "type": "custom", "command": "/path/to/mccode", "args": ["acp"] }
-}
-```
-
-Or run it in the terminal: `cd path/to/your/repo && mccode`.
-
-To run MicroClaw Server, install on macOS or Linux:
+Install MicroClaw Server on macOS or Linux:
 
 ```sh
 curl -fsSL https://microclaw.org/install.sh | bash
@@ -108,15 +76,14 @@ microclaw start
 
 Then open [http://127.0.0.1:10961](http://127.0.0.1:10961).
 
-The latest release is **v0.31.0**. MicroClaw Code keeps a private memory per repository (`~/.mccode/projects/…/memory.md`, next to the shared `.microclaw/memory.md`) and can import Claude Code and Codex memories; `mccode plugin add` installs plugins in the Claude Code layout (commands, agents, skills, hooks and MCP servers, also from marketplace repositories); the terminal UI compacts a large idle session before the Anthropic prompt cache expires; and the macOS desktop app preview (`apps/microclaw-code-desktop`) builds from source. See the [release notes](CHANGELOG.md) and [downloads](https://github.com/microclaw/microclaw/releases/tag/v0.31.0).
+The latest release is **v0.32.0**. It removes MicroClaw Code (`mccode`), its desktop app preview and the Server's `/api/code/*` endpoints: MicroClaw now ships two products, the Server and the Rust SDK, on one Agent Engine. The engine features built for coding hosts (workspace tools, checkpoints, the tool gate, the local OS sandbox, token-based compaction) stay in the SDK. See the [release notes](CHANGELOG.md) and [downloads](https://github.com/microclaw/microclaw/releases/tag/v0.32.0).
 
 For Homebrew, Docker, source builds, Linux compatibility, upgrades, and service installation, see the [getting-started guide](docs/getting-started.md).
 
 ## Why MicroClaw
 
-- **One core, three products.** Server, Code, and SDK applications share the same Agent Engine, provider layer, tools, memory, policy, and recovery model.
+- **One core, two products.** Server and SDK applications share the same Agent Engine, provider layer, tools, memory, policy, and recovery model.
 - **An embeddable Rust SDK.** Applications can use stable Agent, Run, event, control, and Worker contracts without depending on Server, Web, channel, or desktop UI code.
-- **A coding agent that checks its work.** MicroClaw Code edits your repository with reviewable diffs and approvals, then runs your project's build and lint checks and hands failures back to the agent.
 - **Execution that can continue.** Sessions, safe tool boundaries, scheduled work, and outbound delivery survive process restarts.
 - **Provider freedom.** Use native Anthropic or a broad set of OpenAI-compatible and local providers through one internal message model.
 - **Extensible by design.** Add skills, MCP servers, plugins, hooks, tools, or channel adapters without replacing the core runtime.
@@ -147,7 +114,7 @@ Every message follows the same flow:
   <img src="docs/assets/readme/microclaw-architecture.svg" alt="MicroClaw architecture overview" width="96%" />
 </p>
 
-Server channel adapters translate ingress and delivery events only. MicroClaw Code consumes the same runtime events through `microclaw-sdk` and renders them in Zed (over ACP) or its terminal UI. Neither product carries a separate agent loop or provider implementation.
+Server channel adapters translate ingress and delivery events only. Embedded applications consume the same runtime events through `microclaw-sdk`. Neither carries a separate agent loop or provider implementation.
 
 ## Embed MicroClaw in Rust
 
@@ -157,7 +124,7 @@ Worker support without pulling in the Server, Web console, or concrete channel a
 
 ```toml
 [dependencies]
-microclaw-sdk = { version = "0.31.0", features = ["full"] }
+microclaw-sdk = { version = "0.32.0", features = ["full"] }
 ```
 
 ```rust
@@ -189,7 +156,7 @@ the [SDK quickstart](site/docs/sdk-quickstart.md), [concept guide](site/docs/sdk
 | Continuity | Resumable sessions, context compaction, checkpoints, durable outbound delivery, scheduling, and cancellation | [Concurrency](docs/operations/concurrency-and-responsiveness.md), [task lifecycle](docs/scheduled-task-lifecycle.md) |
 | Memory and learning | File and SQLite memory, semantic recall, temporal knowledge graph, experience evidence, and governed skill evolution | [Long-horizon learning](docs/long-horizon-learning.md), [Learning Foundry](docs/learning-foundry.md) |
 | Extension | Skills, manifest plugins, hooks, MCP, ClawHub, A2A, and ACP | [Plugins](docs/plugins/overview.md), [MCP](docs/integrations/mcp.md), [ClawHub](docs/clawhub/overview.md), [A2A](docs/a2a.md) |
-| Interfaces | Rust SDK, MicroClaw Code TUI, local Web UI, HTTP/SSE/WebSocket APIs, chat adapters, and agent protocols | [SDK](crates/microclaw-sdk/README.md), [MicroClaw Code](apps/microclaw-code/README.md), [Web UI](docs/operations/web-ui.md), [HTTP triggers](docs/operations/http-hook-trigger.md), [ACP](docs/operations/acp-stdio.md) |
+| Interfaces | Rust SDK, local Web UI, HTTP/SSE/WebSocket APIs, chat adapters, and agent protocols | [SDK](crates/microclaw-sdk/README.md), [Web UI](docs/operations/web-ui.md), [HTTP triggers](docs/operations/http-hook-trigger.md), [ACP](docs/operations/acp-stdio.md) |
 | Safety and operations | Tool approvals, scoped capability grants, Docker sandboxing, egress policy, secret redaction, metrics, traces, and diagnostics | [Execution model](docs/security/execution-model.md), [secure runtime](docs/security/secure-runtime.md), [runbook](docs/operations/runbook.md) |
 
 ### Channels and providers
@@ -210,7 +177,7 @@ Anthropic has a native provider path. OpenAI, OpenAI Codex, OpenRouter, Ollama, 
 
 The prebuilt Linux binary has glibc and OpenSSL requirements. Read [Getting started](docs/getting-started.md) before installing on an older distribution.
 
-MicroClaw Server is supported on macOS, Linux, and Windows. MicroClaw Code is a preview with installers for the same three platforms.
+MicroClaw Server is supported on macOS, Linux, and Windows.
 
 ## Documentation
 

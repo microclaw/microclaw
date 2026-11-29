@@ -65,32 +65,33 @@
 <div class="bg"></div><div class="grid"></div>
 <div class="left">
   <div class="brand"><img class="logo" src="../../../icon.png"><h1>Micro<span>Claw</span></h1></div>
-  <div class="tag">One embeddable Rust agent core.<br>Chat bots, a coding agent, your own apps.</div>
-  <div class="pills"><div class="pill"><b>◆</b> Server</div><div class="pill"><b>›_</b> Code</div><div class="pill"><b>{ }</b> SDK</div></div>
+  <div class="tag">One embeddable Rust agent core.<br>An always-on Server, and an SDK for your own apps.</div>
+  <div class="pills"><div class="pill"><b>◆</b> Server</div><div class="pill"><b>{ }</b> SDK</div></div>
 </div>
-<div class="ver"><span style="text-transform:none">v0.25</span> · themes · rules · hooks</div>
+<div class="ver"><span style="text-transform:none">v0.32</span> · Server · SDK</div>
 <div class="url">github.com/<i>microclaw</i>/microclaw</div>
 
 <div class="term">
   <div class="bar"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span>
-    <span class="t">mccode · <span class="cy">calc</span> · main</span>
-    <span class="r"><span>sandbox <span class="ok">●</span></span><span>ctx 4%</span></span></div>
+    <span class="t">microclaw · <span class="cy">start</span></span>
+    <span class="r"><span>channels <span class="ok">●</span></span><span>web :10961</span></span></div>
   <div class="body">
-    <div class="row u">make mean return 0 for an empty slice</div>
-    <div class="row mu" style="margin-top:4px"><span class="ok">●</span> Explored <span class="u2">2 files</span>  · read src/lib.rs, grep mean</div>
-    <div class="row"><span class="ok">●</span> Edit <span class="cy">src/lib.rs</span> <span class="ok">+3</span> <span style="color:var(--red)">−0</span></div>
+    <div class="row u">microclaw start</div>
+    <div class="row mu" style="margin-top:4px"><span class="ok">●</span> telegram  <span class="ok">●</span> discord  <span class="ok">●</span> slack  <span class="ok">●</span> feishu</div>
+    <div class="row"><span class="ok">●</span> web <span class="cy">http://127.0.0.1:10961</span></div>
+    <div class="row"><span class="ok">●</span> scheduler <span class="mu">cron + one-time tasks</span></div>
+    <div class="row mu" style="margin-top:6px">// or embed the same engine</div>
     <div class="diff">
-      <div class="row mu"> 2  pub fn mean(xs: &amp;[i64]) -&gt; i64 {</div>
-      <div class="row add"> 3+     <em>if xs.is_empty() {</em></div>
-      <div class="row add"> 4+         <em>return 0;</em></div>
-      <div class="row add"> 5+     <em>}</em></div>
-      <div class="row mu"> 6      xs.iter().sum::&lt;i64&gt;() / xs.len() …</div>
+      <div class="row"><span class="vi">let</span> microclaw = MicroClaw::<span class="cy">builder</span>(cfg)</div>
+      <div class="row">    .<span class="cy">caller_channel</span>(<span class="am">"my-app"</span>)</div>
+      <div class="row">    .<span class="cy">build</span>().<span class="vi">await</span>?;</div>
+      <div class="row"><span class="vi">let</span> agent = microclaw.<span class="cy">agent</span>(<span class="am">"reviewer"</span>)</div>
+      <div class="row">    .<span class="cy">skill</span>(<span class="am">"code-review"</span>).<span class="cy">build</span>()?;</div>
+      <div class="row">agent.<span class="cy">run</span>(<span class="am">"Review this repository"</span>)</div>
     </div>
-    <div class="row"><span class="ok">✓</span> build  <span class="mu">cargo check</span>   <span class="ok">✓</span> lsp   <span class="ok">✓</span> test <span class="mu">3 passed</span></div>
-    <div class="rcpt"><div class="h">done</div>
-      <div class="row">1 file +3 −0 · checks <span class="ok">✓</span> · net unused</div>
-      <div class="row mu">12.4k in · 655 out · checkpoint <span class="vi">2cbee01</span></div></div>
+    <div class="rcpt"><div class="h">one agent engine</div>
+      <div class="row">tools · memory · skills · MCP · policy</div>
+      <div class="row mu">sessions and tasks persisted in SQLite</div></div>
   </div>
-  <div class="input"><span class="m">ask</span>ask, or / for commands, @ for files<span class="cur"></span></div>
 </div>
 </body></html>

@@ -30,19 +30,6 @@ brew tap microclaw/tap
 brew install microclaw
 ```
 
-### MicroClaw Code
-
-MicroClaw Code (`mccode`) is a terminal coding agent (preview). Build it from a
-checkout, configure a model once, then run it in any repository:
-
-```sh
-cargo install --path apps/microclaw-code
-mccode setup
-cd path/to/your/repo && mccode
-```
-
-See the [MicroClaw Code guide](../apps/microclaw-code/README.md).
-
 ### Build from source
 
 The repository pins its Rust toolchain in `rust-toolchain.toml`.
