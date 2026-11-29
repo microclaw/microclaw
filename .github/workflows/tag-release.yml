@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag name to create (e.g. v0.3.0-rc.1)'
+        description: 'Tag name to create (e.g. v1.0.0)'
         required: true
         type: string
       sha:
@@ -52,6 +52,26 @@ jobs:
             echo "SHA ${TARGET} is not a commit in this repository" >&2
             exit 1
           fi
+          # The tag must name the version the commit builds: the Server package (root
+          # Cargo.toml, `microclaw-server`) and the library crate (`crates/microclaw`).
+          package_version() {
+            git show "${TARGET}:$1" | awk '
+              /^\[package\][[:space:]]*$/ { in_package = 1; next }
+              /^\[/ { in_package = 0 }
+              in_package && /^version[[:space:]]*=/ {
+                gsub(/^version[[:space:]]*=[[:space:]]*"|"[[:space:]]*$/, "")
+                print
+                exit
+              }
+            '
+          }
+          for manifest in Cargo.toml crates/microclaw/Cargo.toml; do
+            manifest_version="$(package_version "${manifest}")"
+            if [[ "v${manifest_version}" != "${TAG}" ]]; then
+              echo "Refusing to tag ${TAG}: ${manifest} is at ${manifest_version:-an unreadable version} in ${TARGET}" >&2
+              exit 1
+            fi
+          done
           git tag "${TAG}" "${TARGET}"
           git push origin "refs/tags/${TAG}"
           echo "Created ${TAG} -> ${TARGET}"

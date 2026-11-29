@@ -6,12 +6,20 @@ usage() {
 Usage: scripts/trigger_release.sh [options]
 
 Options:
-  --version <version>        Release version (default: Cargo.toml package version)
+  --version <version>        Release version (default: the microclaw-server package
+                             version in Cargo.toml at the release commit)
   --repo <owner/name>        GitHub repository (default: current gh repository)
   --sha <commit>             Commit to release (default: HEAD)
   --wait                     Wait for all release assets and container images
   --ci-timeout <minutes>     CI wait timeout (default: 30)
+  --dry-run                  Run every check (versions, changelog, origin/main, CI) and
+                             print the dispatches, but create no tag and start no workflow
+  --skip-changelog-check     Do not require a CHANGELOG.md section for the version
   -h, --help                 Show this help
+
+The version is read from the release commit, not from the working tree: the Server
+package (root Cargo.toml, package microclaw-server) and the library crate
+(crates/microclaw/Cargo.toml, package microclaw) must both carry it.
 EOF
 }
 
@@ -20,6 +28,8 @@ repository=""
 sha="HEAD"
 wait_for_release=false
 ci_timeout_minutes=30
+dry_run=false
+check_changelog=true
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -42,6 +52,14 @@ while [[ $# -gt 0 ]]; do
     --ci-timeout)
       ci_timeout_minutes="${2:?--ci-timeout requires a value}"
       shift 2
+      ;;
+    --dry-run)
+      dry_run=true
+      shift
+      ;;
+    --skip-changelog-check)
+      check_changelog=false
+      shift
       ;;
     -h|--help)
       usage
@@ -80,9 +98,35 @@ if [[ -z "$repository" ]]; then
   repository="$(gh repo view --json nameWithOwner --jq '.nameWithOwner')"
 fi
 
-manifest_version="$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' Cargo.toml | head -n 1)"
+# The [package] version of a manifest as it is in the release commit. The root manifest
+# also has a [workspace.package] table and dependency tables, so only the [package] table
+# is read.
+manifest_version_at() {
+  local commit="$1"
+  local path="$2"
+  if ! git cat-file -e "$commit:$path" 2>/dev/null; then
+    echo "$path does not exist in $commit: the release commit must have the Server package at the repository root and the library in crates/microclaw" >&2
+    return 1
+  fi
+  git show "$commit:$path" | awk '
+    /^\[package\][[:space:]]*$/ { in_package = 1; next }
+    /^\[/ { in_package = 0 }
+    in_package && /^version[[:space:]]*=/ {
+      gsub(/^version[[:space:]]*=[[:space:]]*"|"[[:space:]]*$/, "")
+      print
+      exit
+    }
+  '
+}
+
+manifest_version="$(manifest_version_at "$resolved_sha" Cargo.toml)"
 if [[ -z "$manifest_version" ]]; then
-  echo "Unable to read package version from Cargo.toml" >&2
+  echo "Unable to read the microclaw-server package version from Cargo.toml at $resolved_sha" >&2
+  exit 1
+fi
+library_version="$(manifest_version_at "$resolved_sha" crates/microclaw/Cargo.toml)"
+if [[ "$library_version" != "$manifest_version" ]]; then
+  echo "crates/microclaw is ${library_version:-unreadable} but the Server package is $manifest_version at $resolved_sha" >&2
   exit 1
 fi
 if [[ -z "$version" ]]; then
@@ -94,8 +138,18 @@ if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$ ]]; then
   exit 2
 fi
 if [[ "$version" != "$manifest_version" ]]; then
-  echo "Requested version $version does not match Cargo.toml version $manifest_version" >&2
+  echo "Requested version $version does not match Cargo.toml version $manifest_version at $resolved_sha" >&2
   exit 1
+fi
+if [[ "$check_changelog" == true ]]; then
+  changelog_copy="$(mktemp)"
+  trap 'rm -f "$changelog_copy"' EXIT
+  git show "$resolved_sha:CHANGELOG.md" > "$changelog_copy"
+  if ! scripts/release_notes.sh "$version" --changelog "$changelog_copy" >/dev/null; then
+    echo "Add a dated '## $version - <date>' section to CHANGELOG.md (the release notes are taken from it)," >&2
+    echo "or pass --skip-changelog-check to release with generated notes." >&2
+    exit 1
+  fi
 fi
 tag="v$version"
 
@@ -127,6 +181,36 @@ latest_run_field() {
   done
   echo "Unable to list workflow runs for $workflow after retries" >&2
   return 1
+}
+
+# A workflow_dispatch run reports the head of the branch it was dispatched on, not the
+# commit named in its inputs, so it cannot be found by commit. Find it as the newest
+# dispatched run of that workflow created at or after the moment of the dispatch.
+dispatched_run_field() {
+  local workflow="$1"
+  local since="$2"
+  local field="$3"
+  local output=""
+  local attempt
+  for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    if output="$(gh run list \
+      --repo "$repository" \
+      --workflow "$workflow" \
+      --event workflow_dispatch \
+      --limit 20 \
+      --json databaseId,status,conclusion,createdAt,url \
+      --jq "[.[] | select(.createdAt >= \"$since\")] | sort_by(.createdAt) | last | .$field // empty" 2>/dev/null)" \
+      && [[ -n "$output" ]]; then
+      printf '%s' "$output"
+      return 0
+    fi
+    sleep 3
+  done
+  return 0
+}
+
+utc_now() {
+  date -u +%Y-%m-%dT%H:%M:%SZ
 }
 
 wait_for_ci() {
@@ -161,16 +245,33 @@ wait_for_ci() {
 
 wait_for_ci "$resolved_sha"
 
+if [[ "$dry_run" == true ]]; then
+  echo "Dry run: $tag would be created at $resolved_sha in $repository."
+  if git show-ref --verify --quiet "refs/tags/$tag"; then
+    echo "  (the tag already exists; the tag workflow would be skipped)"
+  else
+    echo "  gh workflow run tag-release.yml --repo $repository -f tag=$tag -f sha=$resolved_sha"
+  fi
+  echo "  gh workflow run release-assets.yml --repo $repository -f tag=$tag"
+  echo "Nothing was created or dispatched."
+  exit 0
+fi
+
 if git show-ref --verify --quiet "refs/tags/$tag"; then
+  tagged_sha="$(git rev-list -n 1 "refs/tags/$tag")"
+  if [[ "$tagged_sha" != "$resolved_sha" ]]; then
+    echo "Tag $tag already exists at $tagged_sha, not at the release commit $resolved_sha" >&2
+    exit 1
+  fi
   echo "Tag already exists: $tag"
 else
   echo "Creating $tag at $resolved_sha ..."
+  dispatched_at="$(utc_now)"
   gh workflow run tag-release.yml \
     --repo "$repository" \
     -f "tag=$tag" \
     -f "sha=$resolved_sha"
-  sleep 3
-  tag_run_id="$(latest_run_field tag-release.yml "$resolved_sha" databaseId)"
+  tag_run_id="$(dispatched_run_field tag-release.yml "$dispatched_at" databaseId)"
   if [[ -z "$tag_run_id" ]]; then
     echo "Tag workflow was dispatched but its run could not be found" >&2
     exit 1
@@ -179,14 +280,14 @@ else
 fi
 
 echo "Triggering multi-platform assets for $tag ..."
+dispatched_at="$(utc_now)"
 gh workflow run release-assets.yml --repo "$repository" -f "tag=$tag"
-sleep 3
-release_run_id="$(latest_run_field release-assets.yml "$resolved_sha" databaseId)"
+release_run_id="$(dispatched_run_field release-assets.yml "$dispatched_at" databaseId)"
 if [[ -z "$release_run_id" ]]; then
   echo "Release workflow was dispatched but its run could not be found" >&2
   exit 1
 fi
-release_url="$(latest_run_field release-assets.yml "$resolved_sha" url)"
+release_url="$(dispatched_run_field release-assets.yml "$dispatched_at" url)"
 echo "Release workflow: $release_url"
 
 if [[ "$wait_for_release" == true ]]; then

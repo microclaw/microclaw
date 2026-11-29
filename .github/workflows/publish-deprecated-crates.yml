@@ -1,0 +1,92 @@
+name: Publish Deprecated Crate Notices
+
+# One-time job for the 1.0.0 release: publishes the final 0.32.0 releases of the three
+# pre-1.0 crate names (`microclaw-core`, `microclaw-engine`, `microclaw-sdk`). Each
+# contains only a notice that points to the `microclaw` crate.
+#
+# Run it after **Publish Rust Library Crate** has put `microclaw` 1.0.0 on crates.io: the
+# script refuses to publish until that version is there. The CARGO_REGISTRY_TOKEN secret of
+# the `crates-io` environment must be allowed to publish these three crate names.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Tag or commit to take packaging/deprecated-crates from (for example v1.0.0)'
+        required: true
+        type: string
+      mode:
+        description: 'dry-run packages and builds only; publish uploads to crates.io'
+        required: true
+        default: dry-run
+        type: choice
+        options:
+          - dry-run
+          - publish
+      confirm:
+        description: 'Type publish to release immutable crates.io versions (publish mode only)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-deprecated-crates
+  cancel-in-progress: false
+
+jobs:
+  dry-run:
+    name: Package and verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.96.1
+      - run: scripts/publish_deprecated_crates.sh --dry-run
+
+  publish:
+    name: Publish to crates.io
+    if: inputs.mode == 'publish'
+    needs: dry-run
+    runs-on: ubuntu-latest
+    environment: crates-io
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.96.1
+      - name: Check the confirmation
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [[ "${CONFIRM}" != "publish" ]]; then
+            echo "::error::Type publish in the confirm input to publish immutable versions." >&2
+            exit 1
+          fi
+      - name: Publish the deprecation releases
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: scripts/publish_deprecated_crates.sh --execute
+      - name: Verify crates.io serves the notices
+        run: |
+          set -euo pipefail
+          for crate_name in microclaw-core microclaw-engine microclaw-sdk; do
+            for _ in $(seq 1 30); do
+              if curl --fail --silent --location \
+                --user-agent "microclaw-release/1.0 (https://github.com/microclaw/microclaw)" \
+                "https://crates.io/api/v1/crates/${crate_name}/0.32.0" \
+                | jq -e '.version.num == "0.32.0" and (.version.yanked | not)' >/dev/null; then
+                echo "${crate_name} 0.32.0 is on crates.io"
+                continue 2
+              fi
+              sleep 10
+            done
+            echo "::error::${crate_name} 0.32.0 is not on crates.io" >&2
+            exit 1
+          done

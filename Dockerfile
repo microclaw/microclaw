@@ -44,7 +44,9 @@ COPY . .
 COPY --from=web-builder /usr/src/microclaw/web/dist ./web/dist
 
 ENV MICROCLAW_SKIP_WEB_BUILD=1
-RUN cargo build --release --locked --bin microclaw
+# The Server is the root package `microclaw-server`; its binary is `microclaw`. The library
+# crate (`crates/microclaw`) is built as its dependency, with the features the Server enables.
+RUN cargo build --release --locked -p microclaw-server --bin microclaw
 
 # Stage 5: Run
 FROM debian:bookworm-slim
@@ -60,7 +62,8 @@ RUN useradd --create-home --home-dir /home/microclaw --uid 10001 --shell /usr/sb
 WORKDIR /app
 
 COPY --from=builder /usr/src/microclaw/target/release/microclaw /usr/local/bin/
-COPY --from=builder /usr/src/microclaw/skills ./skills
+# `skills/built-in` in the source tree is a symlink into the library crate; copy the real files.
+COPY --from=builder /usr/src/microclaw/crates/microclaw/skills ./skills
 COPY --from=builder /usr/src/microclaw/scripts ./scripts
 
 RUN mkdir -p /home/microclaw/.microclaw /app/tmp \
