@@ -5,8 +5,9 @@ the consolidated `/status` view (pull) and opt-in webhook alerts (push).
 
 ## `/status` — one consolidated view
 
-The `/status` chat command (any channel) and the web Governance tab show the same
-runtime health picture:
+The `/status` chat command (any channel) and `GET /api/governance` report the same
+runtime health picture (the built-in Web UI no longer has a Governance panel; its
+System page shows the config self-check):
 
 - channel, resolved provider and model, session size;
 - scheduled-task tallies and the **scheduler DLQ depth** (exact count, unreplayed);

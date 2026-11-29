@@ -10,8 +10,10 @@ A complete guide to using MicroClaw. Each section includes exact messages you ca
 
 When `web_enabled: true`, MicroClaw serves a local Web UI (default `http://127.0.0.1:10961`).
 
+It is a compact operator console with four pages — **Chat**, **Tasks**, **Channels & Model** and **System** — laid out for a phone first (bottom navigation) and widened on desktop (left rail). It has two modes, dark and light, and follows the system setting until you use the toggle.
+
 - Session list shows all channels found in SQLite (`telegram`, `discord`, `slack`, `feishu`, `irc`, `web`)
-- You can review chat history and manage state (refresh / clear context / delete)
+- You can review chat history and manage state (refresh / clear context / delete) from each session's "more" button
 - Non-web channels are read-only in Web UI by default; send from source channel
 - If there are no sessions yet, Web UI auto-generates a key like `session-YYYYMMDDHHmmss`
 - The first message in that session automatically persists it in SQLite
@@ -345,16 +347,13 @@ Bot: The deploy key is in /home/deploy/.ssh/id_ed25519
 
 ---
 
-## Usage Panel: Memory Observability
+## Usage card: tokens and memory
 
-Open **Usage Panel** from the sidebar. In addition to token usage, it now shows:
+Open **System** in the Web UI. The **Usage** card shows the `/usage` report for the current chat session and the memory pool (active / archived / total).
 
-- Memory Pool: total / active / archived
-- Average confidence + low-confidence count
-- Reflector 24h throughput: inserted / updated / skipped
-- Injection coverage: selected / candidate memories
+The detailed series — average confidence, reflector throughput (inserted / updated / skipped) and injection coverage (selected / candidate memories) — are available from `GET /api/usage` and `GET /api/memory_observability`.
 
-Use this panel to tune `reflector_interval_mins`, `memory_token_budget`, and semantic-memory config.
+Use them to tune `reflector_interval_mins`, `memory_token_budget`, and semantic-memory config.
 
 ---
 
