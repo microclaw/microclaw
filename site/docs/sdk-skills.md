@@ -6,22 +6,29 @@ description: Discover, validate, and select MicroClaw Skills through the Rust SD
 
 # Skills in embedded apps
 
-Skills are instruction packages discovered when the full runtime starts. The
+Skills are instruction packages discovered when the Agent Engine starts. The
 SDK exposes a UI-neutral catalog so a host can list them, explain unavailable
 entries, and attach selected Skills to an Agent.
 
 ## Choose where Skills live
 
-By default, the full runtime follows MicroClaw's configured data directory. An
-embedded application can point to its own managed directory:
+By default Skills live in `<data dir>/skills`. An embedded application can
+point to its own managed directory:
 
 ```rust
-let microclaw = MicroClaw::configure(config)
+let microclaw = MicroClaw::builder()
+    .provider("anthropic")
+    .model("claude-sonnet-4-5")
+    .api_key(api_key)
     .data_dir("./app-data")
     .skills_dir("./app-data/skills")
     .build()
     .await?;
 ```
+
+On first start the engine copies its built-in Skills into that directory.
+Skills that ship with your application or its plugins can be added without
+copying them, through [`plugin_sources`](./sdk-workspace#plugin-sources).
 
 Each Skill directory contains a `SKILL.md`. Keep the selected directory inside
 the application's intended data boundary and apply the same review policy you
@@ -70,7 +77,7 @@ let reviewer = microclaw
 ```
 
 Agent construction validates every selected Skill. An unknown or unavailable
-Skill returns `SdkError::SkillUnavailable` before execution begins.
+Skill returns `Error::SkillUnavailable` before execution begins.
 
 ## Product guidance
 

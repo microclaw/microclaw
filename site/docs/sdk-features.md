@@ -1,69 +1,92 @@
 ---
 id: sdk-features
-title: Features and crate boundaries
-description: Select a MicroClaw SDK feature preset and understand the supported crate boundaries.
+title: Features and dependency weight
+description: Select a MicroClaw library feature preset and understand what each one compiles.
 ---
 
-# Features and crate boundaries
+# Features and dependency weight
 
-Applications depend on one crate, `microclaw`. Its feature presets
-control how much implementation enters the dependency graph while preserving
-the same public run protocol.
+Applications depend on one crate, `microclaw`. Its cargo features control how
+much implementation enters the dependency graph while preserving the same
+public run protocol.
+
+## Presets
+
+| Preset | Contains | Crates in the tree | Clean debug build |
+|---|---|---|---|
+| `minimal` | Protocol types only (`microclaw::protocol`, re-exported at the crate root) | 20 | 3 s |
+| `runtime` | `minimal` + `Runtime`, `RunExecutor`, Agent and Run handles, `LocalWorker`, `RemoteWorker` | 29 | 3 s |
+| `standard` (default) | `runtime` + the Agent Engine: `MicroClaw::builder()`, providers, tools, sessions, Skills, MCP, approvals, checkpoints, shell sandbox | 208 | 26 s |
+| `full` | `standard` + `remote-worker` + `document-tools` + `otel` + `acp` | 481 | 45 s |
+
+The numbers were measured for 1.0.0 on a 12-core Apple-silicon Mac with
+`cargo build` from an empty target directory, and with
+`cargo tree -e normal --prefix none | sort -u | wc -l`. CI fails when the
+`standard` tree grows past its recorded bound, and when the Agent Engine,
+Tokio, Reqwest, SQLite, Typst or OpenTelemetry appear in the `minimal` tree.
 
 ## Feature recipes
 
-### Complete embedded Agent Engine
+### The Agent Engine (default)
 
 ```toml
-microclaw = { version = "0.32.0", features = ["full"] }
+microclaw = { version = "0.32.0" }
 ```
 
-Use this for providers, tools, memory, Skills, MCP, hooks, Subagents, and Worker
-transport in one host.
+Providers, built-in and custom tools, memory, Skills, MCP, hooks, sub-agents,
+sessions and the shell sandbox.
 
-### Protocol-only integration
+### Protocol only
 
 ```toml
-microclaw = {
-  version = "0.32.0",
-  default-features = false,
-  features = ["minimal"]
-}
+microclaw = { version = "0.32.0", default-features = false, features = ["minimal"] }
 ```
 
-Use the stable request, result, event, control, and Worker wire contracts without
-compiling the Agent Engine or any of its dependencies. Add `standard` when the host
-also needs `Runtime`, `Agent`, and `RunExecutor`.
+The request, result, event, control, and Worker wire types, with no async
+runtime. `Runtime`, `Agent`, and `RunExecutor` are **not** part of `minimal`;
+add `runtime` for them.
 
-The `minimal` graph excludes the Agent Engine, Reqwest, SQLite, Tokio, Typst, and
-OpenTelemetry. The `standard` graph also excludes the Typst/PDF renderer; `full`
-enables the `document-tools` feature.
-
-### Runtime plus remote Worker transport
+### Your own executor, with a remote Worker transport
 
 ```toml
-microclaw = {
-  version = "0.32.0",
-  default-features = false,
-  features = ["standard", "remote-worker"]
-}
+microclaw = { version = "0.32.0", default-features = false, features = ["runtime", "remote-worker"] }
 ```
 
-Use this for a control-plane application that submits work to another process.
+For a control-plane application that submits work to another process, or a
+host that implements `RunExecutor` itself. Tokio is the only heavy dependency.
 
-## Published crate topology
+## Optional features
 
-From 1.0.0, crates.io carries one supported crate, `microclaw`. It has three layers:
+| Feature | Adds | In `full` |
+|---|---|---|
+| `remote-worker` | `WebSocketWorkerTransport` and `WorkerHost` (`tokio-tungstenite`, `rustls`) | yes |
+| `document-tools` | The `render_pdf` tool (Typst) | yes |
+| `otel` | OTLP export of traces, metrics and logs, configured in the `observability` section of a configuration file | yes |
+| `acp` | Sub-agents that run an external Agent Client Protocol agent | yes |
+| `sqlite-vec` | Vector search for memory | no |
+| `journald` | Logging to the systemd journal | no |
+| `test-support` | `microclaw::testing::ScriptedModel`, a scripted model for tests | no |
+
+Without `otel`, a configured `observability` section is ignored. Without
+`acp`, a sub-agent that targets an ACP runtime fails with a message naming the
+missing feature. Without `document-tools`, the `render_pdf` tool is not
+offered.
+
+## Not part of the public API
+
+The `server-internals` and `cli` features expose the Agent Engine modules and
+command-line parsers to the MicroClaw Server. They are exempt from semver and
+may change in any release; do not enable them in applications.
+
+## Crate layout
 
 | Module | Responsibility |
 |---|---|
-| crate root | Supported application-facing facade |
-| `microclaw::protocol` | Stable run protocol, events, shared errors, and utilities (always compiled) |
-| Agent Engine (internal) | Persistence, tools, channels, runtime, and Worker implementation; compiled by `standard` and above, not part of the public API |
-
-The `server-internals` feature exposes the Engine modules to the MicroClaw
-Server. It is exempt from semver; do not enable it in applications.
+| crate root | The application-facing API: `MicroClaw`, `MicroClawBuilder`, `Tool`, `ToolGate`, `Agent`, `Runtime`, `Error`, data types |
+| `microclaw::protocol` | Serializable run protocol and events (always compiled) |
+| `microclaw::testing` | Test doubles (`test-support`) |
+| Agent Engine (internal) | Persistence, tools, providers, sandbox; compiled by `standard` and above, not nameable from outside |
 
 The 0.x crates `microclaw-core`, `microclaw-engine`, and `microclaw-sdk` are
-deprecated: replace them with `microclaw` and change `use microclaw_sdk::…`
-to `use microclaw::…`.
+deprecated. See
+[Migrating from `microclaw-sdk` 0.31](./embedding-rust#migrating-from-microclaw-sdk-031).

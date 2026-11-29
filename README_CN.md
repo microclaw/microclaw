@@ -37,7 +37,7 @@ MicroClaw 是一个用 Rust 编写、可自行托管的智能体平台，两个�
 | 使用入口 | 适用场景 | 当前支持 |
 |---|---|---|
 | MicroClaw Server | 常驻智能体、聊天渠道、Web/API、定时任务与远程自动化 | macOS、Linux 和 Windows |
-| `microclaw` crate（SDK） | 在 Rust 应用中嵌入同一套 Agent Engine、Skills、事件、控制与 Worker | Rust 1.93+；提供 `minimal`、`standard`、`full` 与 `remote-worker` feature |
+| `microclaw` crate（SDK） | 在 Rust 应用中嵌入同一套 Agent Engine、Skills、事件、控制与 Worker | Rust 1.93+；提供 `minimal`、`runtime`、`standard`（默认）与 `full` feature |
 
 <p align="center">
   <img src="screenshots/screenshot1.png" alt="MicroClaw 对话界面" width="45%" />
@@ -118,33 +118,39 @@ Server 渠道适配器只负责输入转换和结果投递；嵌入式应用通�
 
 ## 在 Rust 中嵌入 MicroClaw
 
-`microclaw` crate 把共享执行生命周期开放给其他 Rust 应用。它的 `full` preset 包含配置好的
+`microclaw` crate 把共享执行生命周期开放给其他 Rust 应用。默认的 `standard` feature 包含
 Agent Engine、Skills、工具、MCP、记忆、Hook、Subagent 和 Local Worker，但不会引入 Server、
 Web 控制台或具体渠道适配器。
 
 ```toml
 [dependencies]
-microclaw = { version = "0.32.0", features = ["full"] }
+microclaw = { version = "0.32.0" }
 ```
 
 ```rust
-use microclaw::{FullRuntimeConfig, MicroClaw};
+use microclaw::MicroClaw;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let config = FullRuntimeConfig::new("openai", "gpt-5", std::env::var("OPENAI_API_KEY")?);
-    let microclaw = MicroClaw::configure(config).build().await?;
+    let microclaw = MicroClaw::builder()
+        .provider("openai")
+        .model("gpt-5")
+        .api_key(std::env::var("OPENAI_API_KEY")?)
+        .data_dir("./agent-data")
+        .build()
+        .await?;
     let result = microclaw.agent("assistant").build()?.run("Plan this task").result().await?;
     println!("{}", result.final_text);
     Ok(())
 }
 ```
 
-通过 `MicroClaw::builder` 使用 YAML 配置，或通过 `MicroClaw::configure` 完全在代码中配置；随后可查看 Skill 目录、构建带有指定 Skills 的 Agent，
-然后消费有序运行时事件和最终 `RunResult`。可以直接参考能够编译的
-[`configured_skilled_agent`](crates/microclaw/examples/configured_skilled_agent.rs) 示例与
+`MicroClaw::builder()` 完全在代码中配置（不需要配置文件，也不读取环境变量）；
+`MicroClaw::builder_from_config_file` 从 YAML 配置开始。可以用 `Tool::builder` 注册自己的工具，
+查看 Skill 目录、构建带有指定 Skills 的 Agent，然后消费有序运行时事件和最终 `RunResult`。可以直接参考能够编译的
+[示例](crates/microclaw/examples)与
 [SDK 快速接入](site/docs/sdk-quickstart.md)、[核心概念](site/docs/sdk-concepts.md)、
-[Skills 指南](site/docs/sdk-skills.md)和 [Worker 指南](site/docs/sdk-workers.md)。自 1.0.0 起，公共 Rust 库在 crates.io 上只发布一个 crate：`microclaw`；0.x 时期的 `microclaw-core`、`microclaw-engine` 和 `microclaw-sdk`（最后发布版本为 `0.31.0`）已弃用，请改用它。
+[自定义工具指南](site/docs/sdk-tools.md)、[Skills 指南](site/docs/sdk-skills.md)和 [Worker 指南](site/docs/sdk-workers.md)。自 1.0.0 起，公共 Rust 库在 crates.io 上只发布一个 crate：`microclaw`；0.x 时期的 `microclaw-core`、`microclaw-engine` 和 `microclaw-sdk`（最后发布版本为 `0.31.0`）已弃用，请改用它。
 
 ## 能力地图
 
