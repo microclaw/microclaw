@@ -395,7 +395,7 @@ fn check_openable(state: SchemaState) -> Result<(), MicroClawError> {
              that MicroClaw {SCHEMA_BASELINE_RELEASE} wrote. Upgrades to this version start from \
              {SCHEMA_BASELINE_RELEASE}: install MicroClaw {SCHEMA_BASELINE_RELEASE}, start it once so it \
              migrates the data, then upgrade again. Nothing was changed. \
-             See https://microclaw.ai/docs/upgrade-1.0#below-baseline"
+             See https://microclaw.org/docs/upgrade-1.0#below-baseline"
         ))),
         Some(SchemaRefusal::Newer { found }) => Err(MicroClawError::Config(format!(
             "this data directory has database schema v{found}, newer than the v{SCHEMA_VERSION_CURRENT} \

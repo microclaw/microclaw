@@ -22,7 +22,7 @@ document must be updated together with it.
     "error": "api_version_required",
     "message": "/api/chat is not served: unversioned API paths were removed in MicroClaw 1.0. Use the /api/v1 routes; the old-to-new route map is in the upgrade guide.",
     "api_base": "/api/v1",
-    "docs": "https://microclaw.ai/docs/upgrade-1.0#api-clients"
+    "docs": "https://microclaw.org/docs/upgrade-1.0#api-clients"
   }
   ```
 

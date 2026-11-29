@@ -20,7 +20,7 @@ use super::Config;
 pub const CONFIG_VERSION_CURRENT: u64 = 1;
 
 /// Section of the upgrade guide that explains config key changes.
-pub const CONFIG_KEYS_DOC_URL: &str = "https://microclaw.ai/docs/upgrade-1.0#config-keys";
+pub const CONFIG_KEYS_DOC_URL: &str = "https://microclaw.org/docs/upgrade-1.0#config-keys";
 
 /// What is wrong with one key.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -150,7 +150,7 @@ pub(crate) async fn favicon_file() -> impl IntoResponse {
 pub(crate) const API_V1_PREFIX: &str = "/api/v1";
 
 /// Guide a caller of a pre-1.0 path is pointed at.
-pub(crate) const API_MIGRATION_DOC_URL: &str = "https://microclaw.ai/docs/upgrade-1.0#api-clients";
+pub(crate) const API_MIGRATION_DOC_URL: &str = "https://microclaw.org/docs/upgrade-1.0#api-clients";
 
 /// Router builder that records every `(method, path)` it registers, so the
 /// contract test can snapshot the surface without a second hand-kept list.

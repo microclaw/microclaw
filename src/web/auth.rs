@@ -138,7 +138,7 @@ fn default_password_refusal() -> axum::response::Response {
                 "microclaw setup   (the wizard asks for a Web password)",
                 format!("{WEB_PASSWORD_ENV}=<new-password>   (environment variable, read at startup; for containers)"),
             ],
-            "docs": "https://microclaw.ai/docs/upgrade-1.0#default-password",
+            "docs": "https://microclaw.org/docs/upgrade-1.0#default-password",
         })),
     )
         .into_response()

@@ -30,7 +30,7 @@ use crate::db::{
 /// Version of the running binary.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The upgrade guide; finding ids are anchors in it.
-pub const UPGRADE_DOC_URL: &str = "https://microclaw.ai/docs/upgrade-1.0";
+pub const UPGRADE_DOC_URL: &str = "https://microclaw.org/docs/upgrade-1.0";
 /// Channels whose adapters were removed in 1.0.
 pub const REMOVED_CHANNELS: &[&str] = &[
     "dingtalk", "qq", "whatsapp", "signal", "nostr", "email", "imessage",
@@ -222,10 +222,10 @@ pub fn install_command_for(version: &str) -> String {
     let version = version.trim_start_matches('v');
     if cfg!(windows) {
         format!(
-            "$env:MICROCLAW_VERSION='{version}'; iwr https://microclaw.ai/install.ps1 -UseBasicParsing | iex"
+            "$env:MICROCLAW_VERSION='{version}'; iwr https://microclaw.org/install.ps1 -UseBasicParsing | iex"
         )
     } else {
-        format!("curl -fsSL https://microclaw.ai/install.sh | MICROCLAW_VERSION={version} bash")
+        format!("curl -fsSL https://microclaw.org/install.sh | MICROCLAW_VERSION={version} bash")
     }
 }
 
