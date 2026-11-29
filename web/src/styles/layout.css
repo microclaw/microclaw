@@ -1,0 +1,202 @@
+/*
+ * App shell. Designed at 375px: one column with a bottom navigation bar.
+ * From 1024px the same layout widens: the bar becomes a left rail.
+ */
+.app {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  height: 100dvh;
+}
+
+.app-main {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.nav {
+  display: flex;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+.nav a {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: var(--nav-size);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  color: var(--fg-muted);
+  font-size: 11px;
+  font-weight: 500;
+  text-decoration: none;
+  touch-action: manipulation;
+}
+
+@media (hover: hover) {
+  .nav a:hover {
+    background: var(--hover);
+  }
+}
+
+.nav a[aria-current='page'] {
+  color: var(--accent);
+}
+
+.nav-dot {
+  position: absolute;
+  top: 8px;
+  left: calc(50% + 8px);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+@media (min-width: 1024px) {
+  .app {
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-columns: 76px minmax(0, 1fr);
+  }
+
+  .nav {
+    order: -1;
+    flex-direction: column;
+    gap: 2px;
+    padding: 8px 6px;
+    border-top: 0;
+    border-right: 1px solid var(--border);
+  }
+
+  .nav a {
+    flex: none;
+    min-height: 56px;
+    border-radius: var(--radius);
+  }
+
+  .nav a[aria-current='page'] {
+    background: var(--hover);
+  }
+}
+
+/* --- pages --- */
+.page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.page-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap);
+  min-height: calc(48px + env(safe-area-inset-top));
+  padding: env(safe-area-inset-top) max(var(--pad), env(safe-area-inset-right)) 0 max(var(--pad), env(safe-area-inset-left));
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.page-head h1 {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.page-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: grid;
+  align-content: start;
+  gap: var(--pad);
+  width: 100%;
+  max-width: 880px;
+  margin: 0 auto;
+  padding: var(--pad) max(var(--pad), env(safe-area-inset-right)) 24px max(var(--pad), env(safe-area-inset-left));
+}
+
+.save-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+  padding: 8px max(var(--pad), env(safe-area-inset-right)) 8px max(var(--pad), env(safe-area-inset-left));
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.save-status {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.only-narrow {
+  display: inline-flex;
+}
+
+@media (min-width: 1024px) {
+  .only-narrow {
+    display: none;
+  }
+}
+
+/* --- auth screens and modal --- */
+.auth {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  padding: max(var(--pad), env(safe-area-inset-top)) var(--pad) max(var(--pad), env(safe-area-inset-bottom));
+  overflow-y: auto;
+}
+
+.auth-card,
+.modal-card {
+  display: grid;
+  gap: var(--pad);
+  width: min(100%, 400px);
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.auth-card h1,
+.modal-card h2 {
+  font-size: 18px;
+  white-space: normal;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+  font-weight: 600;
+}
+
+.brand img {
+  border-radius: 6px;
+}
+
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  padding: var(--pad);
+  background: var(--scrim);
+  overflow-y: auto;
+}
+
+.modal-card {
+  background: var(--bg);
+}

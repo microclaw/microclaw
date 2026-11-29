@@ -5,12 +5,15 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-export const E2E_PASSWORD = 'e2e-smoke-password-123'
+// A fresh Server accepts this temporary default until the operator replaces it.
+export const DEFAULT_PASSWORD = 'helloworld'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 
 export interface MicroclawServer {
   baseURL: string
+  /** The generated config file (for asserting what a save wrote). */
+  configPath: string
   /** Everything the process wrote to stdout/stderr so far (for failure diagnostics). */
   readonly log: string
   stop(): Promise<void>
@@ -72,11 +75,14 @@ async function waitForHttp200(url: string, timeoutMs: number, isAlive: () => boo
 /**
  * Boot a throwaway `microclaw start` with only the web channel enabled.
  *
+ * No password is set unless `options.password` is given, so the Server starts
+ * on its default password — the state a new install is in.
+ *
  * The LLM credentials are placeholders: sending a message will fail at the
  * provider, which is fine because the smoke test asserts on the UI, not the
  * reply. Everything lives in a scratch data_dir that is removed on stop().
  */
-export async function startMicroclaw(): Promise<MicroclawServer> {
+export async function startMicroclaw(options: { password?: string } = {}): Promise<MicroclawServer> {
   const binary = resolveBinary()
   const scratch = mkdtempSync(path.join(tmpdir(), 'microclaw-e2e-'))
   const dataDir = path.join(scratch, 'data')
@@ -104,12 +110,14 @@ export async function startMicroclaw(): Promise<MicroclawServer> {
 
   const env = { ...process.env, MICROCLAW_CONFIG: configPath, RUST_LOG: process.env.RUST_LOG ?? 'info' }
 
-  const setPassword = spawnSync(binary, ['web', 'password', E2E_PASSWORD], { env, encoding: 'utf8' })
-  if (setPassword.status !== 0) {
-    rmSync(scratch, { recursive: true, force: true })
-    throw new Error(
-      `\`microclaw web password\` failed (exit ${setPassword.status}):\n${setPassword.stdout}\n${setPassword.stderr}`,
-    )
+  if (options.password) {
+    const setPassword = spawnSync(binary, ['web', 'password', options.password], { env, encoding: 'utf8' })
+    if (setPassword.status !== 0) {
+      rmSync(scratch, { recursive: true, force: true })
+      throw new Error(
+        `\`microclaw web password\` failed (exit ${setPassword.status}):\n${setPassword.stdout}\n${setPassword.stderr}`,
+      )
+    }
   }
 
   let log = ''
@@ -136,6 +144,7 @@ export async function startMicroclaw(): Promise<MicroclawServer> {
 
   return {
     baseURL,
+    configPath,
     get log() {
       return log
     },

@@ -62,7 +62,7 @@ It instead guarantees:
 
 - `/status` shows the active durable phase, checkpoint age, pending/retrying
   delivery, and recent recovery count.
-- Web UI → Governance → Durable coworker runs shows active checkpoints and
+- `GET /api/governance` (`durable_runs`) lists active checkpoints and
   recent `resume` / `stop_uncertain` outcomes.
 - `microclaw doctor delivery` shows the outbound delivery ledger.
 - Audit log kind `turn_recovery` contains phase, iteration, checkpoint time,
