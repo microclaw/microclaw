@@ -444,7 +444,7 @@ Features:
 - safe `microclaw.config.yaml` write with backup in `microclaw.config.backups/` (latest 50 kept)
 - supports multi-account JSON editing (`channels.<name>.accounts`) for Telegram/Discord/dynamic channels
 - supports per-bot `soul_path` picker (Telegram + dynamic channels): choose from discovered `souls/*.md` or manual filename/path input
-- Web Settings panel supports the same per-bot `soul_path` picker and account editing path
+- the Web UI's **Channels & Model** page supports the same per-bot `soul_path` picker and account editing for Telegram, Discord, Slack, Feishu and Weixin
 
 Preset providers:
 - `openai`

@@ -154,7 +154,7 @@ skill_review_min_tool_calls: 0  # >0 enables post-reflector autonomous skill rev
 # embedding_dim: 1536
 ```
 
-Both can be changed via the setup wizard (`microclaw setup`) or the Web UI settings panel.
+Both can be changed via the setup wizard (`microclaw setup`). The embedding settings are also on the Web UI's **Channels & Model** page (Model → Embedding); the reflector settings are edited in the config file.
 
 When `memory_token_budget` is exceeded during prompt construction, MicroClaw stops adding memories and appends `(+N memories omitted)`.
 
@@ -216,9 +216,10 @@ MicroClaw records memory operations for diagnostics:
 You can inspect these from:
 
 - `/usage` output (text summary)
-- Web UI → **Usage Panel** → **Memory Observability** cards
+- Web UI → **System** → **Usage** card (memory pool counts and the same text summary)
+- `GET /api/memory_observability` (time series)
 
-The panel highlights:
+The API series cover:
 
 - memory pool health (active/archived/low-confidence)
 - reflector throughput in last 24h
