@@ -3,9 +3,13 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { api } from './api/client'
 import { paths } from './api/paths'
-import type { HealthResponse } from './api/types'
+import type { ApprovalDecision, HealthResponse } from './api/types'
 import { BootstrapScreen, DefaultPasswordPrompt, LoginScreen } from './auth/auth-screens'
 import { useAuth } from './auth/use-auth'
+import { DECISIONS } from './chat/approval-card'
+import { approvalFromItem } from './chat/run-events'
+import type { PendingApproval } from './chat/types'
+import { useApprovals } from './chat/use-approvals'
 import { useChat } from './chat/use-chat'
 import { useTheme } from './lib/theme'
 import { ChannelsPage } from './pages/channels-page'
@@ -44,7 +48,8 @@ function usePage(): [PageId, (page: PageId) => void] {
 export function App() {
   const theme = useTheme()
   const auth = useAuth()
-  const chat = useChat(auth.authenticated, auth.lock)
+  const inbox = useApprovals(auth.authenticated)
+  const chat = useChat(auth.authenticated, auth.lock, inbox.refresh)
   const [page, navigate] = usePage()
   const [version, setVersion] = useState('')
 
@@ -66,12 +71,49 @@ export function App() {
   } else if (!auth.authenticated) {
     content = <LoginScreen auth={auth} />
   } else {
-    const approvals = chat.pendingApproval ? 1 : 0
+    // Every approval waiting for this operator: the inbox (runs that wait
+    // on the Server, from any session) plus, when a run ended with a text
+    // prompt instead, the one this tab saw.
+    const textApproval = chat.approvalIsText ? chat.pendingApproval : null
+    const pending: PendingApproval[] = [
+      ...(textApproval ? [textApproval] : []),
+      ...inbox.items.map(approvalFromItem),
+    ]
+    if (chat.pendingApproval && !pending.some((item) => item.approvalId === chat.pendingApproval!.approvalId)) {
+      // Raised a moment ago; the inbox has not listed it yet.
+      pending.unshift(chat.pendingApproval)
+    }
+    const threadApproval = chat.pendingApproval
+      ?? pending.find((item) => item.sessionKey === chat.sessionKey)
+      ?? null
+    const answer = (approval: PendingApproval, decision: ApprovalDecision) => {
+      if (textApproval?.approvalId === approval.approvalId) {
+        // Text path: the option number is the next message of that session.
+        void chat.send(String(DECISIONS.indexOf(decision) + 1))
+        return
+      }
+      void inbox.resolve(approval.approvalId, decision).then((done) => {
+        if (done) chat.dismissApproval(approval.approvalId)
+      })
+    }
+    const approvals = pending.length
     content = (
       <div className="app">
         <main className="app-main">
-          {page === 'chat' ? <ChatPage chat={chat} /> : null}
-          {page === 'tasks' ? <TasksPage chat={chat} onOpenChat={() => navigate('chat')} /> : null}
+          {page === 'chat' ? <ChatPage chat={chat} approval={threadApproval} onAnswer={answer} /> : null}
+          {page === 'tasks' ? (
+            <TasksPage
+              approvals={pending}
+              approvalsError={inbox.error}
+              onAnswer={answer}
+              sessions={chat.sessions}
+              sessionKey={chat.sessionKey}
+              onOpenSession={(key) => {
+                chat.selectSession(key)
+                navigate('chat')
+              }}
+            />
+          ) : null}
           {page === 'channels' ? <ChannelsPage /> : null}
           {page === 'system' ? (
             <SystemPage

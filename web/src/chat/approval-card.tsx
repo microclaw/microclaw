@@ -1,22 +1,24 @@
-// Approval card for a paused high-risk tool call. Each button sends the bare
-// option number ("1"/"2"/"3") through the normal message path — the Server
-// recognises numbered replies, so the card is sugar over the same contract
-// as typing the number.
+// Approval card for a paused high-risk tool call: approve once, always allow
+// in this chat, or deny. The caller decides how the choice travels (the
+// approvals route for a run that is waiting, or the option number as a
+// message for a run that ended with a text prompt).
+import type { ApprovalDecision } from '../api/types'
 import { Button } from '../ui'
 import type { PendingApproval } from './types'
 
 const VARIANTS = ['primary', 'default', 'danger'] as const
+export const DECISIONS: ApprovalDecision[] = ['approve', 'always', 'deny']
 
 export function ApprovalCard({ approval, onAnswer, disabled }: {
   approval: PendingApproval
-  onAnswer: (reply: string) => void
+  onAnswer: (decision: ApprovalDecision) => void
   disabled?: boolean
 }) {
-  const labels = approval.options.length > 0
+  const labels = approval.options.length === DECISIONS.length
     ? approval.options
     : ['Approve once', `Always allow '${approval.tool}' in this chat`, 'Deny']
   return (
-    <div className="approval" data-testid="approval-card" role="group" aria-label="Approval required">
+    <div className="approval" data-testid="approval-card" data-approval-id={approval.approvalId} role="group" aria-label="Approval required">
       <div className="approval-title">
         Approval required: <code>{approval.tool}</code>
       </div>
@@ -25,10 +27,10 @@ export function ApprovalCard({ approval, onAnswer, disabled }: {
       <div className="approval-actions">
         {labels.map((label, index) => (
           <Button
-            key={label}
+            key={DECISIONS[index]}
             variant={VARIANTS[index] ?? 'default'}
             disabled={disabled}
-            onClick={() => onAnswer(String(index + 1))}
+            onClick={() => onAnswer(DECISIONS[index])}
           >
             {label}
           </Button>

@@ -1,6 +1,7 @@
 // Pure reducer from Server run events (SSE frames of the stream route) to the
 // parts of the assistant message being built.
 import type { StreamEvent } from '../api/sse'
+import type { ApprovalItem } from '../api/types'
 import type { ChatMessage, MessagePart, PendingApproval, ToolPart } from './types'
 
 const str = (value: unknown, fallback = ''): string => (typeof value === 'string' ? value : fallback)
@@ -98,14 +99,36 @@ export function applyRunEvent(message: ChatMessage, event: StreamEvent): ChatMes
   }
 }
 
+// Option labels arrive as `{value, label}` objects (plain strings in older
+// event shapes).
+function optionLabels(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .map((option) => (typeof option === 'string' ? option : str((option as Record<string, unknown> | null)?.label)))
+    .filter((label) => label !== '')
+}
+
 export function approvalFromEvent(sessionKey: string, data: Record<string, unknown>): PendingApproval {
   return {
     sessionKey,
     approvalId: str(data.approval_id),
     tool: str(data.tool, 'tool'),
     preview: typeof data.preview === 'string' ? data.preview : null,
-    options: Array.isArray(data.options) ? data.options.filter((o): o is string => typeof o === 'string') : [],
+    options: optionLabels(data.options),
     advisory: typeof data.advisory === 'string' ? data.advisory : null,
+  }
+}
+
+export function approvalFromItem(item: ApprovalItem): PendingApproval {
+  return {
+    sessionKey: item.session_key,
+    approvalId: item.id,
+    tool: item.tool || 'tool',
+    preview: typeof item.preview === 'string' ? item.preview : null,
+    options: optionLabels(item.options),
+    advisory: null,
+    channel: item.channel,
+    createdAt: item.created_at,
   }
 }
 

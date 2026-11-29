@@ -1,14 +1,21 @@
 // Chat page: session list beside the thread on desktop, a sheet on phones.
 import { useState } from 'react'
+import type { ApprovalDecision } from '../api/types'
 import { Composer } from '../chat/composer'
 import { SessionList } from '../chat/session-list'
 import { Thread } from '../chat/thread'
+import type { PendingApproval } from '../chat/types'
 import type { ChatState } from '../chat/use-chat'
 import { Button, Notice } from '../ui'
 import { CloseIcon, ListIcon, PlusIcon } from '../ui/icons'
 import { ThemeToggle } from '../ui/theme-toggle'
 
-export function ChatPage({ chat }: { chat: ChatState }) {
+export function ChatPage({ chat, approval, onAnswer }: {
+  chat: ChatState
+  /** The approval waiting in this session, if any. */
+  approval: PendingApproval | null
+  onAnswer: (approval: PendingApproval, decision: ApprovalDecision) => void
+}) {
   const [sheetOpen, setSheetOpen] = useState(false)
   const close = () => setSheetOpen(false)
 
@@ -78,9 +85,8 @@ export function ChatPage({ chat }: { chat: ChatState }) {
 
         <Thread
           messages={chat.messages}
-          approval={chat.pendingApproval}
-          onAnswer={(reply) => void chat.send(reply)}
-          busy={chat.sending}
+          approval={approval}
+          onAnswer={onAnswer}
         />
 
         <Composer
