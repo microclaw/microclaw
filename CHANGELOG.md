@@ -4,7 +4,9 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
-## 0.32.0 - 2026-11-29
+## Unreleased (1.0.0)
+
+0.32.0 was merged but never released; these changes ship in 1.0.0.
 
 MicroClaw Code is removed. MicroClaw now ships two products on one Agent
 Engine: the Server and the Rust SDK.

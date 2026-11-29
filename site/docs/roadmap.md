@@ -10,7 +10,7 @@ MicroClaw develops around a small set of durable priorities instead of promising
 
 ## Current baseline
 
-MicroClaw ships two products on one execution model. MicroClaw Server is the supported cross-platform, deployable Agent Runtime. `microclaw-sdk` embeds the same Agent Engine in other Rust applications. MicroClaw Code (`mccode`), the terminal coding agent shipped from 0.20 to 0.31, was removed in 0.32.0 so that work goes into these two.
+MicroClaw ships two products on one execution model. MicroClaw Server is the supported cross-platform, deployable Agent Runtime. `microclaw-sdk` embeds the same Agent Engine in other Rust applications. MicroClaw Code (`mccode`), the terminal coding agent shipped from 0.20 to 0.31, was removed on `main` after 0.31.0 so that work goes into these two.
 
 ## Active priorities
 
@@ -27,6 +27,9 @@ MicroClaw ships two products on one execution model. MicroClaw Server is the sup
 
 MicroClaw does not pursue channel count for its own sake, require a vector database as a core dependency, or allow extensions to bypass runtime governance. New work should strengthen the shared runtime rather than introduce channel-specific agent loops.
 
+The next release line is a breaking **1.0.0**; its scope, release gates and the
+stability promises that follow are in the
+[1.0.0 plan](https://github.com/microclaw/microclaw/blob/main/docs/roadmap/v1.0.0-plan-cn.md).
 Release plans and delivery records are indexed in
 [docs/roadmap](https://github.com/microclaw/microclaw/blob/main/docs/roadmap/README.md).
 Shipped behavior is documented in the main guides and
