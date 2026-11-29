@@ -84,6 +84,54 @@ impl Database {
         Ok(ids[0])
     }
 
+    /// Queue a reply that was split into parts and only partly delivered:
+    /// one row per part, the delivered ones already marked so, the first
+    /// missing one due now and the rest behind it. The retry therefore
+    /// resumes at the failed part. `parts` is `(text, delivered)` in order.
+    pub fn enqueue_partial_outbox_delivery(
+        &self,
+        delivery_id: &str,
+        chat_id: i64,
+        channel: &str,
+        full_payload_text: &str,
+        parts: &[(String, bool)],
+        error: &str,
+    ) -> Result<(), MicroClawError> {
+        let texts: Vec<String> = parts.iter().map(|(text, _)| text.clone()).collect();
+        let ids = self.create_outbound_delivery(
+            delivery_id,
+            chat_id,
+            channel,
+            full_payload_text,
+            &texts,
+        )?;
+        let mut conn = self.lock_conn();
+        let tx = conn.transaction()?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut first_missing = true;
+        for (id, (_, delivered)) in ids.iter().zip(parts) {
+            if *delivered {
+                tx.execute(
+                    "UPDATE outbound_delivery_chunks
+                     SET status='delivered', updated_at=?2 WHERE id=?1",
+                    params![id, now],
+                )?;
+            } else if first_missing {
+                first_missing = false;
+                tx.execute(
+                    "UPDATE outbound_delivery_chunks
+                     SET status='retry', attempts=1, last_error=?2, updated_at=?3 WHERE id=?1",
+                    params![id, error, now],
+                )?;
+            }
+        }
+        if let Some(first) = ids.first() {
+            refresh_delivery_status(&tx, *first, &now)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Persist a complete outbound message and its independently retryable
     /// chunks before the first network call.
     pub fn create_outbound_delivery(
@@ -144,6 +192,11 @@ impl Database {
              JOIN outbound_deliveries d ON d.delivery_id = c.delivery_id
              WHERE c.status IN ('pending', 'retry')
                AND (c.next_attempt_at IS NULL OR unixepoch(c.next_attempt_at) <= unixepoch(?1))
+               AND NOT EXISTS (
+                    SELECT 1 FROM outbound_delivery_chunks earlier
+                    WHERE earlier.delivery_id = c.delivery_id
+                      AND earlier.chunk_index < c.chunk_index
+                      AND earlier.status != 'delivered')
              ORDER BY c.id ASC
              LIMIT ?2",
         )?;
@@ -211,6 +264,19 @@ impl Database {
              WHERE id=?1",
             params![id, status, attempts, next_attempt_at, last_error, now],
         )?;
+        if terminal_fail {
+            // The parts behind a part that will never arrive are not sent
+            // out of order; they end with it.
+            tx.execute(
+                "UPDATE outbound_delivery_chunks
+                 SET status='failed', last_error='an earlier part of this message failed',
+                     updated_at=?2
+                 WHERE status IN ('pending', 'retry')
+                   AND delivery_id = (SELECT delivery_id FROM outbound_delivery_chunks WHERE id=?1)
+                   AND chunk_index > (SELECT chunk_index FROM outbound_delivery_chunks WHERE id=?1)",
+                params![id, now],
+            )?;
+        }
         refresh_delivery_status(&tx, id, &now)?;
         tx.commit()?;
         Ok(())
@@ -433,15 +499,20 @@ mod tests {
         let due = db
             .list_due_outbox_messages("2999-01-01T00:00:00Z", 10)
             .unwrap();
-        assert_eq!(due.len(), 2);
+        // Chunks go out in order: the third is due only after the second.
+        assert_eq!(due.len(), 1);
         assert_eq!(due[0].chunk_index, 1);
         assert_eq!(due[0].idempotency_key, "delivery-test:2");
-        assert_eq!(due[1].chunk_index, 2);
+        assert!(db.mark_outbox_sending(due[0].id).unwrap());
+        db.mark_outbox_delivered(due[0].id).unwrap();
 
-        for row in due {
-            assert!(db.mark_outbox_sending(row.id).unwrap());
-            db.mark_outbox_delivered(row.id).unwrap();
-        }
+        let due = db
+            .list_due_outbox_messages("2999-01-01T00:00:00Z", 10)
+            .unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].chunk_index, 2);
+        assert!(db.mark_outbox_sending(due[0].id).unwrap());
+        db.mark_outbox_delivered(due[0].id).unwrap();
         assert!(db.outbound_delivery_is_complete("delivery-test").unwrap());
         assert!(db
             .finalize_outbound_delivery("delivery-test", "bot")
@@ -460,6 +531,83 @@ mod tests {
             0
         );
         assert_eq!(health.failed_chunks, 0);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn a_partly_delivered_reply_resumes_in_order() {
+        let (db, dir) = test_db();
+        let far = "2999-01-01T00:00:00+00:00";
+        db.enqueue_partial_outbox_delivery(
+            "delivery-p",
+            7,
+            "telegram",
+            "one two three",
+            &[
+                ("one ".to_string(), true),
+                ("two ".to_string(), false),
+                ("three".to_string(), false),
+            ],
+            "platform refused part 2",
+        )
+        .unwrap();
+        assert_eq!(db.count_outbox_pending().unwrap(), 2);
+
+        // Only part 2 is due: part 3 waits for it.
+        let due = db.list_due_outbox_messages(far, 10).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].chunk_index, 1);
+        assert_eq!(due[0].total_chunks, 3);
+        assert_eq!(due[0].payload_text, "two ");
+        assert_eq!(due[0].idempotency_key, "delivery-p:2");
+        assert_eq!(due[0].attempts, 1);
+        assert_eq!(
+            due[0].last_error.as_deref(),
+            Some("platform refused part 2")
+        );
+
+        assert!(db.mark_outbox_sending(due[0].id).unwrap());
+        db.mark_outbox_delivered(due[0].id).unwrap();
+        assert!(!db.outbound_delivery_is_complete("delivery-p").unwrap());
+        let due = db.list_due_outbox_messages(far, 10).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].chunk_index, 2);
+        assert!(db.mark_outbox_sending(due[0].id).unwrap());
+        db.mark_outbox_delivered(due[0].id).unwrap();
+        assert!(db.outbound_delivery_is_complete("delivery-p").unwrap());
+        assert!(db.finalize_outbound_delivery("delivery-p", "bot").unwrap());
+        assert_eq!(db.count_outbox_pending().unwrap(), 0);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn a_part_that_fails_for_good_takes_the_parts_behind_it_along() {
+        let (db, dir) = test_db();
+        db.enqueue_partial_outbox_delivery(
+            "delivery-f",
+            7,
+            "telegram",
+            "one two three",
+            &[
+                ("one ".to_string(), true),
+                ("two ".to_string(), false),
+                ("three".to_string(), false),
+            ],
+            "boom",
+        )
+        .unwrap();
+        let due = db
+            .list_due_outbox_messages("2999-01-01T00:00:00+00:00", 10)
+            .unwrap();
+        db.mark_outbox_retry(due[0].id, 8, None, "gave up", true)
+            .unwrap();
+        assert_eq!(db.count_outbox_pending().unwrap(), 0);
+        assert!(db
+            .list_due_outbox_messages("2999-01-01T00:00:00+00:00", 10)
+            .unwrap()
+            .is_empty());
+        let health = db.outbound_delivery_health().unwrap();
+        assert_eq!(health.failed_chunks, 2);
         cleanup(&dir);
     }
 }

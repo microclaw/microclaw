@@ -348,23 +348,42 @@ async fn deliver_final_reply(
     response: String,
     ctx: &OutboundContext,
 ) -> bool {
+    let delivery_id = format!("delivery-{}", uuid::Uuid::new_v4());
     match out
         .adapter
-        .send_reply(&out.external_chat_id, &response, ctx)
+        .send_reply_tracked(&out.external_chat_id, &response, ctx, &delivery_id)
         .await
     {
         Ok(()) => {
             store_bot_message(state, chat_id, bot_username, response).await;
             true
         }
-        Err(e) => {
+        Err(partial) => {
             warn!(
-                "{}: final reply delivery failed for chat {chat_id}; queued to outbox: {e}",
-                out.channel
+                "{}: final reply delivery failed for chat {chat_id} after {} of {} part(s); \
+                 the rest is queued to the outbox: {}",
+                out.channel,
+                partial.delivered_parts(),
+                partial.parts.len(),
+                partial.error
             );
+            // One outbox row per part, the delivered ones marked so: the
+            // retry resumes at the part that failed.
             let channel_name = out.channel.clone();
             let _ = call_blocking(state.db.clone(), move |db| {
-                db.enqueue_outbox_message(chat_id, &channel_name, &response)
+                let parts: Vec<(String, bool)> = partial
+                    .parts
+                    .into_iter()
+                    .map(|part| (part.text, part.delivered))
+                    .collect();
+                db.enqueue_partial_outbox_delivery(
+                    &delivery_id,
+                    chat_id,
+                    &channel_name,
+                    &response,
+                    &parts,
+                    &partial.error,
+                )
             })
             .await;
             false
@@ -833,7 +852,7 @@ async fn run_turn_and_deliver(
         event_rx,
         tap_options(
             state,
-            &out,
+            out,
             caps,
             turn.chat_kind == ConversationKind::Private,
         ),
@@ -903,7 +922,7 @@ async fn run_turn_and_deliver(
             } else if !response.is_empty() {
                 if deliver_final_reply(
                     state,
-                    &out,
+                    out,
                     chat_id,
                     &turn.bot_username,
                     response,
@@ -933,7 +952,7 @@ async fn run_turn_and_deliver(
             // The turn paused on a high-risk tool: offer buttons. A tap
             //     re-enters through `process_button_tap`.
             if tap_result.approval_requested {
-                offer_approval_buttons(state, &out, caps, chat_id, turn.chat_kind).await;
+                offer_approval_buttons(state, out, caps, chat_id, turn.chat_kind).await;
             }
 
             // Voice round-trip: a voice message gets a spoken reply.

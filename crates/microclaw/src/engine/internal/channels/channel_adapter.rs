@@ -70,6 +70,69 @@ pub struct ButtonTapHandle {
     pub callback_token: Option<String>,
 }
 
+/// One part of a reply that was split for the platform, and whether the
+/// platform accepted it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplyPart {
+    pub text: String,
+    pub delivered: bool,
+}
+
+/// A reply that did not fully reach the platform: every part in order, with
+/// what arrived. The pipeline stores the parts in the delivery outbox so a
+/// retry sends only the missing ones.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartialDelivery {
+    pub error: String,
+    pub parts: Vec<ReplyPart>,
+}
+
+impl PartialDelivery {
+    /// The whole reply as one undelivered part (a channel that does not
+    /// split, or does not know how far it got).
+    pub fn nothing_delivered(text: &str, error: String) -> Self {
+        Self {
+            error,
+            parts: vec![ReplyPart {
+                text: text.to_string(),
+                delivered: false,
+            }],
+        }
+    }
+
+    pub fn delivered_parts(&self) -> usize {
+        self.parts.iter().filter(|part| part.delivered).count()
+    }
+}
+
+/// Send `parts` in order with `send(index, part)`, stopping at the first
+/// failure so the parts stay in order, and report what arrived.
+pub async fn send_parts_in_order<F, Fut>(
+    parts: Vec<String>,
+    mut send: F,
+) -> Result<(), PartialDelivery>
+where
+    F: FnMut(usize, String) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    for index in 0..parts.len() {
+        if let Err(error) = send(index, parts[index].clone()).await {
+            return Err(PartialDelivery {
+                error,
+                parts: parts
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, text)| ReplyPart {
+                        text,
+                        delivered: i < index,
+                    })
+                    .collect(),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn unsupported(adapter: &str, action: &str) -> String {
     format!("{action} is not supported for {adapter}")
 }
@@ -144,6 +207,25 @@ pub trait ChannelAdapter: Send + Sync {
         _ctx: &OutboundContext,
     ) -> Result<(), String> {
         self.send_text(external_chat_id, text).await
+    }
+
+    /// `send_reply`, reporting on failure which parts of a split reply did
+    /// arrive. A channel with a text limit implements this (usually with
+    /// [`send_parts_in_order`]) so the outbox resumes at the failed part
+    /// instead of sending the delivered ones again. Part `n` (1-based) has
+    /// the idempotency key `{delivery_id}:{n}`, the same key the outbox
+    /// passes to `send_text_chunk` when it retries that part. Default: all
+    /// or nothing.
+    async fn send_reply_tracked(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        ctx: &OutboundContext,
+        _delivery_id: &str,
+    ) -> Result<(), PartialDelivery> {
+        self.send_reply(external_chat_id, text, ctx)
+            .await
+            .map_err(|error| PartialDelivery::nothing_delivered(text, error))
     }
 
     /// Send one short plain message (command reply, progress line, notice)

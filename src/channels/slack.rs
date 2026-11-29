@@ -602,6 +602,12 @@ impl ChannelAdapter for SlackAdapter {
         ]
     }
 
+    /// Tool and scheduler sends are stored as one outbox row per native
+    /// message, so a retry resumes at the message that failed.
+    fn text_chunk_limit_bytes(&self) -> Option<usize> {
+        Some(SLACK_MAX_LEN)
+    }
+
     async fn send_text(&self, external_chat_id: &str, text: &str) -> Result<(), String> {
         let ctx = OutboundContext::default();
         let (channel, thread_ts) = slack_target(external_chat_id, &ctx)?;
@@ -616,6 +622,27 @@ impl ChannelAdapter for SlackAdapter {
     ) -> Result<(), String> {
         let (channel, thread_ts) = slack_target(external_chat_id, ctx)?;
         self.post_text(channel, thread_ts, text).await.map(|_| ())
+    }
+
+    async fn send_reply_tracked(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        ctx: &OutboundContext,
+        _delivery_id: &str,
+    ) -> Result<(), microclaw::engine::channel_adapter::PartialDelivery> {
+        let (channel, thread_ts) = slack_target(external_chat_id, ctx).map_err(|e| {
+            microclaw::engine::channel_adapter::PartialDelivery::nothing_delivered(text, e)
+        })?;
+        microclaw::engine::channel_adapter::send_parts_in_order(
+            split_text(text, SLACK_MAX_LEN),
+            |_, part| async move {
+                self.call("chat.postMessage", &message_body(channel, thread_ts, &part))
+                    .await
+                    .map(|_| ())
+            },
+        )
+        .await
     }
 
     async fn send_notice(

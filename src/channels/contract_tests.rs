@@ -16,6 +16,7 @@
 //! - the progress heartbeat edits one message in place when edit is supported
 //! - a failed send lands in the delivery outbox
 //! - a message that arrives while a turn runs gets its own delivered reply
+//! - a split reply that fails part-way is resumed at the failed part
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -34,8 +35,8 @@ use crate::llm::LlmProvider;
 use crate::runtime::AppState;
 use microclaw::engine::channel::ConversationKind;
 use microclaw::engine::channel_adapter::{
-    ButtonTapHandle, ChannelAdapter, ChannelButton, ChannelCapabilities, ChannelRegistry,
-    OutboundContext,
+    send_parts_in_order, ButtonTapHandle, ChannelAdapter, ChannelButton, ChannelCapabilities,
+    ChannelRegistry, OutboundContext, PartialDelivery,
 };
 use microclaw::engine::storage::db::Database;
 use microclaw::protocol::error::MicroClawError;
@@ -102,6 +103,10 @@ struct RecordingAdapter {
     chat_types: Vec<(String, ConversationKind)>,
     log: Mutex<Vec<Sent>>,
     fail_replies: AtomicBool,
+    /// Split replies into parts of at most this many bytes (0 = whole).
+    part_limit: AtomicUsize,
+    /// Fail the n-th (1-based) reply part once (0 = none).
+    fail_part_once: AtomicUsize,
     next_id: AtomicUsize,
 }
 
@@ -155,6 +160,35 @@ impl ChannelAdapter for RecordingAdapter {
         }
         self.record(Sent::Reply(text.to_string()));
         Ok(())
+    }
+
+    async fn send_reply_tracked(
+        &self,
+        chat: &str,
+        text: &str,
+        ctx: &OutboundContext,
+        _delivery_id: &str,
+    ) -> Result<(), PartialDelivery> {
+        let limit = self.part_limit.load(Ordering::SeqCst);
+        if limit == 0 {
+            return self
+                .send_reply(chat, text, ctx)
+                .await
+                .map_err(|e| PartialDelivery::nothing_delivered(text, e));
+        }
+        let parts = microclaw::protocol::text::split_text(text, limit);
+        send_parts_in_order(parts, |index, part| async move {
+            if self
+                .fail_part_once
+                .compare_exchange(index + 1, 0, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                return Err(format!("platform refused part {}", index + 1));
+            }
+            self.record(Sent::Reply(part));
+            Ok(())
+        })
+        .await
     }
 
     async fn send_notice(
@@ -227,7 +261,12 @@ enum Script {
     HighRiskTool,
     /// Wait at the gate, then answer with `reply N` (N counts the turns).
     GatedReply,
+    /// Answer with three lines (`LONG_REPLY`).
+    LongReply,
 }
+
+/// Three lines; with a 12-byte part limit each line is its own part.
+const LONG_REPLY: &str = "part one..\npart two..\npart three";
 
 struct ScriptedLlm {
     script: Script,
@@ -289,6 +328,15 @@ impl LlmProvider for ScriptedLlm {
         if tools.is_some() && !has_tool_result(&messages) {
             match self.script {
                 Script::Reply => {}
+                Script::LongReply => {
+                    return Ok(MessagesResponse {
+                        content: vec![ResponseContentBlock::Text {
+                            text: LONG_REPLY.into(),
+                        }],
+                        stop_reason: Some("end_turn".into()),
+                        usage: None,
+                    })
+                }
                 Script::SendMessageThenReply => {
                     return Ok(tool_use("send_message", json!({"text": "sent by tool"})))
                 }
@@ -394,6 +442,8 @@ impl Harness {
                 .collect(),
             log: Mutex::new(Vec::new()),
             fail_replies: AtomicBool::new(false),
+            part_limit: AtomicUsize::new(0),
+            fail_part_once: AtomicUsize::new(0),
             next_id: AtomicUsize::new(0),
         });
         let mut registry = ChannelRegistry::new();
@@ -880,6 +930,74 @@ async fn failed_send_lands_in_the_outbox(case: &'static ChannelCase) {
     );
 }
 
+/// A reply split into three parts whose second part fails: the first part
+/// is not sent again, the outbox sends exactly parts two and three, and the
+/// whole reply is stored in history once.
+async fn partial_reply_resumes_at_the_failed_part(case: &'static ChannelCase) {
+    let h = Harness::new(case, Script::LongReply, |_, _| {});
+    let base = h.base();
+    h.adapter.part_limit.store(12, Ordering::SeqCst);
+    h.adapter.fail_part_once.store(2, Ordering::SeqCst);
+    let msg = h.private("tell me everything").await;
+
+    assert_eq!(
+        h.run(msg.clone()).await,
+        InboundOutcome::ReplyQueuedToOutbox,
+        "{base}"
+    );
+    assert_eq!(h.replies(), ["part one..\n"], "{base}: only part 1 arrived");
+    assert_eq!(
+        h.state.db.count_outbox_pending().unwrap(),
+        2,
+        "{base}: parts 2 and 3 are queued, part 1 is recorded as delivered"
+    );
+    assert!(
+        h.stored(&msg).iter().all(|(_, from_bot)| !from_bot),
+        "{base}: not in history until every part is out"
+    );
+
+    crate::outbox::flush_outbox_once(&h.state, 50).await;
+
+    let retried: Vec<String> = h
+        .adapter
+        .sent()
+        .into_iter()
+        .filter_map(|s| match s {
+            Sent::Text(text) => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        retried,
+        ["part two..\n", "part three"],
+        "{base}: the retry sends parts 2 and 3 only, in order"
+    );
+    assert_eq!(
+        h.replies(),
+        ["part one..\n"],
+        "{base}: part 1 is not repeated"
+    );
+    assert_eq!(h.state.db.count_outbox_pending().unwrap(), 0, "{base}");
+    let from_bot: Vec<String> = h
+        .stored(&msg)
+        .into_iter()
+        .filter_map(|(content, from_bot)| from_bot.then_some(content))
+        .collect();
+    assert_eq!(from_bot, [LONG_REPLY], "{base}: stored once, whole");
+
+    // Nothing is left to send on the next tick.
+    crate::outbox::flush_outbox_once(&h.state, 50).await;
+    assert_eq!(h.adapter.sent().len(), 3 + typing_count(&h), "{base}");
+}
+
+fn typing_count(h: &Harness) -> usize {
+    h.adapter
+        .sent()
+        .iter()
+        .filter(|s| matches!(s, Sent::Typing))
+        .count()
+}
+
 /// Poll until `done()` or fail with `what` after ten seconds.
 async fn eventually(what: &str, mut done: impl FnMut() -> bool) {
     for _ in 0..400 {
@@ -1026,6 +1144,11 @@ macro_rules! contract {
             #[tokio::test]
             async fn failed_send_lands_in_the_outbox() {
                 super::failed_send_lands_in_the_outbox(&CASE).await;
+            }
+
+            #[tokio::test]
+            async fn partial_reply_resumes_at_the_failed_part() {
+                super::partial_reply_resumes_at_the_failed_part(&CASE).await;
             }
 
             #[tokio::test]

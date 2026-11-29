@@ -378,6 +378,12 @@ impl ChannelAdapter for DiscordAdapter {
         vec![("discord", ConversationKind::Private)]
     }
 
+    /// Tool and scheduler sends are stored as one outbox row per native
+    /// message, so a retry resumes at the message that failed.
+    fn text_chunk_limit_bytes(&self) -> Option<usize> {
+        Some(DISCORD_MAX_LEN)
+    }
+
     async fn send_text(&self, external_chat_id: &str, text: &str) -> Result<(), String> {
         let channel_id = Self::channel_id(external_chat_id)?;
         for chunk in split_text(text, DISCORD_MAX_LEN) {
@@ -403,6 +409,30 @@ impl ChannelAdapter for DiscordAdapter {
             }
         }
         first_error.map_or(Ok(()), Err)
+    }
+
+    /// Parts are sent in order and sending stops at the first failure, so
+    /// the outbox can resume there without reordering the reply.
+    async fn send_reply_tracked(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        _ctx: &OutboundContext,
+        _delivery_id: &str,
+    ) -> Result<(), microclaw::engine::channel_adapter::PartialDelivery> {
+        let channel_id = Self::channel_id(external_chat_id).map_err(|e| {
+            microclaw::engine::channel_adapter::PartialDelivery::nothing_delivered(text, e)
+        })?;
+        let parts = split_discord_text(text)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        microclaw::engine::channel_adapter::send_parts_in_order(parts, |_, part| async move {
+            self.post_message(channel_id, &message_body(&part))
+                .await
+                .map(|_| ())
+        })
+        .await
     }
 
     /// The message id is returned only for a notice that fits one message;
