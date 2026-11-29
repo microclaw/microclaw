@@ -39,6 +39,7 @@ const EXAMPLES: &str = concat!(
     "  microclaw audit verify          Verify the tamper-evident audit log\n",
     "  microclaw eval <file|dir>       Evaluate recorded session trajectories\n",
     "  microclaw canary <model>        Probe a candidate model before switching config\n",
+    "  microclaw canary providers      Run the provider regression matrix (keys from env)\n",
     "\n",
     "Run 'microclaw <command> --help' for command-specific options.",
 );
@@ -176,9 +177,12 @@ struct EvalCommand {
 #[command(after_help = "\x1b[1mExamples:\x1b[22m\n  \
     microclaw canary claude-sonnet-5            Probe a candidate before switching model:\n  \
     microclaw canary gpt-5.6 --json             Machine-readable probe report\n  \
-    microclaw canary gpt-5.6 --skip-baseline    Probe only the candidate")]
+    microclaw canary gpt-5.6 --skip-baseline    Probe only the candidate\n  \
+    microclaw canary providers                  Provider regression matrix (keys from env)\n  \
+    microclaw canary providers --only deepseek-chat --markdown matrix.md")]
 struct CanaryCommand {
-    /// Candidate model id to probe (uses the configured provider/credentials)
+    /// Candidate model id to probe (uses the configured provider/credentials),
+    /// or `providers` to run the provider regression matrix
     model: String,
     /// Skip probing the currently configured model as a baseline
     #[arg(long)]
@@ -186,6 +190,15 @@ struct CanaryCommand {
     /// Emit a JSON report instead of human-readable text
     #[arg(long)]
     json: bool,
+    /// `canary providers`: also write the Markdown report to this file
+    #[arg(long, value_name = "FILE")]
+    markdown: Option<PathBuf>,
+    /// `canary providers`: run only these rows (comma-separated row ids)
+    #[arg(long, value_delimiter = ',', value_name = "ROWS")]
+    only: Vec<String>,
+    /// `canary providers`: run only these cases (comma-separated case ids)
+    #[arg(long, value_delimiter = ',', value_name = "CASES")]
+    cases: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -831,6 +844,20 @@ async fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         Some(MainCommand::Canary(canary_args)) => {
+            // `canary providers` reads its keys from the environment and
+            // needs no config file.
+            if canary_args.model == "providers" {
+                let code = microclaw_server::provider_matrix::run_providers_cli(
+                    microclaw_server::provider_matrix::ProvidersArgs {
+                        json: canary_args.json,
+                        markdown: canary_args.markdown,
+                        only: canary_args.only,
+                        cases: canary_args.cases,
+                    },
+                )
+                .await;
+                std::process::exit(code);
+            }
             let config = Config::load()?;
             let code = microclaw_server::canary::run_canary(
                 &config,
