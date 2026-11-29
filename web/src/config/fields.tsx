@@ -1,6 +1,6 @@
 // Renders one schema-defined config field.
-import { Field, SelectField, TextField } from '../ui'
-import type { ProfileDraft } from './model'
+import { Button, Field, SelectField, Switch, TextField } from '../ui'
+import { CLEAR_SECRET, type ProfileDraft } from './model'
 import type { FieldDef } from './schema'
 
 const BOOL_OPTIONS = [
@@ -92,17 +92,42 @@ export function ConfigField({ def, value, stored, onChange, context }: {
       )
     case 'soul':
       return <SoulField def={def} value={value} onChange={onChange} soulFiles={context.soulFiles} />
+    case 'switch':
+      return <Switch label={def.key} help={def.help} checked={value === 'true'} onChange={(on) => onChange(on ? 'true' : '')} />
     case 'secret':
+      if (value === CLEAR_SECRET) {
+        return (
+          <Field label={def.key} help="The stored value is removed when you save.">
+            {() => <Button small onClick={() => onChange('')}>Keep the stored {def.key}</Button>}
+          </Field>
+        )
+      }
       return (
-        <TextField
+        <Field
           label={def.key}
           help={`${def.help || ''} ${stored ? 'A value is stored; leave blank to keep it.' : ''}`.trim()}
-          type="password"
-          autoComplete="new-password"
-          value={value}
-          placeholder={stored ? '•••••••• (stored)' : def.placeholder}
-          onChange={onChange}
-        />
+        >
+          {(id) => (
+            <>
+              <input
+                id={id}
+                className="input"
+                type="password"
+                autoComplete="new-password"
+                autoCapitalize="off"
+                spellCheck={false}
+                value={value}
+                placeholder={stored ? '•••••••• (stored)' : def.placeholder}
+                onChange={(e) => onChange(e.target.value)}
+              />
+              {stored && !def.required && !value ? (
+                <button type="button" className="link small" onClick={() => onChange(CLEAR_SECRET)}>
+                  Remove the stored {def.key}
+                </button>
+              ) : null}
+            </>
+          )}
+        </Field>
       )
     default:
       return (

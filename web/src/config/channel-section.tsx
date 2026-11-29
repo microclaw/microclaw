@@ -32,22 +32,42 @@ export function ChannelSection({ def, channel, update, context }: {
     update((d) => ({ ...d, channels: { ...d.channels, [def.name]: { ...d.channels[def.name], ...changes, dirty: true } } }))
   const patchAccount = (index: number, changes: Partial<AccountDraft>) =>
     patch({ accounts: channel.accounts.map((a, i) => (i === index ? { ...a, ...changes } : a)) })
-  const addAccount = () =>
+  const named = def.accounts === 'named'
+  const addAccount = () => {
+    const used = new Set(channel.accounts.map((a) => a.id.trim()))
+    let n = channel.accounts.length + 1
+    const stem = named ? 'bridge' : 'bot'
+    while (used.has(`${stem}${n}`)) n += 1
+    patch({ accounts: [...channel.accounts, { id: `${stem}${n}`, values: {}, original: {}, stored: {} }] })
+  }
+  // Removing a stored account deletes its key from the file on save.
+  const removeAccount = (index: number) => {
+    const account = channel.accounts[index]
     patch({
-      accounts: [
-        ...channel.accounts,
-        { id: `bot${channel.accounts.length + 1}`, values: {}, stored: {} },
-      ],
+      accounts: channel.accounts.filter((_, i) => i !== index),
+      removedAccounts: account.storedId ? [...channel.removedAccounts, account.storedId] : channel.removedAccounts,
     })
+  }
 
   return (
-    <Disclosure title={def.title} meta={<StateBadge on={channel.enabled} />} testId={`channel-${def.name}`}>
-      <Switch
-        label="Enabled"
-        help={`channels.${def.name}.enabled`}
-        checked={channel.enabled}
-        onChange={(enabled) => patch({ enabled, enabledTouched: true })}
-      />
+    <Disclosure
+      title={def.title}
+      meta={
+        <>
+          {def.tier === 'experimental' ? <Badge tone="warn">experimental</Badge> : null}
+          <StateBadge on={named ? channel.enabled && channel.accounts.length > 0 : channel.enabled} />
+        </>
+      }
+      testId={`channel-${def.name}`}
+    >
+      {named ? null : (
+        <Switch
+          label="Enabled"
+          help={`channels.${def.name}.enabled`}
+          checked={channel.enabled}
+          onChange={(enabled) => patch({ enabled, enabledTouched: true })}
+        />
+      )}
       <Steps steps={def.steps} hint={def.hint} />
 
       {def.fields.length > 0 ? (
@@ -67,7 +87,7 @@ export function ChannelSection({ def, channel, update, context }: {
 
       {def.accountFields ? (
         <>
-          {channel.accounts.length > 1 ? (
+          {!named && channel.accounts.length > 1 ? (
             <SelectField
               label="default_account"
               help="Account used when a message does not name one."
@@ -80,16 +100,30 @@ export function ChannelSection({ def, channel, update, context }: {
             <div className="subcard" key={index} data-testid={`account-${def.name}-${index}`}>
               <div className="row between">
                 <strong>Account {index + 1}</strong>
-                {account.id === channel.defaultAccount ? <Badge>default</Badge> : null}
+                <span className="row">
+                  {!named && account.id === channel.defaultAccount ? <Badge>default</Badge> : null}
+                  {named || channel.accounts.length > 1 ? (
+                    <Button small variant="ghost" onClick={() => removeAccount(index)} aria-label={`Remove account ${account.id || index + 1}`}>
+                      Remove
+                    </Button>
+                  ) : null}
+                </span>
               </div>
+              {named ? (
+                <p className="muted small" data-testid="webhook-inbound">
+                  Inbound: <code>POST {`/api/v1/channels/${def.name}/${account.id.trim() || '<name>'}/messages`}</code>
+                </p>
+              ) : null}
               <div className="grid">
                 <TextField
-                  label="account id"
-                  help={`Key under channels.${def.name}.accounts.`}
+                  label={named ? 'account name' : 'account id'}
+                  help={named
+                    ? `Key under channels.${def.name}.accounts and part of the inbound URL. Letters, digits, - and _.`
+                    : `Key under channels.${def.name}.accounts.`}
                   value={account.id}
                   onChange={(id) => {
-                    // A lone account stays the default when it is renamed.
-                    if (channel.accounts.length === 1) patch({ defaultAccount: id.trim() || 'main', accounts: [{ ...account, id }] })
+                    // A lone bot account stays the default when it is renamed.
+                    if (!named && channel.accounts.length === 1) patch({ defaultAccount: id.trim() || 'main', accounts: [{ ...account, id }] })
                     else patchAccount(index, { id })
                   }}
                 />
@@ -107,7 +141,7 @@ export function ChannelSection({ def, channel, update, context }: {
             </div>
           ))}
           {channel.accounts.length < MAX_ACCOUNTS ? (
-            <Button small onClick={addAccount}>Add account</Button>
+            <Button small onClick={addAccount}>{named && channel.accounts.length === 0 ? 'Add a webhook account' : 'Add account'}</Button>
           ) : null}
         </>
       ) : null}
