@@ -85,6 +85,12 @@ pub(crate) fn telegram_topic_routing_key() -> &'static str {
     "TELEGRAM_TOPIC_ROUTING"
 }
 
+/// Wizard-only field: the operator password, written to the database
+/// (hashed) on save and never to the config file.
+pub(crate) fn web_password_key() -> &'static str {
+    "WEB_PASSWORD"
+}
+
 pub(crate) fn web_hooks_token_key() -> &'static str {
     "WEB_HOOKS_TOKEN"
 }

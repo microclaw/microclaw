@@ -106,8 +106,9 @@ enum MainCommand {
     Audit(AuditCommand),
     /// Re-embed active memories (requires `sqlite-vec` feature)
     Reembed,
-    /// Upgrade MicroClaw to latest release
-    Upgrade,
+    /// Upgrade MicroClaw: install the latest release, or check / migrate /
+    /// roll back this installation's config and data
+    Upgrade(UpgradeCommand),
     /// Show version
     Version,
 }
@@ -226,6 +227,32 @@ struct SetupCommand {
 }
 
 #[derive(Debug, Args)]
+#[command(after_help = "\x1b[1mExamples:\x1b[22m\n  \
+    microclaw upgrade --dry-run          # what would change here? (exit 0 nothing, 1 action needed, 2 cannot upgrade)\n  \
+    microclaw upgrade --migrate          # back up, then rewrite the config and migrate the database\n  \
+    microclaw upgrade --rollback         # restore the newest backup\n  \
+    microclaw upgrade                    # download and install the latest release")]
+struct UpgradeCommand {
+    /// Report what upgrading to this version changes for the current config
+    /// and data directory, without changing anything
+    #[arg(long, conflicts_with_all = ["migrate", "rollback", "list_backups"])]
+    dry_run: bool,
+    /// Take a backup, apply the mechanical config fixes and run the database
+    /// migrations
+    #[arg(long, conflicts_with_all = ["rollback", "list_backups"])]
+    migrate: bool,
+    /// Restore the newest backup from <data_dir>/backups, or the named one
+    #[arg(long, value_name = "BACKUP", num_args = 0..=1, default_missing_value = "")]
+    rollback: Option<String>,
+    /// List the backups in <data_dir>/backups
+    #[arg(long)]
+    list_backups: bool,
+    /// Print the dry-run report as JSON
+    #[arg(long, requires = "dry_run")]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
 struct WebCommand {
     #[command(subcommand)]
     action: Option<WebAction>,
@@ -270,6 +297,122 @@ enum WebAction {
 
 fn print_version() {
     println!("microclaw {VERSION}");
+}
+
+/// `microclaw upgrade --dry-run | --migrate | --rollback | --list-backups`.
+/// Returns the process exit code.
+fn handle_upgrade_data_cli(cmd: &UpgradeCommand) -> i32 {
+    use microclaw_server::upgrade;
+    if cmd.dry_run {
+        return match upgrade::dry_run() {
+            Ok(report) => {
+                if cmd.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "exit_code": report.exit_code(),
+                            "report": report,
+                        }))
+                        .unwrap_or_default()
+                    );
+                } else {
+                    print!("{}", report.render());
+                }
+                report.exit_code()
+            }
+            Err(e) => {
+                eprintln!("upgrade check failed: {e}");
+                2
+            }
+        };
+    }
+    if cmd.list_backups {
+        let listed = Config::resolve_config_path()
+            .ok()
+            .flatten()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| serde_yaml::from_str::<Config>(&text).ok())
+            .map(|config| upgrade::list_backups(&config.data_root_dir()))
+            .unwrap_or_default();
+        if listed.is_empty() {
+            println!("No backups found.");
+        }
+        for backup in listed.iter().rev() {
+            println!(
+                "{}  (schema v{}, MicroClaw {} -> {}; {})",
+                backup.name(),
+                backup.manifest.schema_from,
+                backup.manifest.app_from,
+                backup.manifest.app_to,
+                backup.manifest.reason
+            );
+        }
+        return 0;
+    }
+    if let Some(name) = &cmd.rollback {
+        let name = Some(name.as_str()).filter(|n| !n.is_empty());
+        return match upgrade::rollback(name) {
+            Ok(outcome) => {
+                println!("Restored backup {}:", outcome.backup.name());
+                for path in &outcome.restored {
+                    println!("  {path}");
+                }
+                if outcome.will_migrate_again {
+                    println!(
+                        "The restored data is at schema v{} (MicroClaw {}). This binary ({}) migrates it again at the next start.",
+                        outcome.backup.manifest.schema_from,
+                        outcome.backup.manifest.app_from,
+                        upgrade::APP_VERSION
+                    );
+                    println!(
+                        "To keep running MicroClaw {}, install it before starting:\n  {}",
+                        outcome.backup.manifest.app_from, outcome.install_command
+                    );
+                }
+                0
+            }
+            Err(e) => {
+                eprintln!("rollback failed: {e}");
+                2
+            }
+        };
+    }
+    // --migrate
+    match upgrade::migrate() {
+        Ok(outcome) => {
+            match &outcome.backup {
+                Some(backup) => println!("Backup: {}", backup.dir.display()),
+                None => println!("Backup: not needed (nothing to change)"),
+            }
+            for change in &outcome.config_changes {
+                println!("Config: {change}");
+            }
+            match outcome.schema_from {
+                Some(from) if from < outcome.schema_to => {
+                    println!(
+                        "Database: migrated schema v{from} -> v{}",
+                        outcome.schema_to
+                    )
+                }
+                Some(from) => println!("Database: schema v{from} (current)"),
+                None => println!("Database: none yet"),
+            }
+            let code = outcome.remaining.exit_code();
+            if code == 0 {
+                println!(
+                    "Done: nothing left to do. Roll back with `microclaw upgrade --rollback`."
+                );
+            } else {
+                println!("\nStill open after the automatic part:\n");
+                print!("{}", outcome.remaining.render());
+            }
+            code
+        }
+        Err(e) => {
+            eprintln!("upgrade failed: {e}");
+            2
+        }
+    }
 }
 
 fn handle_upgrade_cli() -> anyhow::Result<()> {
@@ -323,6 +466,17 @@ fn handle_upgrade_cli() -> anyhow::Result<()> {
         println!("Upgrade started in the background. Wait a few seconds, then re-run `microclaw version` to verify.");
     } else {
         println!("Upgrade completed. Re-run `microclaw version` to verify.");
+        // The binary on disk is the new one now: let it look at this
+        // installation and say what the new version changes.
+        if let Ok(exe) = std::env::current_exe() {
+            let mut check = ProcessCommand::new(exe);
+            check.args(["upgrade", "--dry-run"]);
+            if let Ok(config) = std::env::var("MICROCLAW_CONFIG") {
+                check.env("MICROCLAW_CONFIG", config);
+            }
+            println!();
+            let _ = check.status();
+        }
     }
     Ok(())
 }
@@ -459,142 +613,6 @@ fn handle_web_cli(action: Option<WebAction>) -> anyhow::Result<()> {
         println!("Generated password: {normalized}");
     }
     Ok(())
-}
-
-fn move_path(src: &Path, dst: &Path) -> std::io::Result<()> {
-    if std::fs::rename(src, dst).is_ok() {
-        return Ok(());
-    }
-
-    if src.is_dir() {
-        std::fs::create_dir_all(dst)?;
-        for entry in std::fs::read_dir(src)? {
-            let entry = entry?;
-            let child_src = entry.path();
-            let child_dst = dst.join(entry.file_name());
-            move_path(&child_src, &child_dst)?;
-        }
-        std::fs::remove_dir_all(src)?;
-    } else {
-        if let Some(parent) = dst.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::copy(src, dst)?;
-        std::fs::remove_file(src)?;
-    }
-
-    Ok(())
-}
-
-fn is_legacy_runtime_entry(name: &str) -> bool {
-    matches!(name, "groups" | "logs" | "uploads" | "hooks_state.json")
-}
-
-fn cleanup_stale_runtime_working_dir(data_root: &Path, runtime_dir: &Path) {
-    let runtime_working_dir = runtime_dir.join("working_dir");
-    if !runtime_working_dir.is_dir() {
-        return;
-    }
-    let root_working_dir = data_root.join("working_dir");
-    if !root_working_dir.exists() {
-        return;
-    }
-    let is_empty = std::fs::read_dir(&runtime_working_dir)
-        .map(|mut it| it.next().is_none())
-        .unwrap_or(false);
-    if is_empty {
-        if let Err(e) = std::fs::remove_dir(&runtime_working_dir) {
-            tracing::warn!(
-                "Failed to remove stale runtime working_dir '{}': {}",
-                runtime_working_dir.display(),
-                e
-            );
-        } else {
-            tracing::info!(
-                "Removed stale empty runtime working_dir '{}'",
-                runtime_working_dir.display()
-            );
-        }
-    }
-}
-
-fn migrate_legacy_runtime_layout(data_root: &Path, runtime_dir: &Path) {
-    cleanup_stale_runtime_working_dir(data_root, runtime_dir);
-
-    let entries = match std::fs::read_dir(data_root) {
-        Ok(entries) => entries,
-        Err(_) => return,
-    };
-
-    let mut runtime_dir_ready = false;
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name_str) = name.to_str() else {
-            continue;
-        };
-        if !is_legacy_runtime_entry(name_str) {
-            continue;
-        }
-        let src = entry.path();
-        let dst = runtime_dir.join(name_str);
-        if dst.exists() {
-            continue;
-        }
-        if !runtime_dir_ready {
-            if std::fs::create_dir_all(runtime_dir).is_err() {
-                return;
-            }
-            runtime_dir_ready = true;
-        }
-        if let Err(e) = move_path(&src, &dst) {
-            tracing::warn!(
-                "Failed to migrate legacy data '{}' -> '{}': {}",
-                src.display(),
-                dst.display(),
-                e
-            );
-        } else {
-            tracing::info!(
-                "Migrated legacy runtime data '{}' -> '{}'",
-                src.display(),
-                dst.display()
-            );
-        }
-    }
-}
-
-fn migrate_legacy_skills_dir(legacy_dir: &Path, preferred_dir: &Path) {
-    if legacy_dir == preferred_dir || !legacy_dir.exists() {
-        return;
-    }
-    if std::fs::create_dir_all(preferred_dir).is_err() {
-        return;
-    }
-    let entries = match std::fs::read_dir(legacy_dir) {
-        Ok(entries) => entries,
-        Err(_) => return,
-    };
-    for entry in entries.flatten() {
-        let src = entry.path();
-        let dst = preferred_dir.join(entry.file_name());
-        if dst.exists() {
-            continue;
-        }
-        if let Err(e) = move_path(&src, &dst) {
-            tracing::warn!(
-                "Failed to migrate legacy skills '{}' -> '{}': {}",
-                src.display(),
-                dst.display(),
-                e
-            );
-        } else {
-            tracing::info!(
-                "Migrated legacy skill '{}' -> '{}'",
-                src.display(),
-                dst.display()
-            );
-        }
-    }
 }
 
 fn apply_config_override(path: Option<&PathBuf>) -> anyhow::Result<()> {
@@ -840,7 +858,10 @@ async fn main() -> anyhow::Result<()> {
         Some(MainCommand::Reembed) => {
             return reembed_memories().await;
         }
-        Some(MainCommand::Upgrade) => {
+        Some(MainCommand::Upgrade(cmd)) => {
+            if cmd.dry_run || cmd.migrate || cmd.rollback.is_some() || cmd.list_backups {
+                std::process::exit(handle_upgrade_data_cli(&cmd));
+            }
             handle_upgrade_cli()?;
             return Ok(());
         }
@@ -876,9 +897,6 @@ async fn main() -> anyhow::Result<()> {
     let data_root_dir = config.data_root_dir();
     let runtime_data_dir = config.runtime_data_dir();
     let skills_data_dir = config.skills_data_dir();
-    let legacy_skills_dir = data_root_dir.join("skills");
-    migrate_legacy_runtime_layout(&data_root_dir, Path::new(&runtime_data_dir));
-    migrate_legacy_skills_dir(&legacy_skills_dir, Path::new(&skills_data_dir));
 
     if std::env::var("MICROCLAW_GATEWAY").is_ok() {
         logging::init_logging(&runtime_data_dir, config.observability.as_ref())?;
@@ -888,7 +906,21 @@ async fn main() -> anyhow::Result<()> {
 
     builtin_skills::ensure_builtin_skills(Path::new(&skills_data_dir))?;
 
+    // Before any schema migration: snapshot the database and the config.
+    match microclaw_server::upgrade::backup_before_startup_migration(&config) {
+        Ok(Some(backup)) => info!(
+            "Upgrade backup written to {} (restore with `microclaw upgrade --rollback`)",
+            backup.dir.display()
+        ),
+        Ok(None) => {}
+        Err(e) => {
+            return Err(anyhow::anyhow!(
+                "refusing to migrate the database without a backup: {e}"
+            ))
+        }
+    }
     let db = db::Database::new(&runtime_data_dir)?;
+    db.record_app_version(VERSION)?;
     info!("Database initialized");
 
     let memory_manager = memory::MemoryManager::new(&runtime_data_dir);
@@ -963,32 +995,16 @@ async fn main() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_config_override, migrate_legacy_runtime_layout, Cli, MainCommand};
+    use super::{apply_config_override, Cli, MainCommand, UpgradeCommand};
     use clap::Parser;
     use microclaw_server::config::Config;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     fn unique_temp_dir() -> std::path::PathBuf {
         let dir =
             std::env::temp_dir().join(format!("microclaw-main-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("create temp test dir");
         dir
-    }
-
-    #[test]
-    fn migrate_legacy_runtime_layout_keeps_working_dir_at_data_root() {
-        let root = unique_temp_dir();
-        let runtime_dir = root.join("runtime");
-        let working_dir = root.join("working_dir");
-        std::fs::create_dir_all(&working_dir).expect("create working_dir");
-
-        migrate_legacy_runtime_layout(&root, Path::new(&runtime_dir));
-
-        assert!(working_dir.exists());
-        assert!(!runtime_dir.join("working_dir").exists());
-        assert!(!runtime_dir.exists());
-
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1032,76 +1048,6 @@ mod tests {
     }
 
     #[test]
-    fn migrate_legacy_runtime_layout_does_not_create_runtime_dir_when_no_entries() {
-        let root = unique_temp_dir();
-        let runtime_dir = root.join("runtime");
-
-        migrate_legacy_runtime_layout(&root, Path::new(&runtime_dir));
-
-        assert!(!runtime_dir.exists());
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn migrate_legacy_runtime_layout_keeps_souls_at_data_root() {
-        let root = unique_temp_dir();
-        let runtime_dir = root.join("runtime");
-        let souls_dir = root.join("souls");
-        std::fs::create_dir_all(&souls_dir).expect("create souls dir");
-        std::fs::write(souls_dir.join("bot.md"), "soul").expect("write soul file");
-
-        migrate_legacy_runtime_layout(&root, Path::new(&runtime_dir));
-
-        assert!(souls_dir.exists());
-        assert!(souls_dir.join("bot.md").exists());
-        assert!(!runtime_dir.join("souls").exists());
-
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn migrate_legacy_runtime_layout_only_migrates_whitelisted_entries() {
-        let root = unique_temp_dir();
-        let runtime_dir = root.join("runtime");
-        let groups_dir = root.join("groups");
-        let souls_dir = root.join("souls");
-        std::fs::create_dir_all(&groups_dir).expect("create groups dir");
-        std::fs::create_dir_all(&souls_dir).expect("create souls dir");
-        std::fs::write(groups_dir.join("AGENTS.md"), "g").expect("write groups file");
-        std::fs::write(souls_dir.join("bot.md"), "soul").expect("write soul file");
-        std::fs::write(root.join("microclaw.db"), "db").expect("write db file");
-
-        migrate_legacy_runtime_layout(&root, Path::new(&runtime_dir));
-
-        assert!(root.join("microclaw.db").exists());
-        assert!(!groups_dir.exists());
-        assert!(!runtime_dir.join("microclaw.db").exists());
-        assert!(runtime_dir.join("groups").join("AGENTS.md").exists());
-        assert!(souls_dir.exists());
-        assert!(souls_dir.join("bot.md").exists());
-        assert!(!runtime_dir.join("souls").exists());
-
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn migrate_legacy_runtime_layout_removes_empty_runtime_working_dir() {
-        let root = unique_temp_dir();
-        let runtime_dir = root.join("runtime");
-        let runtime_working_dir = runtime_dir.join("working_dir");
-        let root_working_dir = root.join("working_dir");
-        std::fs::create_dir_all(&runtime_working_dir).expect("create runtime/working_dir");
-        std::fs::create_dir_all(&root_working_dir).expect("create root working_dir");
-
-        migrate_legacy_runtime_layout(&root, Path::new(&runtime_dir));
-
-        assert!(!runtime_working_dir.exists());
-        assert!(root_working_dir.exists());
-
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
     fn runtime_config_keeps_resolved_skills_dir_after_data_dir_swap() {
         let root = unique_temp_dir();
         let mut config: Config = serde_yaml::from_str("{}").expect("default config from yaml");
@@ -1121,7 +1067,41 @@ mod tests {
     #[test]
     fn cli_parses_upgrade_command() {
         let cli = Cli::parse_from(["microclaw", "upgrade"]);
-        assert!(matches!(cli.command, Some(MainCommand::Upgrade)));
+        assert!(matches!(
+            cli.command,
+            Some(MainCommand::Upgrade(UpgradeCommand {
+                dry_run: false,
+                migrate: false,
+                rollback: None,
+                list_backups: false,
+                json: false,
+            }))
+        ));
+        for (args, check) in [
+            (
+                vec!["microclaw", "upgrade", "--dry-run", "--json"],
+                (|c: &UpgradeCommand| c.dry_run && c.json) as fn(&UpgradeCommand) -> bool,
+            ),
+            (vec!["microclaw", "upgrade", "--migrate"], |c| c.migrate),
+            (vec!["microclaw", "upgrade", "--rollback"], |c| {
+                c.rollback.as_deref() == Some("")
+            }),
+            (
+                vec![
+                    "microclaw",
+                    "upgrade",
+                    "--rollback",
+                    "20261129T000000Z-0.31.0-to-1.0.0",
+                ],
+                |c| c.rollback.as_deref() == Some("20261129T000000Z-0.31.0-to-1.0.0"),
+            ),
+        ] {
+            match Cli::parse_from(args.clone()).command {
+                Some(MainCommand::Upgrade(cmd)) => assert!(check(&cmd), "{args:?}"),
+                other => panic!("{args:?} parsed as {other:?}"),
+            }
+        }
+        assert!(Cli::try_parse_from(["microclaw", "upgrade", "--dry-run", "--migrate"]).is_err());
     }
 
     #[test]

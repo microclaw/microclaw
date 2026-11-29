@@ -1,11 +1,10 @@
 // Every backend path the Web UI talks to lives here, and nowhere else.
 //
-// The Server routes move under `/api/v1` in a later 1.0 step: change
-// `API_PREFIX` (and any builder whose shape changes) and nothing else in the
-// UI needs to know. Do not write a literal "/api/..." string outside this
-// file.
+// The Server serves its operator API under `/api/v1` (route map:
+// docs/operations/api-v1-route-map.md). Do not write a literal "/api/..."
+// string outside this file.
 
-export const API_PREFIX = '/api'
+export const API_PREFIX = '/api/v1'
 
 function q(params: Record<string, string | number | undefined | null>): string {
   const search = new URLSearchParams()
@@ -48,11 +47,11 @@ export const paths = {
   // --- sessions and chat --------------------------------------------------
   sessions: () => `${API_PREFIX}/sessions`,
   history: (sessionKey: string, limit = 200) =>
-    `${API_PREFIX}/history${q({ session_key: sessionKey, limit })}`,
-  resetSession: () => `${API_PREFIX}/reset`,
-  deleteSession: () => `${API_PREFIX}/delete_session`,
-  sendStream: () => `${API_PREFIX}/send_stream`,
-  stream: (runId: string) => `${API_PREFIX}/stream${q({ run_id: runId })}`,
+    `${API_PREFIX}/sessions/history${q({ session_key: sessionKey, limit })}`,
+  resetSession: () => `${API_PREFIX}/sessions/reset`,
+  deleteSession: () => `${API_PREFIX}/sessions/delete`,
+  sendStream: () => `${API_PREFIX}/chat/stream`,
+  stream: (runId: string) => `${API_PREFIX}/runs/${seg(runId)}/events`,
   runCancel: (runId: string) => `${API_PREFIX}/runs/${seg(runId)}/cancel`,
 
   // --- scheduled tasks ----------------------------------------------------

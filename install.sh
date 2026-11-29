@@ -3,7 +3,13 @@ set -euo pipefail
 
 REPO="${MICROCLAW_REPO:-microclaw/microclaw}"
 BIN_NAME="microclaw"
-API_URL="https://api.github.com/repos/${REPO}/releases/latest"
+# MICROCLAW_VERSION=0.31.0 installs that release instead of the latest one
+# (used to go back after `microclaw upgrade --rollback`).
+if [ -n "${MICROCLAW_VERSION:-}" ]; then
+  API_URL="https://api.github.com/repos/${REPO}/releases/tags/v${MICROCLAW_VERSION#v}"
+else
+  API_URL="https://api.github.com/repos/${REPO}/releases/latest"
+fi
 SKIP_RUN="${MICROCLAW_INSTALL_SKIP_RUN:-0}"
 
 log() {

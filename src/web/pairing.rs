@@ -1,8 +1,8 @@
 //! Server device pairing for local MicroClaw clients.
 //!
 //! An operator mints a short-lived, single-use pairing code (Web console
-//! Access tab or `POST /api/pairing/codes`). A client claims it once
-//! with `POST /api/pairing/claim` and receives a device token that it then
+//! Access tab or `POST /api/v1/pairing/codes`). A client claims it once
+//! with `POST /api/v1/pairing/claim` and receives a device token that it then
 //! presents as a Bearer token exactly like an API key. Device tokens carry
 //! `operator.read` + `operator.write` only, are stored hashed in
 //! `paired_devices`, and can be revoked at any time from the console.
@@ -411,7 +411,7 @@ mod tests {
             .clone()
             .oneshot(req(
                 "POST",
-                "/api/pairing/codes",
+                "/api/v1/pairing/codes",
                 Some(admin),
                 Some(r#"{"label":"Laptop","expires_minutes":5}"#.into()),
             ))
@@ -428,7 +428,7 @@ mod tests {
             .clone()
             .oneshot(req(
                 "POST",
-                "/api/pairing/claim",
+                "/api/v1/pairing/claim",
                 None,
                 Some(
                     json!({"code": code, "device_name": "Everett's Mac", "platform": "macOS"})
@@ -472,7 +472,7 @@ mod tests {
         // The device token authenticates as device:<id> with read+write.
         let resp = app
             .clone()
-            .oneshot(req("GET", "/api/pairing/whoami", Some(&token), None))
+            .oneshot(req("GET", "/api/v1/pairing/whoami", Some(&token), None))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
@@ -486,7 +486,7 @@ mod tests {
             .clone()
             .oneshot(req(
                 "POST",
-                "/api/send_stream",
+                "/api/v1/chat/stream",
                 Some(&token),
                 Some(r#"{"session_key":"work:s1","sender_name":"Mac","message":"hi"}"#.into()),
             ))
@@ -501,7 +501,7 @@ mod tests {
             .clone()
             .oneshot(req(
                 "GET",
-                &format!("/api/stream?run_id={run_id}"),
+                &format!("/api/v1/runs/{run_id}/events"),
                 Some(&token),
                 None,
             ))
@@ -514,7 +514,7 @@ mod tests {
         assert!(String::from_utf8_lossy(&bytes).contains("event: done"));
 
         // But it is not an operator: no admin surface.
-        for uri in ["/api/auth/api_keys", "/api/pairing/devices"] {
+        for uri in ["/api/v1/auth/api_keys", "/api/v1/pairing/devices"] {
             let resp = app
                 .clone()
                 .oneshot(req("GET", uri, Some(&token), None))
@@ -526,7 +526,7 @@ mod tests {
             .clone()
             .oneshot(req(
                 "POST",
-                "/api/pairing/codes",
+                "/api/v1/pairing/codes",
                 Some(&token),
                 Some("{}".into()),
             ))
@@ -537,7 +537,12 @@ mod tests {
         // Operators see it listed, then revoke it.
         let resp = app
             .clone()
-            .oneshot(req("GET", "/api/pairing/devices", Some("mk_admin"), None))
+            .oneshot(req(
+                "GET",
+                "/api/v1/pairing/devices",
+                Some("mk_admin"),
+                None,
+            ))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
@@ -554,7 +559,7 @@ mod tests {
             .clone()
             .oneshot(req(
                 "DELETE",
-                &format!("/api/pairing/devices/{row_id}"),
+                &format!("/api/v1/pairing/devices/{row_id}"),
                 Some("mk_admin"),
                 None,
             ))
@@ -565,7 +570,7 @@ mod tests {
 
         let resp = app
             .clone()
-            .oneshot(req("GET", "/api/pairing/whoami", Some(&token), None))
+            .oneshot(req("GET", "/api/v1/pairing/whoami", Some(&token), None))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
@@ -573,7 +578,7 @@ mod tests {
             .clone()
             .oneshot(req(
                 "POST",
-                "/api/send_stream",
+                "/api/v1/chat/stream",
                 Some(&token),
                 Some(r#"{"session_key":"work:s1","message":"hi"}"#.into()),
             ))
@@ -607,7 +612,7 @@ mod tests {
             .clone()
             .oneshot(req(
                 "POST",
-                "/api/pairing/claim",
+                "/api/v1/pairing/claim",
                 None,
                 Some(r#"{"code":"ABCDEFGH","device_name":"   "}"#.into()),
             ))
@@ -648,7 +653,7 @@ mod tests {
         let resp = app
             .oneshot(req(
                 "POST",
-                "/api/pairing/codes",
+                "/api/v1/pairing/codes",
                 Some("mk_writer"),
                 Some("{}".into()),
             ))
@@ -682,7 +687,7 @@ mod tests {
             .clone()
             .oneshot(req(
                 "POST",
-                "/api/send_stream",
+                "/api/v1/chat/stream",
                 Some(&token_a),
                 Some(format!(
                     r#"{{"session_key":"{session_key}","sender_name":"a","message":"slow"}}"#
@@ -702,7 +707,7 @@ mod tests {
             .clone()
             .oneshot(req(
                 "POST",
-                &format!("/api/runs/{run_id}/cancel"),
+                &format!("/api/v1/runs/{run_id}/cancel"),
                 Some(&token_b),
                 None,
             ))
@@ -711,7 +716,12 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
         let resp = app
             .clone()
-            .oneshot(req("POST", "/api/runs/nope/cancel", Some(&token_a), None))
+            .oneshot(req(
+                "POST",
+                "/api/v1/runs/nope/cancel",
+                Some(&token_a),
+                None,
+            ))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
@@ -721,7 +731,7 @@ mod tests {
             .clone()
             .oneshot(req(
                 "POST",
-                &format!("/api/runs/{run_id}/cancel"),
+                &format!("/api/v1/runs/{run_id}/cancel"),
                 Some(&token_a),
                 None,
             ))
@@ -745,7 +755,7 @@ mod tests {
             .clone()
             .oneshot(req(
                 "GET",
-                &format!("/api/stream?run_id={run_id}"),
+                &format!("/api/v1/runs/{run_id}/events"),
                 Some(&token_a),
                 None,
             ))
@@ -761,7 +771,7 @@ mod tests {
         let resp = app
             .oneshot(req(
                 "POST",
-                &format!("/api/runs/{run_id}/cancel"),
+                &format!("/api/v1/runs/{run_id}/cancel"),
                 Some(&token_a),
                 None,
             ))

@@ -10,14 +10,12 @@ Use this when you want CI jobs, webhook handlers, or cron scripts to trigger Mic
 
 ## Endpoints
 
-- `POST /hooks/agent`
-- `POST /api/hooks/agent` (alias)
-- `POST /hooks/wake`
-- `POST /api/hooks/wake` (alias)
+- `POST /api/v1/hooks/agent`
+- `POST /api/v1/hooks/wake`
 
 ## Hook Authentication
 
-`/hooks/*` endpoints use a dedicated token from `channels.web.hooks_token`.
+`/api/v1/hooks/*` endpoints use a dedicated token from `channels.web.hooks_token`.
 
 Accepted auth headers:
 
@@ -42,7 +40,7 @@ channels:
 - If enabled, `hooks_allowed_session_key_prefixes` can restrict allowed values.
 - If request `sessionKey` is missing, MicroClaw uses `hooks_default_session_key`.
 
-## `POST /hooks/agent`
+## `POST /api/v1/hooks/agent`
 
 OpenClaw-style payload shape is supported:
 
@@ -60,9 +58,9 @@ Behavior:
 - `name` is optional and used as sender fallback.
 - accepted requests start an async run and return `run_id`.
 
-Use `GET /api/stream?run_id=<id>` to consume events.
+Use `GET /api/v1/runs/<id>/events` to consume events.
 
-## `POST /hooks/wake`
+## `POST /api/v1/hooks/wake`
 
 Payload:
 
@@ -81,14 +79,14 @@ Payload:
 ## Examples
 
 ```bash
-curl -sS http://127.0.0.1:10961/hooks/agent \
+curl -sS http://127.0.0.1:10961/api/v1/hooks/agent \
   -H "Authorization: Bearer $MICROCLAW_HOOKS_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"message":"Summarize inbox","name":"Email"}'
 ```
 
 ```bash
-curl -sS http://127.0.0.1:10961/hooks/wake \
+curl -sS http://127.0.0.1:10961/api/v1/hooks/wake \
   -H "Authorization: Bearer $MICROCLAW_HOOKS_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"text":"New email received","mode":"next-heartbeat"}'

@@ -4,9 +4,9 @@ For architecture and extension design, see [architecture.md](./architecture.md).
 
 ## Endpoints
 
-- `GET /api/metrics`: current counters/gauges snapshot.
-- `GET /api/metrics/summary`: SLO-oriented summary contract plus derived reliability summary.
-- `GET /api/metrics/history?minutes=1440&limit=2000`: persisted timeline from SQLite.
+- `GET /api/v1/metrics`: current counters/gauges snapshot.
+- `GET /api/v1/metrics/summary`: SLO-oriented summary contract plus derived reliability summary.
+- `GET /api/v1/metrics/history?minutes=1440&limit=2000`: persisted timeline from SQLite.
 
 ## Fields
 
@@ -26,9 +26,9 @@ For architecture and extension design, see [architecture.md](./architecture.md).
 - `mcp_circuit_open_rejections`
 - `active_sessions`
 
-## SLO Contract (`/api/metrics/summary`)
+## SLO Contract (`/api/v1/metrics/summary`)
 
-`/api/metrics/summary` returns an explicit SLO block:
+`/api/v1/metrics/summary` returns an explicit SLO block:
 
 - `slo.request_success_rate`:
   - `value` from `request_ok / (request_ok + request_error)` over current process lifetime
@@ -74,10 +74,10 @@ channels:
 
 ## Typical Queries
 
-- Traffic last 24h: `/api/metrics/history?minutes=1440`
-- High-load short window: `/api/metrics/history?minutes=60&limit=3600`
+- Traffic last 24h: `/api/v1/metrics/history?minutes=1440`
+- High-load short window: `/api/v1/metrics/history?minutes=60&limit=3600`
 
-`/api/metrics/summary` derived fields:
+`/api/v1/metrics/summary` derived fields:
 - `summary.mcp_rejections_total`
 - `summary.mcp_rejection_ratio`
 

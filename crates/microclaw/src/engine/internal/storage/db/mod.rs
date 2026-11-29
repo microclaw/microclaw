@@ -51,6 +51,10 @@ impl Database {
         });
 
         let conn = Connection::open(db_path)?;
+        // Refuse before touching anything: a data directory older than the
+        // migration baseline, or written by a newer release, must not be
+        // half-migrated or silently relabelled.
+        check_openable(schema_state_of(&conn)?)?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
 
         conn.execute_batch(
@@ -302,6 +306,154 @@ impl Database {
         Ok(Database {
             conn: Mutex::new(conn),
         })
+    }
+}
+
+/// What a database file contains, read without changing it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaState {
+    /// No MicroClaw tables: a new database.
+    Fresh,
+    /// MicroClaw tables at this schema version (0 = predates versioning).
+    Version(i64),
+}
+
+/// Why this binary will not open a database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SchemaRefusal {
+    /// Older than the migration baseline.
+    BelowBaseline { found: i64 },
+    /// Written by a newer release.
+    Newer { found: i64 },
+}
+
+/// Schema version this binary writes.
+pub const fn schema_version_current() -> i64 {
+    SCHEMA_VERSION_CURRENT
+}
+
+/// Oldest schema version this binary upgrades from, and the release that
+/// wrote it.
+pub const fn schema_baseline() -> (i64, &'static str) {
+    (SCHEMA_VERSION_BASELINE, SCHEMA_BASELINE_RELEASE)
+}
+
+/// `(version, what it changes)` for every migration after the baseline.
+pub fn schema_migration_notes() -> &'static [(i64, &'static str)] {
+    MIGRATION_NOTES
+}
+
+fn schema_state_of(conn: &Connection) -> Result<SchemaState, MicroClawError> {
+    let tables: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master
+         WHERE type='table' AND name IN ('chats', 'messages', 'db_meta')",
+        [],
+        |row| row.get(0),
+    )?;
+    if tables == 0 {
+        return Ok(SchemaState::Fresh);
+    }
+    let has_meta: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='db_meta'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_meta == 0 {
+        return Ok(SchemaState::Version(0));
+    }
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM db_meta WHERE key = 'schema_version'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(SchemaState::Version(
+        raw.and_then(|s| s.parse::<i64>().ok()).unwrap_or(0),
+    ))
+}
+
+/// Whether this binary can open a database in `state`.
+pub fn schema_refusal(state: SchemaState) -> Option<SchemaRefusal> {
+    match state {
+        SchemaState::Fresh => None,
+        SchemaState::Version(found) if found < SCHEMA_VERSION_BASELINE => {
+            Some(SchemaRefusal::BelowBaseline { found })
+        }
+        SchemaState::Version(found) if found > SCHEMA_VERSION_CURRENT => {
+            Some(SchemaRefusal::Newer { found })
+        }
+        SchemaState::Version(_) => None,
+    }
+}
+
+fn check_openable(state: SchemaState) -> Result<(), MicroClawError> {
+    match schema_refusal(state) {
+        None => Ok(()),
+        Some(SchemaRefusal::BelowBaseline { found }) => Err(MicroClawError::Config(format!(
+            "this data directory has database schema v{found}, older than the v{SCHEMA_VERSION_BASELINE} \
+             that MicroClaw {SCHEMA_BASELINE_RELEASE} wrote. Upgrades to this version start from \
+             {SCHEMA_BASELINE_RELEASE}: install MicroClaw {SCHEMA_BASELINE_RELEASE}, start it once so it \
+             migrates the data, then upgrade again. Nothing was changed. \
+             See https://microclaw.org/docs/upgrade-1.0#below-baseline"
+        ))),
+        Some(SchemaRefusal::Newer { found }) => Err(MicroClawError::Config(format!(
+            "this data directory has database schema v{found}, newer than the v{SCHEMA_VERSION_CURRENT} \
+             this binary understands. It was written by a newer MicroClaw; install that version, \
+             or restore a backup with `microclaw upgrade --rollback`. Nothing was changed."
+        ))),
+    }
+}
+
+impl Database {
+    /// Read the schema state of `<data_dir>/microclaw.db` without creating,
+    /// migrating or locking it for writes. `None` when the file is absent.
+    pub fn peek_schema_state(data_dir: &str) -> Result<Option<SchemaState>, MicroClawError> {
+        Self::peek_schema_state_of_file(&Path::new(data_dir).join("microclaw.db"))
+    }
+
+    /// [`Self::peek_schema_state`] for an explicit database file.
+    pub fn peek_schema_state_of_file(path: &Path) -> Result<Option<SchemaState>, MicroClawError> {
+        if !path.exists() {
+            return Ok(None);
+        }
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )?;
+        Ok(Some(schema_state_of(&conn)?))
+    }
+
+    /// Write a consistent copy of `<data_dir>/microclaw.db` to `dest` with
+    /// `VACUUM INTO`: safe on a live WAL database, and the copy is a single
+    /// file with no `-wal`/`-shm` companions.
+    pub fn backup_database_file(data_dir: &str, dest: &Path) -> Result<(), MicroClawError> {
+        let src = Path::new(data_dir).join("microclaw.db");
+        let conn = Connection::open(&src)?;
+        conn.execute("VACUUM INTO ?1", params![dest.to_string_lossy()])?;
+        Ok(())
+    }
+
+    /// Record which release last opened this database (`db_meta.app_version`).
+    pub fn record_app_version(&self, version: &str) -> Result<(), MicroClawError> {
+        self.lock_conn().execute(
+            "INSERT INTO db_meta(key, value) VALUES('app_version', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![version],
+        )?;
+        Ok(())
+    }
+
+    /// Release that last opened a database file, if it recorded one.
+    pub fn peek_app_version_of_file(path: &Path) -> Option<String> {
+        let conn =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+        conn.query_row(
+            "SELECT value FROM db_meta WHERE key = 'app_version'",
+            [],
+            |row| row.get(0),
+        )
+        .ok()
     }
 }
 

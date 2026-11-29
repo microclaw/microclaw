@@ -39,7 +39,10 @@ fn minimal_config() -> Config {
         override_timezone: None,
         timezone: "UTC".into(),
         allowed_groups: vec![],
+        version: None,
         control_chat_ids: vec![],
+        task_failure_fallback_chat_id: None,
+        upgrade_backup_keep: 3,
         max_session_messages: 40,
         diff_max_lines: 120,
         file_diffs_in_chat: true,
@@ -319,4 +322,19 @@ fn test_yaml_empty_string_fields() {
     assert_eq!(config.telegram_bot_token, "");
     assert_eq!(config.bot_username, "");
     assert_eq!(config.api_key, "");
+}
+
+#[test]
+fn example_config_has_version_and_only_known_keys() {
+    let text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("microclaw.config.example.yaml"),
+    )
+    .unwrap();
+    let raw: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
+    assert_eq!(
+        microclaw_server::config::config_file_version(&raw),
+        Ok(Some(microclaw_server::config::CONFIG_VERSION_CURRENT))
+    );
+    let issues = microclaw_server::config::config_key_issues(&raw);
+    assert!(issues.is_empty(), "{issues:?}");
 }

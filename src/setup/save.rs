@@ -65,6 +65,32 @@ pub(crate) fn create_config_backup(path: &Path) -> Result<Option<String>, MicroC
     Ok(Some(backup_path.display().to_string()))
 }
 
+/// Store the wizard's Web operator password, if one was entered: hashed, in
+/// the database of the data directory the saved config points at. Existing
+/// Web sessions are revoked. Returns whether a password was written.
+pub(crate) fn apply_web_password(
+    config_path: &Path,
+    values: &HashMap<String, String>,
+) -> Result<bool, MicroClawError> {
+    let password = values
+        .get(web_password_key())
+        .map(|v| v.trim())
+        .unwrap_or_default();
+    if password.is_empty() {
+        return Ok(false);
+    }
+    if password.len() < 8 {
+        return Err(MicroClawError::Config(
+            "Web operator password must be at least 8 characters".into(),
+        ));
+    }
+    let config = crate::config::Config::load_from_path_for_headless(config_path)?;
+    let db = crate::db::Database::new(&config.runtime_data_dir())?;
+    db.upsert_auth_password_hash(&crate::web::hash_operator_password(password))?;
+    db.revoke_all_auth_sessions()?;
+    Ok(true)
+}
+
 pub(crate) fn save_config_yaml(
     path: &Path,
     values: &HashMap<String, String>,
@@ -483,6 +509,7 @@ pub(crate) fn save_config_yaml(
 
     let mut yaml = String::new();
     yaml.push_str("# MicroClaw configuration\n\n");
+    yaml.push_str("# Config format version (1 = MicroClaw 1.x).\nversion: 1\n\n");
     yaml.push_str(
         "# Channel settings (set `enabled: false` to keep credentials without activating the channel)\n",
     );
@@ -1121,7 +1148,9 @@ pub(crate) fn try_save(
         &format!("Saving (3/3): writing {}", display_path),
         move || {
             let p = &save_path;
-            save_config_yaml(p, &values)
+            let backup = save_config_yaml(p, &values)?;
+            apply_web_password(p, &values)?;
+            Ok(backup)
         },
     ) {
         Ok(v) => v,
@@ -1158,7 +1187,9 @@ pub(crate) fn try_save_skip_online(
         &format!("Saving (2/2): writing {}", display_path),
         move || {
             let p = &save_path;
-            save_config_yaml(p, &values)
+            let backup = save_config_yaml(p, &values)?;
+            apply_web_password(p, &values)?;
+            Ok(backup)
         },
     ) {
         Ok(v) => v,
@@ -1420,5 +1451,43 @@ mod tests {
         assert!(!s.contains("    webhook_path:"));
 
         let _ = fs::remove_file(&yaml_path);
+    }
+}
+
+#[cfg(test)]
+mod web_password_tests {
+    use super::*;
+
+    #[test]
+    fn wizard_password_is_stored_hashed_in_the_database_not_in_the_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("microclaw.config.yaml");
+        let data = dir.path().join("data");
+        std::fs::write(
+            &config,
+            format!(
+                "version: 1\nllm_provider: ollama\ndata_dir: \"{}\"\nchannels:\n  web:\n    enabled: true\n",
+                data.display().to_string().replace('\\', "/")
+            ),
+        )
+        .unwrap();
+        let mut values = HashMap::new();
+        assert!(!apply_web_password(&config, &values).unwrap());
+        values.insert(web_password_key().to_string(), "short".to_string());
+        assert!(apply_web_password(&config, &values).is_err());
+        values.insert(
+            web_password_key().to_string(),
+            "wizard-passw0rd".to_string(),
+        );
+        assert!(apply_web_password(&config, &values).unwrap());
+
+        let loaded = crate::config::Config::load_from_path_for_headless(&config).unwrap();
+        let db = crate::db::Database::new(&loaded.runtime_data_dir()).unwrap();
+        let hash = db.get_auth_password_hash().unwrap().unwrap();
+        assert!(!hash.contains("wizard-passw0rd"));
+        assert!(!crate::web::is_default_password_hash(&hash));
+        assert!(!std::fs::read_to_string(&config)
+            .unwrap()
+            .contains("wizard-passw0rd"));
     }
 }

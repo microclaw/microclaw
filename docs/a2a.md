@@ -4,8 +4,8 @@ MicroClaw now supports a lightweight agent-to-agent HTTP flow for instance-to-in
 
 ## What it provides
 
-- A discoverable agent card at `/.well-known/agent.json` and `/api/a2a/agent-card`
-- An authenticated inbound message endpoint at `/api/a2a/message`
+- A discoverable agent card at `/.well-known/agent.json` and `/api/v1/a2a/agent-card`
+- An authenticated inbound message endpoint at `/api/v1/a2a/message`
 - Two built-in tools:
   - `a2a_list_peers`
   - `a2a_send`
@@ -53,7 +53,7 @@ Use a2a_send to ask peer `worker` to summarize the current repository layout.
 
 ## Request shape
 
-`POST /api/a2a/message` accepts:
+`POST /api/v1/a2a/message` accepts:
 
 ```json
 {

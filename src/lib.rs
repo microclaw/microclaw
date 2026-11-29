@@ -8,7 +8,9 @@ pub mod outbox;
 pub mod runtime;
 pub mod scheduler;
 pub mod setup;
+pub mod task_notify;
 pub mod tls;
+pub mod upgrade;
 pub mod web;
 
 pub use microclaw::engine::{

@@ -20,7 +20,7 @@ System page shows the config self-check):
 - **supervised-loop restart counters** — a loop restarting repeatedly is a signal,
   not noise.
 
-The web `GET /api/governance` snapshot carries the same data for dashboards and
+The web `GET /api/v1/governance` snapshot carries the same data for dashboards and
 automation (scope: read).
 
 ## Webhook alerts (opt-in, off by default)

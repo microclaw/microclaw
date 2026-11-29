@@ -126,7 +126,65 @@ fn cron_human_hint(cron_expr: &str) -> Option<String> {
     None
 }
 
+/// Validate a schedule and compute its first run (UTC, RFC 3339). Shared by
+/// the `schedule_task` tool and the task HTTP API so both accept exactly the
+/// same schedules.
+pub fn first_run_for_schedule(
+    schedule_type: &str,
+    schedule_value: &str,
+    tz_name: &str,
+) -> Result<String, String> {
+    let next_run = match schedule_type {
+        "cron" => compute_next_run(schedule_value, tz_name)?,
+        "once" => {
+            // Validate and normalize to UTC for consistent SQLite string comparison.
+            let mut dt_utc = parse_once_schedule_value(schedule_value, tz_name)?;
+            let now = Utc::now();
+            if dt_utc <= now {
+                let lag = now - dt_utc;
+                // Tolerate small scheduling races (e.g. model picks current minute :00 and
+                // tool executes a few seconds later) by shifting to the next minute.
+                if lag <= chrono::Duration::seconds(59) {
+                    dt_utc += chrono::Duration::minutes(1);
+                } else {
+                    return Err("One-time schedule timestamp must be in the future".into());
+                }
+            }
+            dt_utc.to_rfc3339()
+        }
+        "random" => match crate::engine::schedule_lifecycle::parse_duration_range(schedule_value) {
+            Ok((min, max)) => crate::engine::schedule_lifecycle::sample_random_next(
+                Utc::now(),
+                min,
+                max,
+                crate::engine::schedule_lifecycle::random_unit(),
+            )
+            .to_rfc3339(),
+            Err(e) => return Err(e),
+        },
+        _ => return Err("schedule_type must be 'cron', 'once', or 'random'".into()),
+    };
+    Ok(next_run)
+}
+
 // --- schedule_task ---
+
+/// Whether a `schedule_task` input asks for a direct-exec task (a shell
+/// command run on schedule without an LLM call). Such a request is gated
+/// like an interactive `bash` call: see `ToolRegistry::execute_with_auth`.
+pub fn exec_command_of(input: &serde_json::Value) -> Option<&str> {
+    let kind = input.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+    let command = input
+        .get("command")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|c| !c.is_empty());
+    match kind {
+        "exec" => Some(command.unwrap_or("")),
+        "" => command,
+        _ => None,
+    }
+}
 
 pub struct ScheduleTaskTool {
     registry: Arc<ChannelRegistry>,
@@ -157,7 +215,7 @@ impl Tool for ScheduleTaskTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "schedule_task".into(),
-            description: "Schedule a recurring or one-time task. For recurring tasks, provide a 6-field cron expression (sec min hour dom month dow). For one-time tasks, provide an ISO 8601 timestamp. The bot will execute the prompt at the scheduled time and send the result to this chat.".into(),
+            description: "Schedule a recurring or one-time task. For recurring tasks, provide a 6-field cron expression (sec min hour dom month dow). For one-time tasks, provide an ISO 8601 timestamp. The bot will execute the prompt at the scheduled time and send the result to this chat. Set kind='exec' with a `command` to run a shell command on schedule instead and post its output without any LLM call (0 tokens); that is approved like a bash call when the task is created.".into(),
             input_schema: schema_object(
                 json!({
                     "chat_id": {
@@ -166,7 +224,16 @@ impl Tool for ScheduleTaskTool {
                     },
                     "prompt": {
                         "type": "string",
-                        "description": "The prompt/instruction to execute at the scheduled time"
+                        "description": "The prompt/instruction to execute at the scheduled time (kind 'agent', the default)"
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["agent", "exec"],
+                        "description": "'agent' (default): run `prompt` through the model. 'exec': run `command` in the sandboxed shell and post its output, without calling the model."
+                    },
+                    "command": {
+                        "type": "string",
+                        "description": "Shell command for kind 'exec' (e.g. 'df -h /'). Runs in the chat working directory under the same sandbox and policies as the bash tool."
                     },
                     "schedule_type": {
                         "type": "string",
@@ -197,7 +264,7 @@ impl Tool for ScheduleTaskTool {
                         "items": {"type": "object"}
                     }
                 }),
-                &["chat_id", "prompt", "schedule_type", "schedule_value"],
+                &["chat_id", "schedule_type", "schedule_value"],
             ),
         }
     }
@@ -215,10 +282,40 @@ impl Tool for ScheduleTaskTool {
         {
             return ToolResult::error(e);
         }
-        let prompt = match input.get("prompt").and_then(|v| v.as_str()) {
-            Some(p) => p,
-            None => return ToolResult::error("Missing required parameter: prompt".into()),
+        let kind = match input.get("kind").and_then(|v| v.as_str()) {
+            None | Some("") if exec_command_of(&input).is_some() => {
+                crate::engine::internal::storage::db::TASK_KIND_EXEC
+            }
+            None | Some("") | Some("agent") => {
+                crate::engine::internal::storage::db::TASK_KIND_AGENT
+            }
+            Some("exec") => crate::engine::internal::storage::db::TASK_KIND_EXEC,
+            Some(other) => {
+                return ToolResult::error(format!("kind must be 'agent' or 'exec', got '{other}'"))
+            }
         };
+        let is_exec = kind == crate::engine::internal::storage::db::TASK_KIND_EXEC;
+        let prompt = if is_exec {
+            match exec_command_of(&input).filter(|c| !c.is_empty()) {
+                Some(command) => command,
+                None => {
+                    return ToolResult::error(
+                        "Missing required parameter: command (kind 'exec')".into(),
+                    )
+                }
+            }
+        } else {
+            match input.get("prompt").and_then(|v| v.as_str()) {
+                Some(p) if !p.trim().is_empty() => p,
+                _ => return ToolResult::error("Missing required parameter: prompt".into()),
+            }
+        };
+        if is_exec && input.get("exit_criteria").is_some_and(|v| !v.is_null()) {
+            return ToolResult::error(
+                "exit_criteria applies to agent tasks; an exec task succeeds when its command exits 0"
+                    .into(),
+            );
+        }
         let schedule_type = match input.get("schedule_type").and_then(|v| v.as_str()) {
             Some(t) => t,
             None => return ToolResult::error("Missing required parameter: schedule_type".into()),
@@ -232,49 +329,9 @@ impl Tool for ScheduleTaskTool {
             .and_then(|v| v.as_str())
             .unwrap_or(&self.default_timezone);
 
-        let next_run = match schedule_type {
-            "cron" => match compute_next_run(schedule_value, tz_name) {
-                Ok(nr) => nr,
-                Err(e) => return ToolResult::error(e),
-            },
-            "once" => {
-                // Validate and normalize to UTC for consistent SQLite string comparison.
-                let mut dt_utc = match parse_once_schedule_value(schedule_value, tz_name) {
-                    Ok(dt) => dt,
-                    Err(e) => return ToolResult::error(e),
-                };
-                let now = Utc::now();
-                if dt_utc <= now {
-                    let lag = now - dt_utc;
-                    // Tolerate small scheduling races (e.g. model picks current minute :00 and
-                    // tool executes a few seconds later) by shifting to the next minute.
-                    if lag <= chrono::Duration::seconds(59) {
-                        dt_utc += chrono::Duration::minutes(1);
-                    } else {
-                        return ToolResult::error(
-                            "One-time schedule timestamp must be in the future".into(),
-                        );
-                    }
-                }
-                dt_utc.to_rfc3339()
-            }
-            "random" => {
-                match crate::engine::schedule_lifecycle::parse_duration_range(schedule_value) {
-                    Ok((min, max)) => crate::engine::schedule_lifecycle::sample_random_next(
-                        Utc::now(),
-                        min,
-                        max,
-                        crate::engine::schedule_lifecycle::random_unit(),
-                    )
-                    .to_rfc3339(),
-                    Err(e) => return ToolResult::error(e),
-                }
-            }
-            _ => {
-                return ToolResult::error(
-                    "schedule_type must be 'cron', 'once', or 'random'".into(),
-                )
-            }
+        let next_run = match first_run_for_schedule(schedule_type, schedule_value, tz_name) {
+            Ok(next_run) => next_run,
+            Err(e) => return ToolResult::error(e),
         };
 
         let max_runs = match input.get("max_runs") {
@@ -324,7 +381,8 @@ impl Tool for ScheduleTaskTool {
         let next_run_owned = next_run.clone();
         let not_after_owned = not_after.clone();
         match call_blocking(self.db.clone(), move |db| {
-            db.create_scheduled_task_lifecycle(
+            db.create_scheduled_task_of_kind(
+                kind,
                 chat_id,
                 &prompt_owned,
                 &schedule_type_owned,
@@ -346,6 +404,11 @@ impl Tool for ScheduleTaskTool {
                 };
                 let mut message =
                     format!("Task #{id} scheduled (tz: {tz_name}). Next run: {next_run}");
+                if is_exec {
+                    message.push_str(
+                        "\nKind: exec — the command runs in the sandboxed shell and its output is posted without an LLM call.",
+                    );
+                }
                 if schedule_type == "random" {
                     message.push_str(&format!(
                         "\nSpontaneous cadence: fires at a random moment within {schedule_value} after each run."

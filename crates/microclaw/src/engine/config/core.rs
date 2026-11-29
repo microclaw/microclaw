@@ -427,11 +427,26 @@ pub struct Config {
     pub override_timezone: Option<String>,
     #[serde(default = "default_timezone", skip_serializing)]
     pub timezone: String,
+    /// Config format version: `1` for a 1.0 config, absent for a 0.31-style
+    /// file (see `config::versioning`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
     #[serde(default = "default_control_chat_ids")]
     pub control_chat_ids: Vec<i64>,
+    /// Chat that receives scheduled-task failure notices when the task's own
+    /// chat cannot be reached. Defaults to the first `control_chat_ids` entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_failure_fallback_chat_id: Option<i64>,
+    /// How many automatic pre-upgrade backups to keep in
+    /// `<data_dir>/backups/` (the newest N; at least 1).
+    #[serde(default = "default_upgrade_backup_keep")]
+    pub upgrade_backup_keep: usize,
     #[serde(default)]
     pub discord_bot_token: Option<String>,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "crate::engine::config_persistence::deserialize_u64_id_list"
+    )]
     pub discord_allowed_channels: Vec<u64>,
     #[serde(default)]
     pub discord_no_mention: bool,
@@ -1083,7 +1098,10 @@ impl Config {
             override_timezone: None,
             timezone: "UTC".into(),
             allowed_groups: vec![],
+            version: None,
             control_chat_ids: vec![],
+            task_failure_fallback_chat_id: None,
+            upgrade_backup_keep: default_upgrade_backup_keep(),
             max_session_messages: 40,
             diff_max_lines: default_diff_max_lines(),
             file_diffs_in_chat: default_file_diffs_in_chat(),
@@ -1408,30 +1426,11 @@ impl Config {
         let path_str = path.to_string_lossy().to_string();
         let content = std::fs::read_to_string(path)
             .map_err(|e| MicroClawError::Config(format!("Failed to read {path_str}: {e}")))?;
+        // Unknown, removed and renamed keys are errors: a key that is
+        // silently ignored is a setting the operator believes is in effect.
         if let Ok(raw) = serde_yaml::from_str::<serde_yaml::Value>(&content) {
-            if let Some(map) = raw.as_mapping() {
-                let old_top_level = map
-                    .get(serde_yaml::Value::String("web_auth_token".to_string()))
-                    .is_some();
-                let old_channel_level = map
-                    .get(serde_yaml::Value::String("channels".to_string()))
-                    .and_then(|v| v.as_mapping())
-                    .and_then(|channels| channels.get(serde_yaml::Value::String("web".to_string())))
-                    .and_then(|v| v.as_mapping())
-                    .map(|web| {
-                        web.contains_key(serde_yaml::Value::String("auth_token".to_string()))
-                    })
-                    .unwrap_or(false);
-                if old_top_level || old_channel_level {
-                    warn!(
-                        "Deprecated web auth token config detected in {}. \
-`web_auth_token` / `channels.web.auth_token` are ignored; migrate to operator password + API keys.",
-                        path_str
-                    );
-                }
-                for warning in unknown_top_level_key_warnings(map) {
-                    warn!("{warning} (in {path_str})");
-                }
+            if let Some(message) = super::versioning::config_key_error(&path_str, &raw) {
+                return Err(MicroClawError::Config(message));
             }
         }
         let mut config: Config = serde_yaml::from_str(&content)
@@ -1474,9 +1473,6 @@ impl Config {
                     *existing = merge_provider_profile(preset.clone(), existing.clone());
                 })
                 .or_insert(preset);
-        }
-        for channel_cfg in self.channels.values_mut() {
-            migrate_model_override_alias_to_provider_preset(channel_cfg, &self.provider_presets);
         }
 
         self.override_timezone = self
@@ -2260,46 +2256,6 @@ pub(crate) fn normalize_provider_profiles(
         .collect()
 }
 
-pub(crate) fn migrate_model_override_alias_to_provider_preset(
-    value: &mut serde_yaml::Value,
-    known_profiles: &HashMap<String, LlmProviderProfile>,
-) {
-    let Some(map) = value.as_mapping_mut() else {
-        return;
-    };
-
-    let provider_preset_key = serde_yaml::Value::String("provider_preset".to_string());
-    let llm_provider_key = serde_yaml::Value::String("llm_provider".to_string());
-    let model_key = serde_yaml::Value::String("model".to_string());
-
-    let has_provider_override =
-        map.contains_key(&provider_preset_key) || map.contains_key(&llm_provider_key);
-    if !has_provider_override {
-        let maybe_profile_alias = map
-            .get(&model_key)
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(|v| v.to_ascii_lowercase());
-        if let Some(alias) = maybe_profile_alias {
-            if known_profiles.contains_key(&alias) {
-                map.insert(
-                    provider_preset_key.clone(),
-                    serde_yaml::Value::String(alias),
-                );
-                map.remove(&model_key);
-            }
-        }
-    }
-
-    let accounts_key = serde_yaml::Value::String("accounts".to_string());
-    if let Some(accounts) = map.get_mut(&accounts_key).and_then(|v| v.as_mapping_mut()) {
-        for (_, account) in accounts.iter_mut() {
-            migrate_model_override_alias_to_provider_preset(account, known_profiles);
-        }
-    }
-}
-
 pub(crate) fn merge_provider_profile(
     base: LlmProviderProfile,
     override_profile: LlmProviderProfile,
@@ -2346,7 +2302,7 @@ impl ConfigCheckReport {
 }
 
 /// Validate config file content without starting anything: YAML syntax with
-/// line/column, unknown-key warnings with did-you-mean, full schema
+/// line/column, unknown/removed-key errors with did-you-mean, full schema
 /// deserialization (typed enums reject typos), and post-deserialize
 /// normalization/validation. Pure function over the text for testability.
 pub fn check_config_content(path_str: &str, content: &str) -> ConfigCheckReport {
@@ -2361,9 +2317,14 @@ pub fn check_config_content(path_str: &str, content: &str) -> ConfigCheckReport 
         }
     };
 
-    // 2) Unknown top-level keys (serde ignores them silently on load).
-    if let Some(map) = raw.as_mapping() {
-        report.warnings.extend(unknown_top_level_key_warnings(map));
+    // 2) Unknown, removed and renamed keys, top-level and nested. These
+    //    fail the load, so they fail the check.
+    if raw.as_mapping().is_some() {
+        report.errors.extend(
+            super::versioning::config_key_issues(&raw)
+                .iter()
+                .map(|issue| issue.message()),
+        );
     } else {
         report
             .errors
@@ -2502,40 +2463,25 @@ pub(crate) fn known_top_level_config_keys() -> Option<std::collections::BTreeSet
         .collect();
     // Accepted on input but excluded from serialization (skip_serializing[_if])
     // or kept only for backward-compatible deprecation warnings.
-    for k in ["timezone", "override_timezone", "web_auth_token"] {
+    for k in [
+        "override_timezone",
+        "version",
+        "task_failure_fallback_chat_id",
+        "extra_agents_dirs",
+        "extra_skills_dirs",
+        "extra_mcp_configs",
+    ] {
         known.insert(k.to_string());
     }
+    // Still deserialized into the struct (it holds the resolved zone at run
+    // time) but no longer an input key: see `versioning::REMOVED_KEYS`.
+    known.remove("timezone");
     // Sanity guard: a healthy Config has many keys; if we somehow derived only
     // a handful, treat the set as unreliable and skip the check.
     if known.len() < 5 {
         return None;
     }
     Some(known)
-}
-
-/// Soft-validate top-level config keys: serde silently ignores unknown fields,
-/// so a typo like `discrod:` is otherwise invisible. Returns one human-readable
-/// warning per unrecognized key (with a did-you-mean suggestion when close).
-/// Does not fail the load.
-pub(crate) fn unknown_top_level_key_warnings(map: &serde_yaml::Mapping) -> Vec<String> {
-    let Some(known) = known_top_level_config_keys() else {
-        return Vec::new();
-    };
-    let candidates: Vec<String> = known.iter().cloned().collect();
-    let mut warnings = Vec::new();
-    for key in map.keys() {
-        let Some(name) = key.as_str() else { continue };
-        if known.contains(name) {
-            continue;
-        }
-        match suggest_closest(name, &candidates) {
-            Some(best) => warnings.push(format!(
-                "Unknown config key `{name}` (ignored) — did you mean `{best}`?"
-            )),
-            None => warnings.push(format!("Unknown config key `{name}` (ignored).")),
-        }
-    }
-    warnings
 }
 
 /// Extract `(kind, token)` from a serde "unknown variant/field `X`" message.
@@ -2617,19 +2563,19 @@ mod tests {
     }
 
     #[test]
-    fn config_check_warns_on_unknown_key_with_suggestion() {
+    fn config_check_fails_on_unknown_key_with_suggestion() {
         let report = check_config_content(
             "t.yaml",
             "telegram_bot_token: tok\nbot_username: bot\napi_key: key\nmax_tool_iterationz: 5\n",
         );
-        assert!(report.ok(), "unknown keys warn but do not fail the check");
+        assert!(!report.ok(), "an unknown key fails the check");
         assert!(
             report
-                .warnings
+                .errors
                 .iter()
                 .any(|w| w.contains("max_tool_iterationz") && w.contains("max_tool_iterations")),
-            "expected did-you-mean warning, got: {:?}",
-            report.warnings
+            "expected did-you-mean error, got: {:?}",
+            report.errors
         );
         let (enabled, _, provider, _) = report.summary.as_ref().unwrap();
         assert!(enabled.contains(&"telegram"));
@@ -3536,6 +3482,14 @@ discord_allowed_channels: [111, 222]
         assert_eq!(expanded, std::path::PathBuf::from("/absolute/path"));
     }
 
+    /// Messages for the keys of `map` this version does not accept.
+    fn unknown_top_level_key_warnings(map: &serde_yaml::Mapping) -> Vec<String> {
+        config_key_issues(&serde_yaml::Value::Mapping(map.clone()))
+            .iter()
+            .map(|issue| issue.message())
+            .collect()
+    }
+
     #[test]
     fn unknown_top_level_key_is_flagged() {
         let map = mapping_of("definitely_not_a_key: true\napi_key: k\n");
@@ -3567,9 +3521,10 @@ discord_allowed_channels: [111, 222]
     #[test]
     fn known_top_level_keys_produce_no_warnings() {
         // A spread of real keys: plain fields, a nested struct, the flattened
-        // clawhub_* keys, and the skip-serialized timezone fields.
-        let yaml = "api_key: k\ntelegram_bot_token: t\nclawhub_registry: https://x\n\
-timezone: UTC\noverride_timezone: UTC\nsandbox:\n  enabled: false\n";
+        // clawhub_* keys, and the keys that are never serialized.
+        let yaml = "version: 1\napi_key: k\ntelegram_bot_token: t\nclawhub_registry: https://x\n\
+override_timezone: UTC\nsandbox:\n  no_network: true\nextra_skills_dirs: []\n\
+task_failure_fallback_chat_id: 7\n";
         let warnings = unknown_top_level_key_warnings(&mapping_of(yaml));
         assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
     }

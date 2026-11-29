@@ -84,6 +84,7 @@ pub(super) async fn api_a2a_message(
     let result = super::send_and_store_response(
         state.clone(),
         super::SendRequest {
+            interactive_approvals: None,
             session_key: Some(session_key.clone()),
             sender_name: Some(sender_name),
             message,

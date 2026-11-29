@@ -79,8 +79,15 @@ impl SetupApp {
                     secret: false,
                 },
                 Field {
+                    key: web_password_key().into(),
+                    label: "Web operator password (optional; blank keeps the current one)".into(),
+                    value: String::new(),
+                    required: false,
+                    secret: true,
+                },
+                Field {
                     key: web_hooks_token_key().into(),
-                    label: "Web hook token (optional, for /hooks/* auth)".into(),
+                    label: "Web hook token (optional, for /api/v1/hooks/* auth)".into(),
                     value: existing
                         .get(web_hooks_token_key())
                         .cloned()

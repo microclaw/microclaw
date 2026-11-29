@@ -11,6 +11,61 @@ pub struct TaskRunLog {
     pub duration_ms: i64,
     pub success: bool,
     pub result_summary: Option<String>,
+    /// `running` while the run is in flight, then exactly one of
+    /// `succeeded` / `failed`.
+    pub status: String,
+    /// `none` (nothing to send), `pending` (queued in the outbox),
+    /// `delivered` or `delivery_failed`.
+    pub delivery_status: String,
+    /// Outbox delivery the reply was queued as, when it was queued.
+    pub delivery_id: Option<String>,
+    pub error: Option<String>,
+    /// `agent` or `exec`.
+    pub kind: String,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub llm_requests: i64,
+}
+
+/// Task kind: an LLM turn over the stored prompt.
+pub const TASK_KIND_AGENT: &str = "agent";
+/// Task kind: the stored command runs through the shell tool, no LLM call.
+pub const TASK_KIND_EXEC: &str = "exec";
+
+/// Final state of one scheduled run, written by [`Database::finish_task_run`].
+#[derive(Debug, Clone, Default)]
+pub struct TaskRunOutcome {
+    pub success: bool,
+    pub result_summary: Option<String>,
+    pub error: Option<String>,
+    /// `none`, `pending`, `delivered` or `delivery_failed`.
+    pub delivery_status: String,
+    pub delivery_id: Option<String>,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub llm_requests: i64,
+}
+
+/// A run whose queued reply reached a final outbox state.
+#[derive(Debug, Clone)]
+pub struct TaskRunDeliveryChange {
+    pub run_id: i64,
+    pub task_id: i64,
+    pub chat_id: i64,
+    pub delivered: bool,
+    pub last_error: Option<String>,
+}
+
+/// What to tell the chat after a failed run (see [`Database::record_task_failure`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FailureNotice {
+    /// First failure since the task last worked: notify now.
+    First,
+    /// Still failing and the quiet period is over: one notice covering
+    /// `failures` runs since the previous notice.
+    Repeat { failures: i64 },
+    /// Still failing, a notice went out recently: stay quiet.
+    Suppressed,
 }
 
 #[derive(Debug, Clone)]
@@ -35,6 +90,11 @@ pub struct ScheduledTask {
     pub max_runs: Option<i64>,
     /// Retire as `completed` once the next firing would pass this instant.
     pub not_after: Option<String>,
+    /// `agent` (LLM turn over `prompt`) or `exec` (`prompt` is a shell
+    /// command run without an LLM call).
+    pub kind: String,
+    /// Failed runs in a row; 0 after a success.
+    pub consecutive_failures: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -127,11 +187,41 @@ impl Database {
         max_runs: Option<i64>,
         not_after: Option<&str>,
     ) -> Result<i64, MicroClawError> {
+        self.create_scheduled_task_of_kind(
+            TASK_KIND_AGENT,
+            chat_id,
+            prompt,
+            schedule_type,
+            schedule_value,
+            timezone,
+            next_run,
+            exit_criteria,
+            max_runs,
+            not_after,
+        )
+    }
+
+    /// Create a task of `kind` ([`TASK_KIND_AGENT`] or [`TASK_KIND_EXEC`]).
+    /// For an `exec` task `prompt` holds the shell command.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_scheduled_task_of_kind(
+        &self,
+        kind: &str,
+        chat_id: i64,
+        prompt: &str,
+        schedule_type: &str,
+        schedule_value: &str,
+        timezone: &str,
+        next_run: &str,
+        exit_criteria: Option<&str>,
+        max_runs: Option<i64>,
+        not_after: Option<&str>,
+    ) -> Result<i64, MicroClawError> {
         let conn = self.lock_conn();
         let now = chrono::Utc::now().to_rfc3339();
         conn.execute(
-            "INSERT INTO scheduled_tasks (chat_id, prompt, schedule_type, schedule_value, timezone, next_run, status, created_at, exit_criteria, max_runs, not_after)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7, ?8, ?9, ?10)",
+            "INSERT INTO scheduled_tasks (chat_id, prompt, schedule_type, schedule_value, timezone, next_run, status, created_at, exit_criteria, max_runs, not_after, kind)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7, ?8, ?9, ?10, ?11)",
             params![
                 chat_id,
                 prompt,
@@ -142,7 +232,8 @@ impl Database {
                 now,
                 exit_criteria,
                 max_runs,
-                not_after
+                not_after,
+                kind
             ],
         )?;
         Ok(conn.last_insert_rowid())
@@ -151,7 +242,7 @@ impl Database {
     pub fn get_due_tasks(&self, now: &str) -> Result<Vec<ScheduledTask>, MicroClawError> {
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(
-            "SELECT id, chat_id, prompt, schedule_type, schedule_value, timezone, next_run, last_run, status, created_at, exit_criteria, run_count, max_runs, not_after
+            "SELECT id, chat_id, prompt, schedule_type, schedule_value, timezone, next_run, last_run, status, created_at, exit_criteria, run_count, max_runs, not_after, kind, consecutive_failures
              FROM scheduled_tasks
              WHERE status = 'active' AND next_run <= ?1",
         )?;
@@ -172,6 +263,8 @@ impl Database {
                     run_count: row.get(11)?,
                     max_runs: row.get(12)?,
                     not_after: row.get(13)?,
+                    kind: row.get(14)?,
+                    consecutive_failures: row.get(15)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -181,7 +274,7 @@ impl Database {
     pub fn get_tasks_for_chat(&self, chat_id: i64) -> Result<Vec<ScheduledTask>, MicroClawError> {
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(
-            "SELECT id, chat_id, prompt, schedule_type, schedule_value, timezone, next_run, last_run, status, created_at, exit_criteria, run_count, max_runs, not_after
+            "SELECT id, chat_id, prompt, schedule_type, schedule_value, timezone, next_run, last_run, status, created_at, exit_criteria, run_count, max_runs, not_after, kind, consecutive_failures
              FROM scheduled_tasks
              WHERE chat_id = ?1 AND status IN ('active', 'paused')
              ORDER BY id",
@@ -203,6 +296,8 @@ impl Database {
                     run_count: row.get(11)?,
                     max_runs: row.get(12)?,
                     not_after: row.get(13)?,
+                    kind: row.get(14)?,
+                    consecutive_failures: row.get(15)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -218,7 +313,7 @@ impl Database {
     ) -> Result<Vec<ScheduledTask>, MicroClawError> {
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(
-            "SELECT id, chat_id, prompt, schedule_type, schedule_value, timezone, next_run, last_run, status, created_at, exit_criteria, run_count, max_runs, not_after
+            "SELECT id, chat_id, prompt, schedule_type, schedule_value, timezone, next_run, last_run, status, created_at, exit_criteria, run_count, max_runs, not_after, kind, consecutive_failures
              FROM scheduled_tasks
              WHERE (?1 IS NULL OR status = ?1)
              ORDER BY id DESC
@@ -241,6 +336,8 @@ impl Database {
                     run_count: row.get(11)?,
                     max_runs: row.get(12)?,
                     not_after: row.get(13)?,
+                    kind: row.get(14)?,
+                    consecutive_failures: row.get(15)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -250,7 +347,7 @@ impl Database {
     pub fn get_task_by_id(&self, task_id: i64) -> Result<Option<ScheduledTask>, MicroClawError> {
         let conn = self.lock_conn();
         let result = conn.query_row(
-            "SELECT id, chat_id, prompt, schedule_type, schedule_value, timezone, next_run, last_run, status, created_at, exit_criteria, run_count, max_runs, not_after
+            "SELECT id, chat_id, prompt, schedule_type, schedule_value, timezone, next_run, last_run, status, created_at, exit_criteria, run_count, max_runs, not_after, kind, consecutive_failures
              FROM scheduled_tasks
              WHERE id = ?1",
             params![task_id],
@@ -270,6 +367,8 @@ impl Database {
                     run_count: row.get(11)?,
                     max_runs: row.get(12)?,
                     not_after: row.get(13)?,
+                    kind: row.get(14)?,
+                    consecutive_failures: row.get(15)?,
                 })
             },
         );
@@ -288,7 +387,7 @@ impl Database {
     ) -> Result<Option<ScheduledTask>, MicroClawError> {
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(
-            "SELECT id, chat_id, prompt, schedule_type, schedule_value, timezone, next_run, last_run, status, created_at, exit_criteria, run_count, max_runs, not_after
+            "SELECT id, chat_id, prompt, schedule_type, schedule_value, timezone, next_run, last_run, status, created_at, exit_criteria, run_count, max_runs, not_after, kind, consecutive_failures
              FROM scheduled_tasks WHERE id = ?1",
         )?;
         let task = stmt
@@ -308,6 +407,8 @@ impl Database {
                     run_count: row.get(11)?,
                     max_runs: row.get(12)?,
                     not_after: row.get(13)?,
+                    kind: row.get(14)?,
+                    consecutive_failures: row.get(15)?,
                 })
             })?
             .next()
@@ -421,8 +522,8 @@ impl Database {
     ) -> Result<i64, MicroClawError> {
         let conn = self.lock_conn();
         conn.execute(
-            "INSERT INTO task_run_logs (task_id, chat_id, started_at, finished_at, duration_ms, success, result_summary)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO task_run_logs (task_id, chat_id, started_at, finished_at, duration_ms, success, result_summary, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 task_id,
                 chat_id,
@@ -431,6 +532,7 @@ impl Database {
                 duration_ms,
                 success as i32,
                 result_summary,
+                if success { "succeeded" } else { "failed" },
             ],
         )?;
         Ok(conn.last_insert_rowid())
@@ -443,7 +545,8 @@ impl Database {
     ) -> Result<Vec<TaskRunLog>, MicroClawError> {
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(
-            "SELECT id, task_id, chat_id, started_at, finished_at, duration_ms, success, result_summary
+            "SELECT id, task_id, chat_id, started_at, finished_at, duration_ms, success, result_summary,
+                    status, delivery_status, delivery_id, error, kind, input_tokens, output_tokens, llm_requests
              FROM task_run_logs
              WHERE task_id = ?1
              ORDER BY id DESC
@@ -460,6 +563,14 @@ impl Database {
                     duration_ms: row.get(5)?,
                     success: row.get::<_, i32>(6)? != 0,
                     result_summary: row.get(7)?,
+                    status: row.get(8)?,
+                    delivery_status: row.get(9)?,
+                    delivery_id: row.get(10)?,
+                    error: row.get(11)?,
+                    kind: row.get(12)?,
+                    input_tokens: row.get(13)?,
+                    output_tokens: row.get(14)?,
+                    llm_requests: row.get(15)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -657,7 +768,7 @@ impl Database {
         let tx = conn.unchecked_transaction()?;
 
         let mut stmt = tx.prepare(
-            "SELECT id, chat_id, prompt, schedule_type, schedule_value, timezone, next_run, last_run, status, created_at, exit_criteria, run_count, max_runs, not_after
+            "SELECT id, chat_id, prompt, schedule_type, schedule_value, timezone, next_run, last_run, status, created_at, exit_criteria, run_count, max_runs, not_after, kind, consecutive_failures
              FROM scheduled_tasks
              WHERE status = 'active' AND next_run <= ?1
              ORDER BY next_run ASC, id ASC
@@ -680,6 +791,8 @@ impl Database {
                     run_count: row.get(11)?,
                     max_runs: row.get(12)?,
                     not_after: row.get(13)?,
+                    kind: row.get(14)?,
+                    consecutive_failures: row.get(15)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -702,6 +815,352 @@ impl Database {
 
         tx.commit()?;
         Ok(claimed)
+    }
+}
+
+/// Minimum quiet time between two failure notices for one task.
+pub const FAILURE_NOTICE_INTERVAL_SECS: i64 = 3600;
+
+impl Database {
+    /// Open a run record in state `running`. Every scheduled run starts here
+    /// so a crash mid-run leaves a row that startup recovery can close.
+    pub fn start_task_run(
+        &self,
+        task_id: i64,
+        chat_id: i64,
+        kind: &str,
+        started_at: &str,
+    ) -> Result<i64, MicroClawError> {
+        let conn = self.lock_conn();
+        conn.execute(
+            "INSERT INTO task_run_logs
+                (task_id, chat_id, started_at, finished_at, duration_ms, success, status, kind)
+             VALUES (?1, ?2, ?3, ?3, 0, 0, 'running', ?4)",
+            params![task_id, chat_id, started_at, kind],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// Close a run with its one final state. Only a `running` row is
+    /// updated, so a run can never be finished twice.
+    pub fn finish_task_run(
+        &self,
+        run_id: i64,
+        finished_at: &str,
+        duration_ms: i64,
+        outcome: &TaskRunOutcome,
+    ) -> Result<bool, MicroClawError> {
+        let conn = self.lock_conn();
+        let delivery_status = if outcome.delivery_status.is_empty() {
+            "none"
+        } else {
+            outcome.delivery_status.as_str()
+        };
+        let changed = conn.execute(
+            "UPDATE task_run_logs
+                SET finished_at = ?2, duration_ms = ?3, success = ?4, result_summary = ?5,
+                    status = ?6, error = ?7, delivery_status = ?8, delivery_id = ?9,
+                    input_tokens = ?10, output_tokens = ?11, llm_requests = ?12
+              WHERE id = ?1 AND status = 'running'",
+            params![
+                run_id,
+                finished_at,
+                duration_ms,
+                outcome.success as i32,
+                outcome.result_summary,
+                if outcome.success {
+                    "succeeded"
+                } else {
+                    "failed"
+                },
+                outcome.error,
+                delivery_status,
+                outcome.delivery_id,
+                outcome.input_tokens,
+                outcome.output_tokens,
+                outcome.llm_requests,
+            ],
+        )?;
+        Ok(changed == 1)
+    }
+
+    pub fn get_task_run(&self, run_id: i64) -> Result<Option<TaskRunLog>, MicroClawError> {
+        let conn = self.lock_conn();
+        conn.query_row(
+            "SELECT id, task_id, chat_id, started_at, finished_at, duration_ms, success, result_summary,
+                    status, delivery_status, delivery_id, error, kind, input_tokens, output_tokens, llm_requests
+             FROM task_run_logs WHERE id = ?1",
+            params![run_id],
+            |row| {
+                Ok(TaskRunLog {
+                    id: row.get(0)?,
+                    task_id: row.get(1)?,
+                    chat_id: row.get(2)?,
+                    started_at: row.get(3)?,
+                    finished_at: row.get(4)?,
+                    duration_ms: row.get(5)?,
+                    success: row.get::<_, i32>(6)? != 0,
+                    result_summary: row.get(7)?,
+                    status: row.get(8)?,
+                    delivery_status: row.get(9)?,
+                    delivery_id: row.get(10)?,
+                    error: row.get(11)?,
+                    kind: row.get(12)?,
+                    input_tokens: row.get(13)?,
+                    output_tokens: row.get(14)?,
+                    llm_requests: row.get(15)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    /// Close runs a previous process left `running` (crash or restart
+    /// mid-run) as `failed`, and return them so the caller can notify.
+    pub fn recover_interrupted_task_runs(
+        &self,
+        now: &str,
+    ) -> Result<Vec<TaskRunLog>, MicroClawError> {
+        let ids: Vec<i64> = {
+            let conn = self.lock_conn();
+            let mut stmt =
+                conn.prepare("SELECT id FROM task_run_logs WHERE status = 'running' ORDER BY id")?;
+            let ids = stmt
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            conn.execute(
+                "UPDATE task_run_logs
+                    SET status = 'failed', success = 0, finished_at = ?1,
+                        error = 'interrupted: the server stopped while this run was in progress',
+                        result_summary = 'Interrupted by a restart'
+                  WHERE status = 'running'",
+                params![now],
+            )?;
+            ids
+        };
+        let mut runs = Vec::new();
+        for id in ids {
+            if let Some(run) = self.get_task_run(id)? {
+                runs.push(run);
+            }
+        }
+        Ok(runs)
+    }
+
+    /// Highest `llm_usage_logs.id`, taken before a run so the run's usage can
+    /// be summed afterwards.
+    pub fn llm_usage_watermark(&self) -> Result<i64, MicroClawError> {
+        let conn = self.lock_conn();
+        Ok(conn.query_row(
+            "SELECT COALESCE(MAX(id), 0) FROM llm_usage_logs",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// `(input_tokens, output_tokens, requests)` logged for `chat_id` after
+    /// `watermark`.
+    pub fn llm_usage_since_watermark(
+        &self,
+        chat_id: i64,
+        watermark: i64,
+    ) -> Result<(i64, i64, i64), MicroClawError> {
+        let conn = self.lock_conn();
+        Ok(conn.query_row(
+            "SELECT COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), COUNT(*)
+               FROM llm_usage_logs WHERE chat_id = ?1 AND id > ?2",
+            params![chat_id, watermark],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?)
+    }
+
+    /// Count a failed run and decide whether the chat should hear about it:
+    /// the first failure always, then at most one notice per
+    /// [`FAILURE_NOTICE_INTERVAL_SECS`] carrying the number of failures since
+    /// the previous notice.
+    pub fn record_task_failure(
+        &self,
+        task_id: i64,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<FailureNotice, MicroClawError> {
+        let conn = self.lock_conn();
+        let tx = conn.unchecked_transaction()?;
+        let row: Option<(i64, i64, Option<String>)> = tx
+            .query_row(
+                "SELECT consecutive_failures, failures_since_notice, last_failure_notice_at
+                   FROM scheduled_tasks WHERE id = ?1",
+                params![task_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((consecutive, since_notice, last_notice)) = row else {
+            // Task row is gone (deleted mid-run): still worth one notice.
+            return Ok(FailureNotice::First);
+        };
+        let pending = since_notice + 1;
+        let last_notice = last_notice
+            .as_deref()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|d| d.with_timezone(&chrono::Utc));
+        let notice = if consecutive == 0 {
+            FailureNotice::First
+        } else {
+            match last_notice {
+                Some(at) if (now - at).num_seconds() < FAILURE_NOTICE_INTERVAL_SECS => {
+                    FailureNotice::Suppressed
+                }
+                _ => FailureNotice::Repeat { failures: pending },
+            }
+        };
+        if notice == FailureNotice::Suppressed {
+            tx.execute(
+                "UPDATE scheduled_tasks
+                    SET consecutive_failures = consecutive_failures + 1,
+                        failures_since_notice = ?2
+                  WHERE id = ?1",
+                params![task_id, pending],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE scheduled_tasks
+                    SET consecutive_failures = consecutive_failures + 1,
+                        failures_since_notice = 0, last_failure_notice_at = ?2
+                  WHERE id = ?1",
+                params![task_id, now.to_rfc3339()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(notice)
+    }
+
+    /// Reset the failure counters after a successful run. Returns how many
+    /// runs had failed in a row (0 = the task was healthy; no notice needed).
+    pub fn record_task_recovery(&self, task_id: i64) -> Result<i64, MicroClawError> {
+        let conn = self.lock_conn();
+        let previous: i64 = conn
+            .query_row(
+                "SELECT consecutive_failures FROM scheduled_tasks WHERE id = ?1",
+                params![task_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        if previous > 0 {
+            conn.execute(
+                "UPDATE scheduled_tasks
+                    SET consecutive_failures = 0, failures_since_notice = 0,
+                        last_failure_notice_at = NULL
+                  WHERE id = ?1",
+                params![task_id],
+            )?;
+        }
+        Ok(previous)
+    }
+
+    /// Move runs whose queued reply reached a final outbox state from
+    /// `pending` to `delivered` / `delivery_failed`, and return them.
+    pub fn sync_task_run_deliveries(&self) -> Result<Vec<TaskRunDeliveryChange>, MicroClawError> {
+        let conn = self.lock_conn();
+        let tx = conn.unchecked_transaction()?;
+        let changes: Vec<TaskRunDeliveryChange> = {
+            let mut stmt = tx.prepare(
+                "SELECT r.id, r.task_id, r.chat_id, d.status,
+                        (SELECT c.last_error FROM outbound_delivery_chunks c
+                          WHERE c.delivery_id = d.delivery_id AND c.last_error IS NOT NULL
+                          ORDER BY c.id DESC LIMIT 1)
+                   FROM task_run_logs r
+                   JOIN outbound_deliveries d ON d.delivery_id = r.delivery_id
+                  WHERE r.delivery_status = 'pending' AND d.status IN ('delivered', 'failed')",
+            )?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok(TaskRunDeliveryChange {
+                        run_id: row.get(0)?,
+                        task_id: row.get(1)?,
+                        chat_id: row.get(2)?,
+                        delivered: row.get::<_, String>(3)? == "delivered",
+                        last_error: row.get(4)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+        for change in &changes {
+            tx.execute(
+                "UPDATE task_run_logs SET delivery_status = ?2 WHERE id = ?1",
+                params![
+                    change.run_id,
+                    if change.delivered {
+                        "delivered"
+                    } else {
+                        "delivery_failed"
+                    }
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(changes)
+    }
+
+    /// Change a task's prompt/command, schedule or limits. `None` leaves a
+    /// field as it is. Returns `false` when the task does not exist.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_scheduled_task(
+        &self,
+        task_id: i64,
+        prompt: Option<&str>,
+        schedule: Option<(&str, &str, &str)>,
+        timezone: Option<&str>,
+        max_runs: Option<Option<i64>>,
+        not_after: Option<Option<&str>>,
+    ) -> Result<bool, MicroClawError> {
+        let conn = self.lock_conn();
+        let tx = conn.unchecked_transaction()?;
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM scheduled_tasks WHERE id = ?1",
+                params![task_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Ok(false);
+        }
+        if let Some(prompt) = prompt {
+            tx.execute(
+                "UPDATE scheduled_tasks SET prompt = ?2 WHERE id = ?1",
+                params![task_id, prompt],
+            )?;
+        }
+        if let Some((schedule_type, schedule_value, next_run)) = schedule {
+            tx.execute(
+                "UPDATE scheduled_tasks
+                    SET schedule_type = ?2, schedule_value = ?3, next_run = ?4
+                  WHERE id = ?1",
+                params![task_id, schedule_type, schedule_value, next_run],
+            )?;
+        }
+        if let Some(timezone) = timezone {
+            tx.execute(
+                "UPDATE scheduled_tasks SET timezone = ?2 WHERE id = ?1",
+                params![task_id, timezone],
+            )?;
+        }
+        if let Some(max_runs) = max_runs {
+            tx.execute(
+                "UPDATE scheduled_tasks SET max_runs = ?2 WHERE id = ?1",
+                params![task_id, max_runs],
+            )?;
+        }
+        if let Some(not_after) = not_after {
+            tx.execute(
+                "UPDATE scheduled_tasks SET not_after = ?2 WHERE id = ?1",
+                params![task_id, not_after],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
     }
 }
 

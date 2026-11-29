@@ -13,6 +13,93 @@ Engine: the Server and the Rust SDK.
 
 ### Changed
 
+- **HTTP API under `/api/v1`.** Every operator route moved to `/api/v1/…`;
+  the prefix only grows within 1.x. The side-by-side aliases are collapsed:
+  `/api/send` + `/api/chat` → `POST /api/v1/chat`, `/api/send_stream` +
+  `/api/chat_stream` → `POST /api/v1/chat/stream`, `/hooks/*` + `/api/hooks/*`
+  → `POST /api/v1/hooks/{agent,wake}`. `/api/stream?run_id=` is
+  `GET /api/v1/runs/:run_id/events`, `/api/run_status?run_id=` is
+  `GET /api/v1/runs/:run_id`, and `/api/history`, `/api/reset`,
+  `/api/delete_session`, `/api/learning_observability`,
+  `/api/memory_observability` moved into their resources. Unversioned
+  `/api/...` paths answer `410` with a JSON pointer to `/api/v1`. `/health`,
+  `/.well-known/agent.json`, static assets, channel webhooks and the
+  WebSocket gateway on `/` stay unversioned. Complete table:
+  `docs/operations/api-v1-route-map.md`; the registered routes are
+  snapshotted in `src/web/api_v1_routes.snapshot` and a test fails on any
+  unreviewed change.
+- **The default Web password works from this machine only.** `helloworld` is
+  still set on a new install, but a login with it is accepted only from a
+  loopback peer that carries no `X-Forwarded-For`, `Forwarded` or `X-Real-IP`
+  header; anything else gets `403` `default_password_local_only` with the
+  three ways to set a password: `microclaw web password <new>`, the setup
+  wizard (new "Web operator password" field), or `MICROCLAW_WEB_PASSWORD` in
+  the environment (applied at startup while no password of your own is
+  stored). A startup warning is logged when `web_host` is not loopback and no
+  password is set. A custom password behaves as before.
+- **Config has a version and unknown keys are errors.** `version: 1` marks a
+  1.0 config (written by the wizard and the example file; absent = 0.31-style,
+  still loadable). An unknown key, top-level or nested, fails the load and
+  `microclaw config check` with the key, its location and the closest valid
+  key. Removed 0.31 keys get a targeted message: `timezone` (use
+  `override_timezone`), `web_auth_token`, `channels.web.auth_token`, and a
+  channel `model` that names a provider preset (use `provider_preset`).
+- **Upgrades start from 0.31.0.** A data directory with a schema older than
+  the one 0.31.0 wrote (v44) is refused, untouched, with the command to
+  install 0.31.0 first; so is one written by a newer release.
+- **Scheduled tasks never fail silently.** Every run is recorded with exactly
+  one final `status` (`succeeded` / `failed`) and a `delivery_status`
+  (`none`, `pending`, `delivered`, `delivery_failed`), plus its token usage
+  (schema v45). A failed run, a run interrupted by a restart, and a reply
+  that exhausts the outbox retries produce a short notice in the task's chat
+  — the first failure at once, then at most one per hour with a count, then a
+  "recovered" notice — relayed to `task_failure_fallback_chat_id` (default:
+  the first control chat) when the task's chat is unreachable. A failed
+  completion contract is reported through that notice instead of posting the
+  annotated reply on every run.
+- **`PUT /api/v1/config` semantics.** Nested keys are written in place
+  (adding one used to corrupt the file); an absent or masked (`"***"`) secret
+  keeps the stored value; `null` removes a key; ID lists accept strings and
+  are returned as strings so 64-bit IDs survive JavaScript.
+
+### Added
+
+- **`microclaw upgrade --dry-run | --migrate | --rollback | --list-backups`.**
+  The dry run reads the current config and data directory and lists, without
+  changing anything, removed/renamed/unknown config keys with their fixes,
+  channels that no longer exist, the schema migrations that would run,
+  a default password on a non-loopback bind, and the API change (exit 0
+  nothing to do, 1 action needed, 2 cannot upgrade; `--json`). Before any
+  schema migration or config rewrite — in `--migrate` and at a normal start —
+  the database (`VACUUM INTO`) and the config are backed up to
+  `<data_dir>/backups/<timestamp>-<from>-to-<to>/`; the newest
+  `upgrade_backup_keep` (3) are kept. `--rollback [<backup>]` restores one
+  after checking that the binary can open its schema and prints the install
+  command for the previous version (`MICROCLAW_VERSION=<v>` is new in the
+  install scripts). Guide: `site/docs/upgrade-1.0.md`.
+- **Direct-exec scheduled tasks.** `schedule_task` with `kind: "exec"` and a
+  `command` runs the command through the sandboxed shell tool path on
+  schedule and posts its output without calling the model (0 tokens).
+  Creating one is rated and gated like a `bash` call (approval channels,
+  tool policy, dangerous patterns); over HTTP it needs `operator.approvals`.
+- **Task and approval endpoints.** `POST /api/v1/tasks`,
+  `PATCH /api/v1/tasks/:id`, `DELETE /api/v1/tasks/:id`;
+  `GET /api/v1/approvals` and `POST /api/v1/approvals/:id` for streamed runs
+  started with `"interactive_approvals": true`.
+- **`microclaw doctor` names the active shell sandbox** (Seatbelt,
+  bubblewrap, Landlock, Docker, Podman or none) and, on Windows, states that
+  there is no OS sandbox and lists the alternatives (Docker backend, approval
+  mode).
+
+### Removed
+
+- **Pre-0.31 migrations.** The data-directory layout move (`groups/`,
+  `logs/`, `uploads/`, `skills/`) and the in-memory rewrite of a channel
+  `model` holding a preset alias are gone; the config keys `timezone`,
+  `web_auth_token` and `channels.web.auth_token` are no longer accepted.
+
+### Changed (crates)
+
 - **One library crate: `microclaw`.** `microclaw-core`, `microclaw-engine`
   and `microclaw-sdk` are merged into the single crate `microclaw`
   (`crates/microclaw`). Its crate root is the former `microclaw-sdk` API,

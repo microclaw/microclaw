@@ -7,7 +7,22 @@
 
 use super::*;
 
-pub(crate) const SCHEMA_VERSION_CURRENT: i64 = 44;
+pub(crate) const SCHEMA_VERSION_CURRENT: i64 = 45;
+
+/// Oldest schema this binary upgrades from: the one MicroClaw 0.31.0 shipped.
+/// An older data directory must be opened by 0.31.0 first (see
+/// `Database::new`); the `if version < N` blocks up to this version now only
+/// run to build a fresh database.
+pub(crate) const SCHEMA_VERSION_BASELINE: i64 = 44;
+/// Release that wrote [`SCHEMA_VERSION_BASELINE`].
+pub(crate) const SCHEMA_BASELINE_RELEASE: &str = "0.31.0";
+
+/// One line per schema version after the baseline, for `upgrade --dry-run`.
+pub(crate) const MIGRATION_NOTES: &[(i64, &str)] = &[(
+    45,
+    "scheduled tasks: task kind (agent/exec), per-run status, delivery status, \
+     token counts and failure-notice counters",
+)];
 
 pub(crate) fn table_has_column(
     conn: &Connection,
@@ -1752,6 +1767,83 @@ pub(crate) fn apply_schema_migrations(conn: &Connection) -> Result<(), MicroClaw
         set_schema_version(conn, 44)?;
         version = 44;
     }
+    if version < 45 {
+        for (table, column, ddl) in [
+            (
+                "scheduled_tasks",
+                "kind",
+                "ALTER TABLE scheduled_tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'agent'",
+            ),
+            (
+                "scheduled_tasks",
+                "consecutive_failures",
+                "ALTER TABLE scheduled_tasks ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "scheduled_tasks",
+                "failures_since_notice",
+                "ALTER TABLE scheduled_tasks ADD COLUMN failures_since_notice INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "scheduled_tasks",
+                "last_failure_notice_at",
+                "ALTER TABLE scheduled_tasks ADD COLUMN last_failure_notice_at TEXT",
+            ),
+            (
+                "task_run_logs",
+                "status",
+                "ALTER TABLE task_run_logs ADD COLUMN status TEXT NOT NULL DEFAULT ''",
+            ),
+            (
+                "task_run_logs",
+                "delivery_status",
+                "ALTER TABLE task_run_logs ADD COLUMN delivery_status TEXT NOT NULL DEFAULT 'none'",
+            ),
+            (
+                "task_run_logs",
+                "delivery_id",
+                "ALTER TABLE task_run_logs ADD COLUMN delivery_id TEXT",
+            ),
+            (
+                "task_run_logs",
+                "error",
+                "ALTER TABLE task_run_logs ADD COLUMN error TEXT",
+            ),
+            (
+                "task_run_logs",
+                "kind",
+                "ALTER TABLE task_run_logs ADD COLUMN kind TEXT NOT NULL DEFAULT 'agent'",
+            ),
+            (
+                "task_run_logs",
+                "input_tokens",
+                "ALTER TABLE task_run_logs ADD COLUMN input_tokens INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "task_run_logs",
+                "output_tokens",
+                "ALTER TABLE task_run_logs ADD COLUMN output_tokens INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "task_run_logs",
+                "llm_requests",
+                "ALTER TABLE task_run_logs ADD COLUMN llm_requests INTEGER NOT NULL DEFAULT 0",
+            ),
+        ] {
+            if !table_has_column(conn, table, column)? {
+                conn.execute(ddl, [])?;
+            }
+        }
+        conn.execute_batch(
+            "UPDATE task_run_logs
+                SET status = CASE success WHEN 1 THEN 'succeeded' ELSE 'failed' END
+              WHERE status = '';
+             CREATE INDEX IF NOT EXISTS idx_task_run_logs_delivery
+                ON task_run_logs(delivery_id);",
+        )?;
+        set_schema_version(conn, 45)?;
+        version = 45;
+    }
     if version != SCHEMA_VERSION_CURRENT {
         set_schema_version(conn, SCHEMA_VERSION_CURRENT)?;
     }
@@ -1779,297 +1871,108 @@ mod tests {
         cleanup(&dir);
     }
 
-    #[test]
-    fn test_legacy_schema_is_upgraded_to_current_version() {
-        let dir =
-            std::env::temp_dir().join(format!("microclaw_legacy_upgrade_{}", uuid::Uuid::new_v4()));
+    fn seed_db(sql: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("microclaw_baseline_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let db_path = dir.join("microclaw.db");
-        let conn = Connection::open(&db_path).unwrap();
-        conn.execute_batch(
-            "PRAGMA journal_mode=WAL;
-             CREATE TABLE chats (
-                chat_id INTEGER PRIMARY KEY,
-                chat_title TEXT,
-                chat_type TEXT NOT NULL DEFAULT 'private',
-                last_message_time TEXT NOT NULL
-             );
-             CREATE TABLE messages (
-                id TEXT NOT NULL,
-                chat_id INTEGER NOT NULL,
-                sender_name TEXT NOT NULL,
-                content TEXT NOT NULL,
-                is_from_bot INTEGER NOT NULL DEFAULT 0,
-                timestamp TEXT NOT NULL,
-                PRIMARY KEY (id, chat_id)
-             );
-             CREATE TABLE scheduled_tasks (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                chat_id INTEGER NOT NULL,
-                prompt TEXT NOT NULL,
-                schedule_type TEXT NOT NULL DEFAULT 'cron',
-                schedule_value TEXT NOT NULL,
-                next_run TEXT NOT NULL,
-                last_run TEXT,
-                status TEXT NOT NULL DEFAULT 'active',
-                created_at TEXT NOT NULL
-             );
-             CREATE TABLE sessions (
-                chat_id INTEGER PRIMARY KEY,
-                messages_json TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-             );
-             CREATE TABLE memories (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                chat_id INTEGER,
-                content TEXT NOT NULL,
-                category TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-             );",
-        )
-        .unwrap();
+        let conn = Connection::open(dir.join("microclaw.db")).unwrap();
+        conn.execute_batch(sql).unwrap();
         drop(conn);
-
-        let db = Database::new(dir.to_str().unwrap()).unwrap();
-        let conn = db.lock_conn();
-        let version: String = conn
-            .query_row(
-                "SELECT value FROM db_meta WHERE key = 'schema_version'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(version, SCHEMA_VERSION_CURRENT.to_string());
-
-        let has_confidence = table_has_column(&conn, "memories", "confidence").unwrap();
-        let has_source = table_has_column(&conn, "memories", "source").unwrap();
-        let has_last_seen = table_has_column(&conn, "memories", "last_seen_at").unwrap();
-        let has_archived = table_has_column(&conn, "memories", "is_archived").unwrap();
-        assert!(has_confidence && has_source && has_last_seen && has_archived);
-        assert!(table_has_column(&conn, "sessions", "parent_session_key").unwrap());
-        assert!(table_has_column(&conn, "sessions", "fork_point").unwrap());
-        assert!(table_has_column(&conn, "sessions", "label").unwrap());
-        assert!(table_has_column(&conn, "sessions", "thinking_level").unwrap());
-        assert!(table_has_column(&conn, "sessions", "verbose_level").unwrap());
-        assert!(table_has_column(&conn, "sessions", "reasoning_level").unwrap());
-        assert!(table_has_column(&conn, "scheduled_tasks", "timezone").unwrap());
-
-        let session_parent_index_exists: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_sessions_parent_session_key'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(session_parent_index_exists, 1);
-
-        let supersede_table_exists: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='memory_supersede_edges'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(supersede_table_exists, 1);
-        let dlq_table_exists: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='scheduled_task_dlq'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(dlq_table_exists, 1);
-        drop(conn);
-        cleanup(&dir);
+        dir
     }
 
+    const LEGACY_TABLES: &str = "CREATE TABLE chats (chat_id INTEGER PRIMARY KEY, chat_title TEXT);
+         CREATE TABLE messages (id TEXT, chat_id INTEGER, content TEXT);
+         INSERT INTO chats VALUES (1, 'kept');";
+
     #[test]
-    fn test_migration_matrix_upgrades_multiple_legacy_versions() {
-        fn seed_legacy_db(dir: &std::path::Path, version: i64) {
-            let db_path = dir.join("microclaw.db");
-            let conn = Connection::open(&db_path).unwrap();
-            conn.execute_batch(
-                "PRAGMA journal_mode=WAL;
-                 CREATE TABLE chats (
-                    chat_id INTEGER PRIMARY KEY,
-                    chat_title TEXT,
-                    chat_type TEXT NOT NULL DEFAULT 'private',
-                    last_message_time TEXT NOT NULL
-                 );
-                 CREATE TABLE messages (
-                    id TEXT NOT NULL,
-                    chat_id INTEGER NOT NULL,
-                    sender_name TEXT NOT NULL,
-                    content TEXT NOT NULL,
-                    is_from_bot INTEGER NOT NULL DEFAULT 0,
-                    timestamp TEXT NOT NULL,
-                    PRIMARY KEY (id, chat_id)
-                 );
-                 CREATE TABLE scheduled_tasks (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    chat_id INTEGER NOT NULL,
-                    prompt TEXT NOT NULL,
-                    schedule_type TEXT NOT NULL DEFAULT 'cron',
-                    schedule_value TEXT NOT NULL,
-                    next_run TEXT NOT NULL,
-                    last_run TEXT,
-                    status TEXT NOT NULL DEFAULT 'active',
-                    created_at TEXT NOT NULL
-                 );
-                 CREATE TABLE sessions (
-                    chat_id INTEGER PRIMARY KEY,
-                    messages_json TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                 );
-                 CREATE TABLE memories (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    chat_id INTEGER,
-                    content TEXT NOT NULL,
-                    category TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                 );
-                 CREATE TABLE IF NOT EXISTS db_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT OR REPLACE INTO db_meta(key, value) VALUES('schema_version', ?1)",
-                params![version.to_string()],
-            )
-            .unwrap();
-
-            if version >= 5 {
-                conn.execute_batch(
-                    "CREATE TABLE IF NOT EXISTS api_keys (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        label TEXT NOT NULL,
-                        key_hash TEXT NOT NULL UNIQUE,
-                        prefix TEXT NOT NULL,
-                        created_at TEXT NOT NULL,
-                        revoked_at TEXT,
-                        last_used_at TEXT
-                    );",
-                )
-                .unwrap();
-            }
-            if version >= 7 {
-                conn.execute_batch(
-                    "CREATE TABLE IF NOT EXISTS metrics_history (
-                        timestamp_ms INTEGER PRIMARY KEY,
-                        llm_completions INTEGER NOT NULL DEFAULT 0,
-                        llm_input_tokens INTEGER NOT NULL DEFAULT 0,
-                        llm_output_tokens INTEGER NOT NULL DEFAULT 0,
-                        http_requests INTEGER NOT NULL DEFAULT 0,
-                        tool_executions INTEGER NOT NULL DEFAULT 0,
-                        mcp_calls INTEGER NOT NULL DEFAULT 0,
-                        active_sessions INTEGER NOT NULL DEFAULT 0
-                    );",
-                )
-                .unwrap();
-            }
-            if version >= 8 {
-                conn.execute_batch(
-                    "ALTER TABLE api_keys ADD COLUMN expires_at TEXT;
-                     ALTER TABLE api_keys ADD COLUMN rotated_from_key_id INTEGER;",
-                )
-                .unwrap();
-            }
-            drop(conn);
-        }
-
-        for version in [1_i64, 5_i64, 7_i64, 8_i64] {
-            let dir = std::env::temp_dir().join(format!(
-                "microclaw_migration_matrix_{}_{}",
-                version,
-                uuid::Uuid::new_v4()
+    fn test_schema_below_baseline_is_refused_and_left_untouched() {
+        for version in [1, 20, 40, SCHEMA_VERSION_BASELINE - 1] {
+            let dir = seed_db(&format!(
+                "{LEGACY_TABLES}
+                 CREATE TABLE db_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO db_meta(key, value) VALUES('schema_version', '{version}');"
             ));
-            std::fs::create_dir_all(&dir).unwrap();
-            seed_legacy_db(&dir, version);
-
-            let db = Database::new(dir.to_str().unwrap()).unwrap();
-            let conn = db.lock_conn();
-            let actual: String = conn
-                .query_row(
-                    "SELECT value FROM db_meta WHERE key = 'schema_version'",
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap();
+            let before = std::fs::read(dir.join("microclaw.db")).unwrap();
             assert_eq!(
-                actual,
-                SCHEMA_VERSION_CURRENT.to_string(),
-                "legacy schema_version {} should migrate to current",
-                version
+                Database::peek_schema_state(dir.to_str().unwrap()).unwrap(),
+                Some(SchemaState::Version(version))
             );
-            assert!(table_has_column(&conn, "sessions", "parent_session_key").unwrap());
-            assert!(table_has_column(&conn, "sessions", "fork_point").unwrap());
-            assert!(table_has_column(&conn, "sessions", "label").unwrap());
-            assert!(table_has_column(&conn, "sessions", "thinking_level").unwrap());
-            assert!(table_has_column(&conn, "sessions", "verbose_level").unwrap());
-            assert!(table_has_column(&conn, "sessions", "reasoning_level").unwrap());
-            assert!(table_has_column(&conn, "scheduled_tasks", "timezone").unwrap());
-            assert!(table_has_column(&conn, "api_keys", "expires_at").unwrap());
-            assert!(table_has_column(&conn, "api_keys", "rotated_from_key_id").unwrap());
-            assert!(
-                table_has_column(&conn, "metrics_history", "mcp_rate_limited_rejections").unwrap()
+            let err = Database::new(dir.to_str().unwrap())
+                .err()
+                .expect("a pre-baseline database must be refused")
+                .to_string();
+            assert!(err.contains(&format!("schema v{version}")), "{err}");
+            assert!(err.contains("install MicroClaw 0.31.0"), "{err}");
+            assert_eq!(
+                std::fs::read(dir.join("microclaw.db")).unwrap(),
+                before,
+                "a refused database must not be modified"
             );
-            assert!(table_has_column(&conn, "metrics_history", "mcp_bulkhead_rejections").unwrap());
-            assert!(
-                table_has_column(&conn, "metrics_history", "mcp_circuit_open_rejections").unwrap()
-            );
-            drop(conn);
             cleanup(&dir);
         }
     }
 
     #[test]
-    fn test_current_version_repairs_incomplete_scheduled_tasks_schema() {
-        let dir = std::env::temp_dir().join(format!(
-            "microclaw_incomplete_scheduled_tasks_{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let db_path = dir.join("microclaw.db");
-        let conn = Connection::open(&db_path).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE scheduled_tasks (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                chat_id INTEGER NOT NULL,
-                prompt TEXT NOT NULL,
-                schedule_type TEXT NOT NULL DEFAULT 'cron',
-                schedule_value TEXT NOT NULL,
-                next_run TEXT NOT NULL,
-                last_run TEXT,
-                status TEXT NOT NULL DEFAULT 'active',
-                created_at TEXT NOT NULL
-             );
+    fn test_unversioned_legacy_database_is_refused() {
+        let dir = seed_db(LEGACY_TABLES);
+        assert_eq!(
+            Database::peek_schema_state(dir.to_str().unwrap()).unwrap(),
+            Some(SchemaState::Version(0))
+        );
+        let err = Database::new(dir.to_str().unwrap()).err().unwrap();
+        assert!(err.to_string().contains("schema v0"));
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn test_schema_newer_than_this_binary_is_refused() {
+        let newer = SCHEMA_VERSION_CURRENT + 1;
+        let dir = seed_db(&format!(
+            "{LEGACY_TABLES}
              CREATE TABLE db_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             INSERT INTO db_meta(key, value) VALUES('schema_version', '40');",
-        )
-        .unwrap();
-        drop(conn);
+             INSERT INTO db_meta(key, value) VALUES('schema_version', '{newer}');"
+        ));
+        let err = Database::new(dir.to_str().unwrap())
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("newer"), "{err}");
+        assert!(err.contains("--rollback"), "{err}");
+        cleanup(&dir);
+    }
 
+    #[test]
+    fn test_fresh_and_missing_databases_are_reported_as_such() {
+        let dir = std::env::temp_dir().join(format!("microclaw_baseline_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(
+            Database::peek_schema_state(dir.to_str().unwrap()).unwrap(),
+            None
+        );
         let db = Database::new(dir.to_str().unwrap()).unwrap();
-        let conn = db.lock_conn();
-        for column in [
-            "exit_criteria",
-            "run_count",
-            "max_runs",
-            "not_after",
-            "timezone",
-        ] {
-            assert!(
-                table_has_column(&conn, "scheduled_tasks", column).unwrap(),
-                "missing repaired scheduled_tasks.{column}"
-            );
-        }
-        let version = get_schema_version(&conn).unwrap();
-        assert_eq!(version, SCHEMA_VERSION_CURRENT);
-        drop(conn);
+        db.record_app_version("9.9.9").unwrap();
+        drop(db);
+        assert_eq!(
+            Database::peek_schema_state(dir.to_str().unwrap()).unwrap(),
+            Some(SchemaState::Version(SCHEMA_VERSION_CURRENT))
+        );
+        // The migration notes cover every version after the baseline.
+        let noted: Vec<i64> = MIGRATION_NOTES.iter().map(|(v, _)| *v).collect();
+        let expected: Vec<i64> = (SCHEMA_VERSION_BASELINE + 1..=SCHEMA_VERSION_CURRENT).collect();
+        assert_eq!(noted, expected);
 
-        // Exercise the exact query shape that failed in production.
-        assert!(db.get_tasks_for_chat(1).unwrap().is_empty());
+        // VACUUM INTO produces a standalone, openable copy.
+        let copy = dir.join("copy.db");
+        Database::backup_database_file(dir.to_str().unwrap(), &copy).unwrap();
+        assert_eq!(
+            Database::peek_schema_state_of_file(&copy).unwrap(),
+            Some(SchemaState::Version(SCHEMA_VERSION_CURRENT))
+        );
+        assert_eq!(
+            Database::peek_app_version_of_file(&copy).as_deref(),
+            Some("9.9.9")
+        );
+        assert!(!dir.join("copy.db-wal").exists());
         cleanup(&dir);
     }
 }

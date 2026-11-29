@@ -4,9 +4,9 @@
 
 - Symptom: `401 unauthorized`
   - Check `Authorization: Bearer <api-key-or-legacy-token>` or `mc_session` cookie.
-  - Verify key scopes via `GET /api/auth/api_keys`.
+  - Verify key scopes via `GET /api/v1/auth/api_keys`.
 - Symptom: unsure whether deployment config is safe
-  - Run `GET /api/config/self_check` and inspect `risk_level` + `warnings`.
+  - Run `GET /api/v1/config/self_check` and inspect `risk_level` + `warnings`.
   - Fix high-severity items first (`severity: high`).
 
 - Symptom: login throttled
@@ -23,8 +23,8 @@ If a hook times out or crashes, runtime skips the hook and continues.
 
 ## Session Fork Issues
 
-- Inspect tree: `GET /api/sessions/tree`
-- Create branch: `POST /api/sessions/fork`
+- Inspect tree: `GET /api/v1/sessions/tree`
+- Create branch: `POST /api/v1/sessions/fork`
 - Deleting parent session does not cascade to children.
 
 ## ACP Subagent Runtime
@@ -53,7 +53,7 @@ If a hook times out or crashes, runtime skips the hook and continues.
 
 - Symptom: Mission Control / OpenClaw operator cannot connect
   - The compatibility bridge is served from `GET /` with WebSocket upgrade, not `/ws`.
-  - Verify the web listener first: `GET /api/health`.
+  - Verify the web listener first: `GET /api/v1/health`.
   - Check service state: `microclaw gateway status --json --deep`
 
 - Symptom: local gateway RPC returns unauthorized
@@ -87,8 +87,8 @@ MICROCLAW_GATEWAY_TOKEN=... microclaw gateway call sessions.send \
 
 ## Metrics Issues
 
-- Check snapshot: `GET /api/metrics`
-- Check history: `GET /api/metrics/history?minutes=60`
+- Check snapshot: `GET /api/v1/metrics`
+- Check history: `GET /api/v1/metrics/history?minutes=60`
 - If OTLP is enabled, verify `channels.observability.otlp_endpoint` is reachable.
 - If points are missing under burst traffic, raise `otlp_queue_capacity` and review retry settings.
 
@@ -100,7 +100,7 @@ MCP reliability counters (snapshot/summary):
 - `mcp_circuit_open_rejections`
 
 These counters are also persisted to `metrics_history` and available in
-`GET /api/metrics/history`.
+`GET /api/v1/metrics/history`.
 
 ## Stability Gate
 
@@ -114,7 +114,7 @@ These counters are also persisted to `metrics_history` and available in
 
 ## SLO Alerts
 
-- Query SLO summary: `GET /api/metrics/summary`
+- Query SLO summary: `GET /api/v1/metrics/summary`
 - Request success burn alert: `slo.request_success_rate.value < 0.99`
 - Latency burn alert: `slo.e2e_latency_p95_ms.value > 10000`
 - Tool reliability burn alert: `slo.tool_reliability.value < 0.97`
@@ -315,7 +315,7 @@ Operational checks:
 - confirm startup logs include `Memory MCP backend enabled via server '<name>'`
 - confirm startup health probe does not log `memory MCP startup probe failed`; if it does, MicroClaw keeps the external provider attached but serves operations via SQLite fallback as needed
 - verify server tool list includes exact names `memory_query` and `memory_upsert`
-- inspect `/api/health` or config self-check output for `memory_backend` health:
+- inspect `/api/v1/health` or config self-check output for `memory_backend` health:
   - `startup_probe_ok=false` means the provider was discovered but failed the initial `memory_query(list)` probe
   - high `consecutive_primary_failures` or `total_fallbacks` means the runtime is degrading to SQLite frequently
   - `last_fallback_reason` records the most recent classified fallback reason

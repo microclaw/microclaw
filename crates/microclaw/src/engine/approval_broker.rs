@@ -54,6 +54,67 @@ struct Slot {
     generation: u64,
     /// Pending approvals in the order they were opened.
     pending: Vec<(String, oneshot::Sender<ApprovalDecision>)>,
+    /// What each pending approval is about, keyed by approval id.
+    info: HashMap<String, PendingApprovalInfo>,
+}
+
+/// What a pending approval is about, for callers that list them.
+#[derive(Debug, Clone, Default)]
+pub struct PendingApprovalInfo {
+    pub tool: String,
+    /// The operation awaiting approval (for example the exact command).
+    pub preview: Option<String>,
+    /// `(value, label)` choices, as on the approval card.
+    pub options: Vec<(String, String)>,
+    pub created_at: String,
+}
+
+/// One approval a run is waiting on.
+#[derive(Debug, Clone)]
+pub struct PendingApproval {
+    pub approval_id: String,
+    pub channel: String,
+    pub chat_id: i64,
+    pub info: PendingApprovalInfo,
+}
+
+/// Attach a description to an approval opened with [`open`].
+pub fn describe(channel: &str, chat_id: i64, approval_id: &str, info: PendingApprovalInfo) {
+    if let Some(slot) = brokers().get_mut(&(channel.to_string(), chat_id)) {
+        if slot.pending.iter().any(|(id, _)| id == approval_id) {
+            slot.info.insert(approval_id.to_string(), info);
+        }
+    }
+}
+
+/// Every approval currently awaited, oldest first within a chat.
+pub fn list_pending() -> Vec<PendingApproval> {
+    let map = brokers();
+    let mut out = Vec::new();
+    for ((channel, chat_id), slot) in map.iter() {
+        for (approval_id, _) in &slot.pending {
+            out.push(PendingApproval {
+                approval_id: approval_id.clone(),
+                channel: channel.clone(),
+                chat_id: *chat_id,
+                info: slot.info.get(approval_id).cloned().unwrap_or_default(),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.info.created_at.cmp(&b.info.created_at));
+    out
+}
+
+/// Resolve a pending approval by id alone. Returns the `(channel, chat_id)`
+/// it belonged to, or `None` when no such approval is pending.
+pub fn resolve_by_id(approval_id: &str, decision: ApprovalDecision) -> Option<(String, i64)> {
+    let key = {
+        let map = brokers();
+        map.iter()
+            .find(|(_, slot)| slot.pending.iter().any(|(id, _)| id == approval_id))
+            .map(|(key, _)| key.clone())
+    }?;
+    resolve(&key.0, key.1, approval_id, decision).then_some(key)
 }
 
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -98,6 +159,7 @@ pub fn register(channel: &str, chat_id: i64) -> BrokerGuard {
         Slot {
             generation,
             pending: Vec::new(),
+            info: HashMap::new(),
         },
     );
     BrokerGuard { key, generation }
@@ -126,6 +188,7 @@ pub fn open(
 pub fn close(channel: &str, chat_id: i64, approval_id: &str) {
     if let Some(slot) = brokers().get_mut(&(channel.to_string(), chat_id)) {
         slot.pending.retain(|(id, _)| id != approval_id);
+        slot.info.remove(approval_id);
     }
 }
 
@@ -143,7 +206,11 @@ pub fn resolve(channel: &str, chat_id: i64, approval_id: &str, decision: Approva
             slot.pending.iter().position(|(id, _)| id == approval_id)
         };
         match index {
-            Some(index) => slot.pending.remove(index).1,
+            Some(index) => {
+                let (id, sender) = slot.pending.remove(index);
+                slot.info.remove(&id);
+                sender
+            }
             None => return false,
         }
     };

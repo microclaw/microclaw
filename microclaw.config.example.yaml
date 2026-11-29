@@ -1,5 +1,9 @@
 # MicroClaw configuration
 # Copy this file to microclaw.config.yaml and fill in the required values.
+
+# Config format version (1 = MicroClaw 1.x). Unknown keys are an error.
+version: 1
+
 # LLM provider (anthropic, openai-codex, ollama, openai, openrouter, deepseek, google, etc.)
 llm_provider: "anthropic"
 # API key for LLM provider (optional for ollama; openai-codex supports OAuth or api_key)
@@ -80,7 +84,7 @@ working_dir: "./tmp"
 high_risk_tool_user_confirmation_required: true
 working_dir_isolation: "chat"
 # IANA timezone for scheduling (e.g. "US/Eastern", "Europe/London")
-timezone: "UTC"
+# override_timezone: "UTC"   # default: the system timezone
 
 # Web-search backend used by the `web_search` and `deep_research` tools.
 # Defaults to DuckDuckGo (no API key). A backend selected without its
@@ -381,8 +385,8 @@ channels:
 # Agent-to-agent HTTP integration (optional)
 # Exposes:
 # - /.well-known/agent.json
-# - /api/a2a/agent-card
-# - /api/a2a/message
+# - /api/v1/a2a/agent-card
+# - /api/v1/a2a/message
 # Built-in tools:
 # - a2a_list_peers
 # - a2a_send
@@ -574,3 +578,10 @@ web_session_idle_ttl_seconds: 300
 #     segment_pause_ms: 500        # silence inserted between segments
 #     # base_url: ""               # podcast-specific endpoint (falls back to media.tts.base_url)
 #     # api_key: ""                # podcast-specific key (falls back to media.tts.api_key)
+
+# Chat that receives scheduled-task failure notices when the task's own chat
+# cannot be reached. Default: the first control_chat_ids entry.
+# task_failure_fallback_chat_id: 123456789
+
+# Automatic pre-upgrade backups kept in <data_dir>/backups (newest N).
+upgrade_backup_keep: 3

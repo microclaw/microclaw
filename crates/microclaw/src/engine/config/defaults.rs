@@ -252,6 +252,10 @@ pub(crate) fn default_mcp_request_timeout_secs() -> u64 {
     120
 }
 
+pub(crate) fn default_upgrade_backup_keep() -> usize {
+    3
+}
+
 pub(crate) fn default_control_chat_ids() -> Vec<i64> {
     Vec::new()
 }

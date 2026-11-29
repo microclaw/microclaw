@@ -4,6 +4,22 @@
 
 Use this guide for rolling upgrades that may include schema/auth/hooks/session/metrics changes.
 
+### Server v1.0.0 (unreleased): upgrading from 0.31
+
+Step-by-step guide: [site/docs/upgrade-1.0.md](../../site/docs/upgrade-1.0.md)
+(published as <https://microclaw.org/docs/upgrade-1.0>). In short:
+
+- `microclaw upgrade --dry-run` lists what changes for your config and data
+  (exit 0 nothing, 1 action needed, 2 cannot upgrade); `--migrate` backs up
+  and applies the mechanical part; `--rollback` restores the backup.
+- Upgrades start from 0.31.0 (schema v44); older data directories are refused.
+- All HTTP routes moved under `/api/v1`: see
+  [the route map](../operations/api-v1-route-map.md).
+- Unknown config keys are errors; `timezone`, `web_auth_token` and
+  `channels.web.auth_token` are removed.
+- The default Web password works from loopback only.
+- Scheduled runs have recorded states and failure notices; `kind: exec` tasks.
+
 ### SDK and products v1.0.0 (unreleased)
 
 The three public Rust crates are merged into one crate, `microclaw`.

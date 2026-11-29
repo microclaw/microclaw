@@ -17,7 +17,7 @@ Notes:
   - Default config path: microclaw.config.yaml
   - The script starts: cargo run -- start --config <path>
   - It validates HTTP hook endpoints:
-    /hooks/agent, /api/hooks/agent, /hooks/wake
+    /api/v1/hooks/agent, /api/v1/hooks/wake
 EOF
 }
 
@@ -104,7 +104,7 @@ for _ in $(seq 1 90); do
     tail -n 100 "$LOG_FILE" >&2 || true
     exit 1
   fi
-  code="$(curl -s -o /dev/null -w '%{http_code}' "$BASE_URL/api/health" || true)"
+  code="$(curl -s -o /dev/null -w '%{http_code}' "$BASE_URL/api/v1/health" || true)"
   if [[ "$code" == "200" || "$code" == "401" ]]; then
     ready=1
     break
@@ -200,37 +200,37 @@ wait_for_run_id() {
 }
 
 echo "[3/11] Validating missing/invalid token are rejected"
-post_json none "$BASE_URL/hooks/agent" '{"message":"ping"}'
+post_json none "$BASE_URL/api/v1/hooks/agent" '{"message":"ping"}'
 if [[ "$RESP_CODE" != "401" ]]; then
   echo "Expected 401 for missing token, got: $RESP_CODE body=$RESP_BODY" >&2
   exit 1
 fi
-post_json bad-bearer "$BASE_URL/hooks/agent" '{"message":"ping"}'
+post_json bad-bearer "$BASE_URL/api/v1/hooks/agent" '{"message":"ping"}'
 if [[ "$RESP_CODE" != "401" ]]; then
   echo "Expected 401 for invalid token, got: $RESP_CODE body=$RESP_BODY" >&2
   exit 1
 fi
 
 echo "[4/11] Validating compatible token headers"
-wait_for_run_id openclaw "$BASE_URL/hooks/agent" \
+wait_for_run_id openclaw "$BASE_URL/api/v1/hooks/agent" \
   '{"message":"header openclaw test","name":"api-test"}' >/dev/null
-wait_for_run_id microclaw "$BASE_URL/hooks/agent" \
+wait_for_run_id microclaw "$BASE_URL/api/v1/hooks/agent" \
   '{"message":"header microclaw test","name":"api-test"}' >/dev/null
 
-echo "[5/11] Validating /hooks/agent and /api/hooks/agent"
-wait_for_run_id bearer "$BASE_URL/hooks/agent" \
+echo "[5/11] Validating /api/v1/hooks/agent"
+wait_for_run_id bearer "$BASE_URL/api/v1/hooks/agent" \
   '{"message":"hook agent test","name":"api-test"}' >/dev/null
-wait_for_run_id bearer "$BASE_URL/api/hooks/agent" \
+wait_for_run_id bearer "$BASE_URL/api/v1/hooks/agent" \
   '{"message":"hook alias test","senderName":"api-test"}' >/dev/null
 
-echo "[6/11] Validating /hooks/wake and /api/hooks/wake (mode=now)"
-wait_for_run_id bearer "$BASE_URL/hooks/wake" \
+echo "[6/11] Validating /api/v1/hooks/wake (mode=now)"
+wait_for_run_id bearer "$BASE_URL/api/v1/hooks/wake" \
   '{"text":"hook wake now test","mode":"now"}' >/dev/null
-wait_for_run_id bearer "$BASE_URL/api/hooks/wake" \
+wait_for_run_id bearer "$BASE_URL/api/v1/hooks/wake" \
   '{"text":"hook wake alias now test","mode":"now"}' >/dev/null
 
 echo "[7/11] Validating wake queue mode"
-post_json bearer "$BASE_URL/hooks/wake" \
+post_json bearer "$BASE_URL/api/v1/hooks/wake" \
   '{"text":"hook wake queue test","mode":"next-heartbeat"}'
 queued="$(extract_json_field "$RESP_BODY" "queued")"
 mode="$(extract_json_field "$RESP_BODY" "mode")"
@@ -245,37 +245,37 @@ if [[ -z "$queued_session_key" ]]; then
 fi
 
 echo "[8/11] Validating wake invalid payloads"
-post_json bearer "$BASE_URL/hooks/wake" '{"text":"   ","mode":"now"}'
+post_json bearer "$BASE_URL/api/v1/hooks/wake" '{"text":"   ","mode":"now"}'
 if [[ "$RESP_CODE" != "400" ]]; then
   echo "Expected 400 for empty wake text, got status=$RESP_CODE body=$RESP_BODY" >&2
   exit 1
 fi
-post_json bearer "$BASE_URL/hooks/wake" '{"text":"abc","mode":"later"}'
+post_json bearer "$BASE_URL/api/v1/hooks/wake" '{"text":"abc","mode":"later"}'
 if [[ "$RESP_CODE" != "400" ]]; then
   echo "Expected 400 for invalid wake mode, got status=$RESP_CODE body=$RESP_BODY" >&2
   exit 1
 fi
 
 echo "[9/11] Validating OpenClaw payload compatibility fields"
-post_json bearer "$BASE_URL/hooks/agent" \
+post_json bearer "$BASE_URL/api/v1/hooks/agent" \
   '{"message":"compat test","sessionKey":"hook:compat:1","name":"from-name"}'
 compat_with_session_run_id="$(extract_json_field "$RESP_BODY" "run_id")"
 if [[ "$RESP_CODE" != "400" && ( "$RESP_CODE" != "200" || -z "$compat_with_session_run_id" ) ]]; then
   echo "Expected either 400 (override disabled) or run_id (override enabled), got status=$RESP_CODE body=$RESP_BODY" >&2
   exit 1
 fi
-wait_for_run_id bearer "$BASE_URL/hooks/agent" \
+wait_for_run_id bearer "$BASE_URL/api/v1/hooks/agent" \
   '{"message":"compat fallback","senderName":"from-sender","name":"from-name"}' >/dev/null
 
 echo "[10/11] Validating sessionKey override policy (auto-detect)"
-post_json bearer "$BASE_URL/hooks/agent" \
+post_json bearer "$BASE_URL/api/v1/hooks/agent" \
   '{"message":"override policy test","sessionKey":"hook:manual:1"}'
 override_run_id="$(extract_json_field "$RESP_BODY" "run_id")"
 if [[ "$RESP_CODE" == "400" ]]; then
   echo "sessionKey override policy: disabled (as expected in strict mode)"
 elif [[ "$RESP_CODE" == "200" && -n "$override_run_id" ]]; then
   echo "sessionKey override policy: enabled"
-  post_json bearer "$BASE_URL/hooks/agent" \
+  post_json bearer "$BASE_URL/api/v1/hooks/agent" \
     '{"message":"prefix probe","sessionKey":"__deny_probe__:1"}'
   if [[ "$RESP_CODE" == "400" ]]; then
     echo "sessionKey prefix allowlist: active"
@@ -287,8 +287,8 @@ else
   exit 1
 fi
 
-echo "[11/11] Validating /api/hooks/wake queue alias"
-post_json bearer "$BASE_URL/api/hooks/wake" \
+echo "[11/11] Validating /api/v1/hooks/wake queue alias"
+post_json bearer "$BASE_URL/api/v1/hooks/wake" \
   '{"text":"hook wake alias queue test","mode":"next-heartbeat"}'
 queued_alias="$(extract_json_field "$RESP_BODY" "queued")"
 mode_alias="$(extract_json_field "$RESP_BODY" "mode")"

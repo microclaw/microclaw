@@ -28,7 +28,10 @@ use microclaw::protocol::text::{floor_char_boundary, split_text};
 #[derive(Debug, Clone, Deserialize)]
 pub struct DiscordAccountConfig {
     pub bot_token: String,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "microclaw::engine::config_persistence::deserialize_u64_id_list"
+    )]
     pub allowed_channels: Vec<u64>,
     #[serde(default)]
     pub no_mention: bool,
@@ -48,7 +51,10 @@ fn default_enabled() -> bool {
 pub struct DiscordChannelConfig {
     #[serde(default)]
     pub bot_token: String,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "microclaw::engine::config_persistence::deserialize_u64_id_list"
+    )]
     pub allowed_channels: Vec<u64>,
     #[serde(default)]
     pub no_mention: bool,

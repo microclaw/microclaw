@@ -77,12 +77,12 @@ The `learning_tracks` tool supports `create`, `list`, `pause`, `resume`,
 ```
 
 Tracks, epochs, candidates, and evaluation summaries are returned by
-`GET /api/learning_observability`. An administrator can promote a reviewed
+`GET /api/v1/learning/observability`. An administrator can promote a reviewed
 new-skill candidate only after its isolated evaluation passes. A failed
 candidate can be reevaluated with:
 
 ```http
-POST /api/learning/tracks/candidates/evaluate
+POST /api/v1/learning/tracks/candidates/evaluate
 Content-Type: application/json
 
 {"session_key":"main","candidate_id":"..."}
@@ -91,7 +91,7 @@ Content-Type: application/json
 Promotion uses:
 
 ```http
-POST /api/learning/tracks/candidates/promote
+POST /api/v1/learning/tracks/candidates/promote
 Content-Type: application/json
 
 {"session_key":"main","candidate_id":"..."}
