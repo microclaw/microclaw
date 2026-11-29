@@ -55,7 +55,15 @@ run_case() {
   started="$(date +%s)"
   echo "[reliability] $id: $description"
   if "$@" >"$log_path" 2>&1; then
-    status="pass"
+    # A test filter that matches nothing also exits 0. A scenario only counts as proven
+    # when at least one test actually ran, so a renamed or moved test fails the scorecard
+    # instead of silently passing it.
+    if grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$log_path"; then
+      status="pass"
+    else
+      echo "no test ran for scenario $id: the filter matched nothing" >>"$log_path"
+      status="fail"
+    fi
   else
     status="fail"
   fi
@@ -71,6 +79,8 @@ run_case() {
   fi
 }
 
+# Engine scenarios are tests of the library crate (`-p microclaw`); Server scenarios are
+# tests of the root package (`microclaw-server`, the default when no package is named).
 run_case "process-restart" "recovery" \
   "A safe active-turn checkpoint survives a second recovery restart." \
   cargo test --quiet -p microclaw test_active_turn_checkpoint_survives_recovery_restart_boundary
@@ -79,7 +89,7 @@ run_case "scheduler-reopen" "recovery" \
   cargo test --quiet --test db_integration test_scheduled_task_persists_across_db_reopen
 run_case "scheduler-dlq-replay" "recovery" \
   "A failed scheduled run can be replayed from the durable dead-letter queue." \
-  cargo test --quiet test_replay_task_dlq_requeues_task_and_marks_replayed
+  cargo test --quiet -p microclaw test_replay_task_dlq_requeues_task_and_marks_replayed
 run_case "delivery-idempotency" "delivery" \
   "Interrupted chunk delivery resumes without duplicating the logical message." \
   cargo test --quiet -p microclaw test_chunked_delivery_resumes_and_stores_logical_message_once
@@ -89,18 +99,18 @@ run_case "payload-integrity" "delivery" \
 run_case "utf8-boundaries" "delivery" \
   "Long-message splitting never cuts through a UTF-8 code point." \
   cargo test --quiet -p microclaw split_text_respects_utf8_boundaries
-run_case "rate-limit-recovery" "rate_limit" \
-  "The request rate-limit window accepts work again after recovery." \
-  cargo test --quiet test_rate_limit_window_recovers
+run_case "rate-limit-window" "rate_limit" \
+  "The MCP request rate limiter rejects calls beyond its per-window limit." \
+  cargo test --quiet -p microclaw test_rate_limiter_blocks_after_limit
 run_case "delivery-rate-limit" "rate_limit" \
   "Common delivery rate-limit failures are classified as retryable." \
   cargo test --quiet test_is_retryable_delivery_rate_limit_recognizes_common_errors
 run_case "tool-timeout" "timeout" \
   "A timed-out command is terminated and reported as a timeout." \
-  cargo test --quiet test_bash_timeout
+  cargo test --quiet -p microclaw test_bash_timeout
 run_case "malformed-wrapper" "provider_boundary" \
   "Malformed provider wrappers are normalized without poisoning stored history." \
-  cargo test --quiet test_extract_raw_tool_use_blocks_from_minimax_wrappers
+  cargo test --quiet -p microclaw test_extract_raw_tool_use_blocks_from_minimax_wrappers
 run_case "output-sanitization" "provider_boundary" \
   "Private reasoning and fake tool traces are removed before delivery." \
   cargo test --quiet -p microclaw sanitizes_private_reasoning_and_fake_tool_calls
