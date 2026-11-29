@@ -1,17 +1,27 @@
 // Draft model behind the Channels & Model forms: build a draft from the
 // Server config, and turn the edited parts back into a config update.
 //
-// Only sections the operator touched are sent. Blank values mean "keep the
-// current value" (the Server ignores empty strings and never echoes secrets).
+// Only sections the operator touched are sent. A field that had a value and
+// was emptied is sent as an explicit `null`, which removes the key from the
+// file. A blank secret keeps the stored value (the Server never echoes
+// secrets); CLEAR_SECRET marks one for removal. Channel settings are read
+// from and written to their nested form only (`channels.<name>.*`).
 import type { ConfigPayload } from '../api/types'
 import { asObject } from '../lib/format'
 import { CHANNELS, MAX_ACCOUNTS, defaultModelForProvider, type ChannelDef, type FieldDef } from './schema'
 
 export type Values = Record<string, string>
 
+/** Value of a secret field whose stored value is to be removed on save. */
+export const CLEAR_SECRET = '\u0000clear'
+
 export type AccountDraft = {
   id: string
+  /** The id this account has in the config file; absent for a new account. */
+  storedId?: string
   values: Values
+  /** The values as loaded, to tell an emptied field from one never set. */
+  original: Values
   /** Secret keys that already have a stored value. */
   stored: Record<string, boolean>
 }
@@ -22,8 +32,11 @@ export type ChannelDraft = {
   enabledTouched: boolean
   defaultAccount: string
   values: Values
+  original: Values
   stored: Record<string, boolean>
   accounts: AccountDraft[]
+  /** Stored accounts the operator removed. */
+  removedAccounts: string[]
 }
 
 export type ModelDraft = {
@@ -58,6 +71,7 @@ export type WebDraft = {
   host: string
   port: string
   bot_username: string
+  storedBotUsername: string
 }
 
 export type ConfigDraft = {
@@ -74,27 +88,30 @@ const isStoredSecret = (value: unknown): boolean => typeof value === 'string' &&
 
 function draftValue(raw: unknown, def: FieldDef): string {
   if (def.kind === 'secret') return ''
-  if (def.kind === 'bool') {
+  if (def.kind === 'bool' || def.kind === 'switch') {
     if (typeof raw === 'boolean') return raw ? 'true' : 'false'
     const lowered = text(raw).trim().toLowerCase()
     if (['true', '1', 'yes'].includes(lowered)) return 'true'
     if (['false', '0', 'no'].includes(lowered)) return 'false'
     return ''
   }
-  if (Array.isArray(raw)) return raw.join(',')
+  // An argument list is edited as the JSON array it is.
+  if (def.kind === 'command') return Array.isArray(raw) ? (raw.length > 0 ? JSON.stringify(raw) : '') : text(raw)
+  // Ids arrive as strings; String() keeps every digit either way.
+  if (Array.isArray(raw)) return raw.map((item) => String(item)).join(',')
   if (def.kind === 'profile') return text(raw).trim()
   return text(raw)
 }
 
-function readFields(source: Record<string, unknown>, defs: FieldDef[]): { values: Values; stored: Record<string, boolean> } {
+function readFields(source: Record<string, unknown>, defs: FieldDef[]): { values: Values; original: Values; stored: Record<string, boolean> } {
   const values: Values = {}
   const stored: Record<string, boolean> = {}
   for (const def of defs) {
-    const raw = def.kind === 'profile' ? source.provider_preset ?? source.llm_provider : source[def.key]
+    const raw = source[def.key]
     values[def.key] = draftValue(raw, def)
     if (def.kind === 'secret') stored[def.key] = isStoredSecret(raw)
   }
-  return { values, stored }
+  return { values, original: { ...values }, stored }
 }
 
 function defaultAccountId(cfg: Record<string, unknown>): string {
@@ -114,9 +131,13 @@ function channelDraft(def: ChannelDef, cfg: Record<string, unknown>, configured:
       .sort(([a], [b]) => (a === defaultAccount ? -1 : b === defaultAccount ? 1 : a.localeCompare(b)))
       .slice(0, MAX_ACCOUNTS)
     for (const [id, value] of entries) {
-      accounts.push({ id, ...readFields(value as Record<string, unknown>, def.accountFields) })
+      accounts.push({ id, storedId: id, ...readFields(value as Record<string, unknown>, def.accountFields) })
     }
-    if (accounts.length === 0) accounts.push({ id: defaultAccount, ...readFields({}, def.accountFields) })
+    // A bot channel always shows one account to fill in; a channel with
+    // named accounts starts empty.
+    if (accounts.length === 0 && def.accounts !== 'named') {
+      accounts.push({ id: defaultAccount, ...readFields({}, def.accountFields) })
+    }
   }
   return {
     dirty: false,
@@ -125,11 +146,12 @@ function channelDraft(def: ChannelDef, cfg: Record<string, unknown>, configured:
     defaultAccount,
     ...readFields(cfg, def.fields),
     accounts,
+    removedAccounts: [],
   }
 }
 
 function profilesFromConfig(config: ConfigPayload): ProfileDraft[] {
-  const raw = asObject(config.provider_presets ?? config.llm_providers)
+  const raw = asObject(config.provider_presets)
   return Object.entries(raw)
     .filter(([id]) => id.trim() && id.trim().toLowerCase() !== 'main')
     .map(([id, value]) => {
@@ -153,6 +175,7 @@ export function draftFromConfig(config: ConfigPayload): ConfigDraft {
   const provider = text(config.llm_provider)
   const channels: Record<string, ChannelDraft> = {}
   for (const def of CHANNELS) {
+    if (def.custom) continue
     channels[def.name] = channelDraft(def, asObject(channelsCfg[def.name]), def.name in channelsCfg)
   }
   return {
@@ -178,6 +201,7 @@ export function draftFromConfig(config: ConfigPayload): ConfigDraft {
       host: text(config.web_host) || '127.0.0.1',
       port: text(config.web_port ?? 10961),
       bot_username: text(asObject(channelsCfg.web).bot_username),
+      storedBotUsername: text(asObject(channelsCfg.web).bot_username),
     },
     channels,
     soulsDir: text(config.souls_dir) || (text(config.data_dir).trim() ? `${text(config.data_dir).trim()}/souls` : ''),
@@ -242,30 +266,44 @@ export function nextProfileId(profiles: ProfileDraft[], base = ''): string {
 
 // --- encoding ------------------------------------------------------------------
 
-function parseIntList(input: string, name: string): number[] {
+// Ids stay strings from the input to the request body: a Discord snowflake
+// is larger than Number.MAX_SAFE_INTEGER and would lose its last digits.
+function parseIdList(input: string, name: string): string[] {
   const trimmed = input.trim()
   if (!trimmed) return []
-  let items: unknown[]
+  let items: string[]
   if (trimmed.startsWith('[')) {
-    try {
-      const parsed: unknown = JSON.parse(trimmed)
-      if (!Array.isArray(parsed)) throw new Error('not an array')
-      items = parsed
-    } catch (err) {
-      throw new Error(`${name} must be a valid JSON array of integers (${err instanceof Error ? err.message : String(err)})`)
-    }
+    // Take the tokens as written instead of JSON.parse, which would round
+    // an unquoted 19-digit id.
+    if (!trimmed.endsWith(']')) throw new Error(`${name} must be a CSV or JSON array of integers`)
+    items = trimmed.slice(1, -1).split(',').map((part) => part.trim().replace(/^"(.*)"$/, '$1'))
   } else {
-    items = trimmed.split(',').map((part) => part.trim()).filter(Boolean)
+    items = trimmed.split(',').map((part) => part.trim())
   }
-  const out: number[] = []
-  for (const item of items) {
-    const n = typeof item === 'number' ? item : /^-?\d+$/.test(String(item)) ? Number(item) : NaN
-    if (!Number.isSafeInteger(n)) throw new Error(`${name} must be a CSV or JSON array of integers`)
-    out.push(n)
+  const out: string[] = []
+  for (const item of items.filter(Boolean)) {
+    if (!/^-?\d+$/.test(item)) throw new Error(`${name} must be a CSV or JSON array of integers`)
+    // Canonical digits ("007" and "7" are one id), still as a string.
+    out.push(BigInt(item).toString())
   }
   return Array.from(new Set(out))
 }
 
+function parseCommand(value: string, name: string): unknown {
+  if (!value.startsWith('[')) return value
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(value)
+  } catch (err) {
+    throw new Error(`${name} must be a command line or a JSON array of strings (${err instanceof Error ? err.message : String(err)})`)
+  }
+  if (!Array.isArray(parsed) || parsed.length === 0 || parsed.some((item) => typeof item !== 'string')) {
+    throw new Error(`${name} must be a command line or a non-empty JSON array of strings`)
+  }
+  return parsed
+}
+
+// The value to send for one field: `undefined` leaves the key alone.
 function encodeField(def: FieldDef, raw: string, name: string): unknown {
   const value = raw.trim()
   if (!value) return undefined
@@ -273,15 +311,19 @@ function encodeField(def: FieldDef, raw: string, name: string): unknown {
     case 'bool':
       if (value !== 'true' && value !== 'false') throw new Error(`${name} must be true or false`)
       return def.asString ? value : value === 'true'
+    case 'switch':
+      return value === 'true' ? true : undefined
     case 'number':
       if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) {
         throw new Error(`${name} must be a non-negative integer`)
       }
       return def.asString ? value : Number(value)
-    case 'int-list': {
-      const list = parseIntList(value, name)
+    case 'id-list': {
+      const list = parseIdList(value, name)
       return list.length > 0 ? list : undefined
     }
+    case 'command':
+      return parseCommand(value, name)
     default:
       return value
   }
@@ -295,34 +337,92 @@ export function normalizeSoulPath(raw: string, soulsDir: string): string {
   return trimmed.toLowerCase().endsWith('.md') ? `${base}/${trimmed}` : `${base}/${trimmed}.md`
 }
 
-function encodeFields(defs: FieldDef[], values: Values, prefix: string, soulsDir: string): Record<string, unknown> {
+type FieldSource = { values: Values; original: Values; stored: Record<string, boolean> }
+
+function encodeFields(defs: FieldDef[], source: FieldSource, prefix: string, soulsDir: string): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const def of defs) {
     const name = `${prefix}.${def.key}`
+    const raw = source.values[def.key] || ''
+    if (def.kind === 'secret') {
+      if (raw === CLEAR_SECRET) {
+        if (source.stored[def.key]) out[def.key] = null
+      } else if (raw.trim()) {
+        out[def.key] = raw.trim()
+      }
+      continue
+    }
     const encoded = def.kind === 'soul'
-      ? normalizeSoulPath(values[def.key] || '', soulsDir) || undefined
-      : encodeField(def, values[def.key] || '', name)
-    if (encoded !== undefined) out[def.key] = encoded
+      ? normalizeSoulPath(raw, soulsDir) || undefined
+      : encodeField(def, raw, name)
+    const before = (source.original[def.key] || '').trim()
+    if (encoded !== undefined) {
+      out[def.key] = encoded
+    } else if (before && !(def.kind === 'switch' && before !== 'true')) {
+      // The field had a value and was emptied: remove the key.
+      out[def.key] = null
+    }
   }
   return out
 }
 
+function accountPayload(def: ChannelDef, account: AccountDraft, id: string, soulsDir: string): Record<string, unknown> {
+  const at = `${def.name}.${id}`
+  const renamed = account.storedId !== undefined && account.storedId !== id
+  // A renamed account is written under its new name and removed under the
+  // old one, so its stored secrets do not carry over.
+  const source: FieldSource = account.storedId === undefined || renamed
+    ? { values: account.values, original: {}, stored: {} }
+    : account
+  for (const field of def.accountFields ?? []) {
+    const value = account.values[field.key] || ''
+    const blankSecret = field.kind === 'secret' && (!value.trim() || value === CLEAR_SECRET)
+    if (renamed && blankSecret && account.stored[field.key]) {
+      throw new Error(`${at}: re-enter ${field.key} — a renamed account is saved as a new one, and the stored value cannot be read back.`)
+    }
+    if (field.required && value === CLEAR_SECRET) throw new Error(`${at}.${field.key} is required and cannot be removed`)
+    if (field.required && !value.trim() && !source.stored[field.key]) {
+      throw new Error(`${at}.${field.key} is required`)
+    }
+  }
+  const problem = def.checkAccount?.(account.values, source.stored)
+  if (problem) throw new Error(`${at}: ${problem}`)
+  return encodeFields(def.accountFields ?? [], source, at, soulsDir)
+}
+
 function channelPayload(def: ChannelDef, channel: ChannelDraft, soulsDir: string): Record<string, unknown> {
-  const out: Record<string, unknown> = encodeFields(def.fields, channel.values, def.name, soulsDir)
+  const out: Record<string, unknown> = encodeFields(def.fields, channel, def.name, soulsDir)
   if (channel.enabledTouched) out.enabled = channel.enabled
+  if (def.tier === 'experimental' && channel.values.experimental !== 'true' && !(channel.enabledTouched && !channel.enabled)) {
+    const writes = Object.entries(out).some(([key, value]) => key !== 'experimental' && value !== null)
+    if (writes) {
+      throw new Error(`${def.title} is experimental: turn on "experimental" in its section (channels.${def.name}.experimental: true), or the Server will refuse to start it.`)
+    }
+  }
   if (def.accountFields) {
+    const named = def.accounts === 'named'
     const defaultAccount = channel.defaultAccount.trim() || 'main'
     const accounts: Record<string, unknown> = {}
     for (const account of channel.accounts) {
-      const id = account.id.trim() || 'main'
-      const fields = encodeFields(def.accountFields, account.values, `${def.name}.${id}`, soulsDir)
-      const keepsSecret = Object.values(account.stored).some(Boolean)
-      if (Object.keys(fields).length === 0 && !keepsSecret && id !== defaultAccount) continue
-      if (id in accounts) throw new Error(`Duplicate ${def.title} account id: ${id}`)
-      accounts[id] = { enabled: true, ...fields }
+      const id = account.id.trim() || (named ? '' : 'main')
+      if (!id) throw new Error(`Every ${def.title} account needs a name.`)
+      if (def.accountNamePattern && !def.accountNamePattern.test(id)) {
+        throw new Error(`${def.name}.${id}: account names may only use letters, digits, '-' and '_' (max 64); the name is part of the inbound URL.`)
+      }
+      if (accounts[id] !== undefined && accounts[id] !== null) throw new Error(`Duplicate ${def.title} account id: ${id}`)
+      const fields = accountPayload(def, account, id, soulsDir)
+      if (account.storedId !== undefined && account.storedId !== id && !(account.storedId in accounts)) {
+        accounts[account.storedId] = null
+      }
+      const keepsSecret = account.storedId === id && Object.values(account.stored).some(Boolean)
+      if (Object.keys(fields).length === 0 && !keepsSecret && (named || id !== defaultAccount)) continue
+      accounts[id] = named ? fields : { enabled: true, ...fields }
+    }
+    for (const id of channel.removedAccounts) {
+      if (!(id in accounts)) accounts[id] = null
     }
     if (Object.keys(accounts).length > 0) {
-      out.default_account = defaultAccount
+      if (!named) out.default_account = defaultAccount
       out.accounts = accounts
     }
   }
@@ -336,11 +436,8 @@ function profilesPayload(profiles: ProfileDraft[]): Record<string, unknown> {
     if (!id) throw new Error('Every provider profile needs an id.')
     if (id === 'main') throw new Error('"main" is reserved for the global model settings.')
     if (id in out) throw new Error(`Duplicate provider profile id: ${id}`)
-    // The Server replaces the profile map as a whole and never returns stored
-    // keys, so a blank key here would erase the stored one.
-    if (profile.hasStoredKey && !profile.api_key.trim()) {
-      throw new Error(`Re-enter the API key for profile "${id}": saving profiles replaces them, and the stored key cannot be read back.`)
-    }
+    // The Server replaces the profile map as a whole, but a secret a profile
+    // leaves out keeps its stored value, so a blank key is safe here.
     out[id] = {
       ...(profile.provider.trim() ? { provider: profile.provider.trim().toLowerCase() } : {}),
       ...(profile.api_key.trim() ? { api_key: profile.api_key.trim() } : {}),
@@ -396,12 +493,16 @@ export function buildUpdate(draft: ConfigDraft): Record<string, unknown> {
     payload.web_enabled = draft.web.enabled
     payload.web_host = draft.web.host.trim() || '127.0.0.1'
     payload.web_port = port
-    if (draft.web.bot_username.trim()) payload.web_bot_username = draft.web.bot_username.trim()
   }
   const channelConfigs: Record<string, unknown> = {}
+  if (draft.web.dirty) {
+    const username = draft.web.bot_username.trim()
+    if (username) channelConfigs.web = { bot_username: username }
+    else if (draft.web.storedBotUsername.trim()) channelConfigs.web = { bot_username: null }
+  }
   for (const def of CHANNELS) {
     const channel = draft.channels[def.name]
-    if (!channel?.dirty) continue
+    if (def.custom || !channel?.dirty) continue
     const body = channelPayload(def, channel, draft.soulsDir)
     if (Object.keys(body).length > 0) channelConfigs[def.name] = body
   }

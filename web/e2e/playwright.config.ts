@@ -5,9 +5,18 @@ import { defineConfig, devices } from '@playwright/test'
 // exercise the exact bundle that ships inside the binary rather than a Vite
 // dev server. See fixtures/microclaw-server.ts for how the server is started.
 //
-// Every spec runs twice: at the phone size the console is designed for
-// (375x812, touch) and on a desktop viewport (1280x800).
+// Every spec runs twice in Chromium: at the phone size the console is
+// designed for (375x812, touch) and on a desktop viewport (1280x800).
+//
+// The layout, navigation and dark/light specs (console.spec.ts) also run in
+// WebKit at both sizes: Safari on macOS in dark mode is the visual reference
+// for the system-colour background, and WebKit resolves `Canvas`, `Field`
+// and `color-mix()` on its own.
 const chrome = devices['Desktop Chrome']
+const safari = devices['Desktop Safari']
+const PHONE = { viewport: { width: 375, height: 812 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true }
+const DESKTOP = { viewport: { width: 1280, height: 800 } }
+const WEBKIT_SPECS = /console\.spec\.ts$/
 
 export default defineConfig({
   testDir: './tests',
@@ -23,19 +32,9 @@ export default defineConfig({
     screenshot: 'only-on-failure',
   },
   projects: [
-    {
-      name: 'phone',
-      use: {
-        ...chrome,
-        viewport: { width: 375, height: 812 },
-        deviceScaleFactor: 2,
-        hasTouch: true,
-        isMobile: true,
-      },
-    },
-    {
-      name: 'desktop',
-      use: { ...chrome, viewport: { width: 1280, height: 800 } },
-    },
+    { name: 'phone', use: { ...chrome, ...PHONE } },
+    { name: 'desktop', use: { ...chrome, ...DESKTOP } },
+    { name: 'webkit-phone', testMatch: WEBKIT_SPECS, use: { ...safari, ...PHONE } },
+    { name: 'webkit-desktop', testMatch: WEBKIT_SPECS, use: { ...safari, ...DESKTOP } },
   ],
 })

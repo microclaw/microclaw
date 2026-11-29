@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use async_trait::async_trait;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
@@ -825,44 +823,6 @@ async fn process_with_agent_with_events_guarded_mode_inner(
             None => text,
         }
     })
-}
-
-/// Check if pending messages were queued during the last turn and spawn a
-/// new agent run to process them.
-///
-/// Channel adapters should call this after `process_with_agent_with_events`
-/// returns, passing the `Arc<AppState>` they already hold.
-pub fn maybe_rerun_for_pending(state: Arc<AppState>, channel: &str, chat_id: i64, chat_type: &str) {
-    let channel = channel.to_string();
-    let chat_type = chat_type.to_string();
-    tokio::spawn(async move {
-        // Check if there are pending messages (already drained by the previous call).
-        // The agent run will pick them up via get_new_user_messages_since because
-        // the channel adapter already stored them in DB.
-        // We just need to trigger a new run.
-        let pending = state.chat_turn_queue.drain_pending(&channel, chat_id).await;
-        if pending.is_empty() {
-            return;
-        }
-        info!(
-            chat_id,
-            channel = %channel,
-            pending_count = pending.len(),
-            "Queue-then-rerun: starting new agent run for pending messages"
-        );
-        let ctx = AgentRequestContext {
-            caller_channel: &channel,
-            chat_id,
-            chat_type: &chat_type,
-        };
-        if let Err(e) = process_with_agent_with_events(&state, ctx, None, None, None).await {
-            warn!(
-                chat_id,
-                channel = %channel,
-                "Queue-then-rerun dispatch failed: {e}"
-            );
-        }
-    });
 }
 
 fn truncate_for_log(text: &str, max_chars: usize) -> String {

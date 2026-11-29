@@ -65,6 +65,10 @@ export function post<T = Record<string, unknown>>(path: string, body?: unknown, 
   })
 }
 
+export function send<T = Record<string, unknown>>(method: 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T> {
+  return api<T>(path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+}
+
 // Opens a streaming GET (SSE). The caller reads the body with parseSseFrames.
 export async function openStream(path: string, signal: AbortSignal): Promise<Response> {
   const res = await fetch(path, {

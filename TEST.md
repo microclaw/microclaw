@@ -373,7 +373,7 @@ Since MicroClaw is a multi-platform bot with external dependencies (LLM APIs, Te
 | 23.5 | /reset command | Send `/reset` | Discord chat session cleared |
 | 23.6 | /skills command | Send `/skills` | Lists available skills |
 | 23.7 | /archive command | Send `/archive` | Archives current session |
-| 23.8 | allowed_channels whitelist | Configure discord_allowed_channels | Only responds in allowed channels |
+| 23.8 | allowed_channels whitelist | Configure channels.discord.allowed_channels | Only responds in allowed channels |
 | 23.9 | Ignore other bots | Another bot sends a message | Bot does not respond |
 
 ---

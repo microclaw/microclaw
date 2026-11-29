@@ -29,6 +29,10 @@ heartbeat and approval prompts are plain text.
 
 IRC currently does not use API tokens.
 
+All settings sit directly under `channels.irc` (one connection per config;
+there is no `accounts` map). `microclaw setup` writes this layout, including
+`experimental: true`, and asks for one IRC bot only.
+
 ```yaml
 channels:
   irc:

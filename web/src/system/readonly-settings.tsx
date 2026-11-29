@@ -9,7 +9,7 @@ const GROUPS: { title: string; keys: string[] }[] = [
   {
     title: 'Runtime',
     keys: [
-      'bot_username', 'data_dir', 'working_dir', 'working_dir_isolation', 'souls_dir', 'max_tokens',
+      'data_dir', 'working_dir', 'working_dir_isolation', 'souls_dir', 'max_tokens',
       'max_tool_iterations', 'max_document_size_mb', 'max_session_messages', 'max_history_messages',
       'high_risk_tool_user_confirmation_required', 'approval_channels', 'control_chat_ids',
     ],

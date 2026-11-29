@@ -1,10 +1,28 @@
 // Declarative channel forms for the Channels & Model page.
 //
+// CHANNELS is the one list of channels in the console: every channel the
+// Server can run, in the Server's order, with its support tier. The page, the
+// draft model and the save payload all iterate it; the browser tests compare
+// it with the Server's generated capability matrix.
+//
 // `fields` are written to `channels.<name>.<key>`; `accountFields` to
 // `channels.<name>.accounts.<id>.<key>`. To add a channel, append an entry —
 // the page renders it without further code.
 
-export type FieldKind = 'text' | 'secret' | 'bool' | 'number' | 'int-list' | 'profile' | 'soul'
+export type FieldKind =
+  | 'text'
+  | 'secret'
+  | 'bool'
+  | 'number'
+  /** Numeric platform ids (Discord snowflakes, Telegram chat ids). They do
+   * not fit a JS number, so they are read and sent as strings of digits. */
+  | 'id-list'
+  | 'profile'
+  | 'soul'
+  /** A boolean shown as a switch; off removes the key. */
+  | 'switch'
+  /** A shell command line, or a JSON array of strings run without a shell. */
+  | 'command'
 
 export type FieldDef = {
   /** YAML key. */
@@ -14,16 +32,33 @@ export type FieldDef = {
   kind?: FieldKind
   /** Send bool/number values as the strings the channel's config expects. */
   asString?: boolean
+  /** A new account cannot be saved without it. */
+  required?: boolean
 }
+
+export type ChannelTier = 'supported' | 'experimental'
 
 export type ChannelDef = {
   name: string
   title: string
+  /** `experimental` channels need `experimental: true` in their section. */
+  tier: ChannelTier
   steps: string[]
   hint?: string
   fields: FieldDef[]
-  /** Present for channels that run one or more bot accounts. */
+  /** Present for channels that run one or more accounts. */
   accountFields?: FieldDef[]
+  /**
+   * `bots`: at least one account and a `default_account`. `named`: zero or
+   * more accounts whose name is part of the channel's address (webhook).
+   */
+  accounts?: 'bots' | 'named'
+  /** Allowed account names, when the channel restricts them. */
+  accountNamePattern?: RegExp
+  /** Checks one account before saving; returns the problem, if any. */
+  checkAccount?: (values: Record<string, string>, stored: Record<string, boolean>) => string | undefined
+  /** Rendered by its own section (the Web channel's settings are top-level keys). */
+  custom?: boolean
 }
 
 const profile = (help: string): FieldDef => ({ key: 'provider_preset', kind: 'profile', help })
@@ -35,6 +70,7 @@ export const MAX_ACCOUNTS = 10
 export const CHANNELS: ChannelDef[] = [
   {
     name: 'telegram',
+    tier: 'supported',
     title: 'Telegram',
     steps: [
       'Open Telegram and chat with @BotFather.',
@@ -44,18 +80,20 @@ export const CHANNELS: ChannelDef[] = [
     ],
     fields: [
       profile('Channel-level LLM provider profile.'),
-      { key: 'allowed_user_ids', kind: 'int-list', placeholder: '123,456', help: 'Allowlist of user ids (CSV or JSON array). Merged with each account\'s list.' },
+      { key: 'allowed_user_ids', kind: 'id-list', placeholder: '123,456', help: 'Allowlist of user ids (CSV or JSON array). Merged with each account\'s list.' },
     ],
+    accounts: 'bots',
     accountFields: [
       { key: 'bot_token', kind: 'secret', placeholder: '123456:ABC…', help: 'BotFather token.' },
       username('Telegram username without @, used as the group mention trigger.'),
       profile('LLM provider profile for this bot.'),
       soul,
-      { key: 'allowed_user_ids', kind: 'int-list', placeholder: '123,456', help: 'Private-chat allowlist for this bot (CSV or JSON array).' },
+      { key: 'allowed_user_ids', kind: 'id-list', placeholder: '123,456', help: 'Private-chat allowlist for this bot (CSV or JSON array).' },
     ],
   },
   {
     name: 'discord',
+    tier: 'supported',
     title: 'Discord',
     steps: [
       'Create an application and bot in the Discord Developer Portal.',
@@ -64,15 +102,17 @@ export const CHANNELS: ChannelDef[] = [
       'Paste the bot token below.',
     ],
     fields: [profile('Channel-level LLM provider profile.')],
+    accounts: 'bots',
     accountFields: [
       { key: 'bot_token', kind: 'secret', placeholder: 'MTA…', help: 'Discord bot token.' },
-      { key: 'allowed_channels', kind: 'int-list', placeholder: '1234567890', help: 'Only these channel ids can trigger the bot (CSV).' },
+      { key: 'allowed_channels', kind: 'id-list', placeholder: '1234567890', help: 'Only these channel ids can trigger the bot (CSV).' },
       username(),
       profile('LLM provider profile for this bot.'),
     ],
   },
   {
     name: 'slack',
+    tier: 'supported',
     title: 'Slack',
     steps: [
       'Create an app at api.slack.com/apps.',
@@ -83,6 +123,7 @@ export const CHANNELS: ChannelDef[] = [
     ],
     hint: 'Required: bot token and app token.',
     fields: [],
+    accounts: 'bots',
     accountFields: [
       { key: 'bot_token', kind: 'secret', placeholder: 'xoxb-…', help: 'Bot User OAuth Token.' },
       { key: 'app_token', kind: 'secret', placeholder: 'xapp-…', help: 'App-level token for Socket Mode.' },
@@ -95,6 +136,7 @@ export const CHANNELS: ChannelDef[] = [
   },
   {
     name: 'feishu',
+    tier: 'supported',
     title: 'Feishu / Lark',
     steps: [
       'Create a custom app on the Feishu Open Platform (or Lark Developer).',
@@ -105,6 +147,7 @@ export const CHANNELS: ChannelDef[] = [
     ],
     hint: 'Required: App ID and App Secret. Domain is "feishu" (China) or "lark" (international).',
     fields: [],
+    accounts: 'bots',
     accountFields: [
       { key: 'app_id', placeholder: 'cli_xxx', help: 'App ID.' },
       { key: 'app_secret', kind: 'secret', help: 'App Secret.' },
@@ -118,6 +161,7 @@ export const CHANNELS: ChannelDef[] = [
   },
   {
     name: 'weixin',
+    tier: 'supported',
     title: 'Weixin',
     steps: [
       'Enable Weixin, then log in once per account.',
@@ -133,6 +177,7 @@ export const CHANNELS: ChannelDef[] = [
       { key: 'base_url', placeholder: 'https://ilinkai.weixin.qq.com', help: 'Weixin API base URL.' },
       { key: 'cdn_base_url', placeholder: 'https://novac2c.cdn.weixin.qq.com/c2c', help: 'Weixin CDN base URL.' },
     ],
+    accounts: 'bots',
     accountFields: [
       { key: 'allowed_user_ids', placeholder: 'alice@im.wechat', help: 'Per-account allowlist (CSV).' },
       { key: 'webhook_token', kind: 'secret', help: 'Per-account webhook token.' },
@@ -144,14 +189,60 @@ export const CHANNELS: ChannelDef[] = [
     ],
   },
   {
+    name: 'web',
+    tier: 'supported',
+    title: 'Web',
+    steps: [],
+    fields: [],
+    custom: true,
+  },
+  {
+    name: 'webhook',
+    tier: 'supported',
+    title: 'Webhook (custom bridge)',
+    steps: [
+      'Add an account; its name is part of the inbound URL.',
+      'Your bridge POSTs each message as JSON to /api/v1/channels/webhook/<account>/messages with "Authorization: Bearer <token>".',
+      'Replies leave through outbound_url (a JSON POST) or outbound_command (message in the environment and on stdin). Set exactly one.',
+      'Save, then restart MicroClaw.',
+    ],
+    hint: 'This channel replaces the DingTalk, QQ, WhatsApp, Signal, Nostr and Email bridges of 0.31.',
+    fields: [],
+    accounts: 'named',
+    accountNamePattern: /^[A-Za-z0-9_-]{1,64}$/,
+    accountFields: [
+      { key: 'token', kind: 'secret', required: true, help: 'Required. The bridge sends it as a Bearer token on every inbound POST.' },
+      { key: 'outbound_url', placeholder: 'https://bridge.example/reply', help: 'Replies are POSTed here as JSON.' },
+      { key: 'outbound_token', kind: 'secret', help: 'Optional Bearer token sent with outbound POSTs.' },
+      { key: 'outbound_command', kind: 'command', placeholder: '/usr/local/bin/send-reply', help: 'Alternative to the URL. A command line (run with sh -c) or a JSON array of arguments (run directly).' },
+      { key: 'allowed_senders', placeholder: 'alice,bob', help: 'Only these sender ids are answered (CSV). Blank allows everyone the bridge forwards.' },
+      { key: 'max_text_len', kind: 'number', placeholder: 'no limit', help: 'Split replies into parts of at most this many bytes.' },
+      username(),
+      { key: 'model', placeholder: 'gpt-5.2', help: 'Model override for this account.' },
+      { key: 'enabled', kind: 'bool', help: 'false keeps the account in the file but stops it.' },
+    ],
+    checkAccount: (values) => {
+      const url = (values.outbound_url || '').trim()
+      const command = (values.outbound_command || '').trim()
+      if (url && command) return 'set either outbound_url or outbound_command, not both'
+      if (!url && !command) return 'set outbound_url or outbound_command so replies can leave'
+      if (url && !/^https?:\/\//.test(url)) return 'outbound_url must be an http(s) URL'
+      return undefined
+    },
+  },
+  {
     name: 'irc',
+    tier: 'experimental',
     title: 'IRC',
     steps: [
+      'Turn on the experimental opt-in: IRC is not covered by the 1.0 support promise.',
       'Set the server and nick.',
       'List channels comma-separated, for example #general,#bot.',
       'Use the TLS fields for secure endpoints.',
     ],
+    hint: 'Experimental: the Server refuses to start an IRC section without experimental: true.',
     fields: [
+      { key: 'experimental', kind: 'switch', help: 'channels.irc.experimental: true. Required to run the IRC channel.' },
       { key: 'server', placeholder: 'irc.libera.chat', help: 'Server hostname.' },
       { key: 'port', kind: 'number', asString: true, placeholder: '6697', help: 'Usually 6667, or 6697 with TLS.' },
       { key: 'nick', placeholder: 'microclaw', help: 'Bot nickname.' },

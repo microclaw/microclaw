@@ -255,6 +255,12 @@ impl ChannelAdapter for IrcAdapter {
         ]
     }
 
+    /// Tool and scheduler sends are stored as one outbox row per native
+    /// message, so a retry resumes at the message that failed.
+    fn text_chunk_limit_bytes(&self) -> Option<usize> {
+        Some(self.message_max_len.max(32))
+    }
+
     async fn send_text(&self, external_chat_id: &str, text: &str) -> Result<(), String> {
         let sanitized = sanitize_irc_text(text);
         for chunk in split_irc_text(&sanitized, self.message_max_len.max(32)) {
@@ -262,6 +268,21 @@ impl ChannelAdapter for IrcAdapter {
                 .await?;
         }
         Ok(())
+    }
+
+    async fn send_reply_tracked(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        _ctx: &microclaw::engine::channel_adapter::OutboundContext,
+        _delivery_id: &str,
+    ) -> Result<(), microclaw::engine::channel_adapter::PartialDelivery> {
+        let parts = split_irc_text(&sanitize_irc_text(text), self.message_max_len.max(32));
+        microclaw::engine::channel_adapter::send_parts_in_order(parts, |_, part| async move {
+            self.send_raw(format!("PRIVMSG {} :{}", external_chat_id, part))
+                .await
+        })
+        .await
     }
 
     async fn send_attachment(

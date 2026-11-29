@@ -264,6 +264,12 @@ impl ChannelAdapter for TelegramAdapter {
         ]
     }
 
+    /// Tool and scheduler sends are stored as one outbox row per native
+    /// message, so a retry resumes at the message that failed.
+    fn text_chunk_limit_bytes(&self) -> Option<usize> {
+        Some(TELEGRAM_MAX_LEN)
+    }
+
     async fn send_text(&self, external_chat_id: &str, text: &str) -> Result<(), String> {
         let (telegram_chat_id, thread_id) =
             Self::parse_telegram_external_chat_id(external_chat_id)?;
@@ -287,6 +293,31 @@ impl ChannelAdapter for TelegramAdapter {
         } else {
             Err("Telegram rejected at least one part of the reply".to_string())
         }
+    }
+
+    async fn send_reply_tracked(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        ctx: &OutboundContext,
+        _delivery_id: &str,
+    ) -> Result<(), microclaw::engine::channel_adapter::PartialDelivery> {
+        let (chat, thread, reply_to) = Self::target(external_chat_id, ctx).map_err(|e| {
+            microclaw::engine::channel_adapter::PartialDelivery::nothing_delivered(text, e)
+        })?;
+        let bot = &self.bot;
+        microclaw::engine::channel_adapter::send_parts_in_order(
+            split_response_text(text),
+            |index, part| async move {
+                let reply_id = if index == 0 { reply_to } else { None };
+                if send_telegram_markdown_or_plain(bot, chat, &part, thread, reply_id).await {
+                    Ok(())
+                } else {
+                    Err("Telegram rejected a part of the reply".to_string())
+                }
+            },
+        )
+        .await
     }
 
     async fn send_notice(
@@ -1245,8 +1276,11 @@ fn reply_quote_context(msg: &Message) -> Option<(Option<String>, String)> {
     )
 }
 
+/// Longest text Telegram accepts in one message.
+const TELEGRAM_MAX_LEN: usize = 4096;
+
 fn split_response_text(text: &str) -> Vec<String> {
-    const MAX_LEN: usize = 4096;
+    const MAX_LEN: usize = TELEGRAM_MAX_LEN;
 
     if text.len() <= MAX_LEN {
         return vec![text.to_string()];

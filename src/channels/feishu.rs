@@ -367,6 +367,41 @@ impl FeishuAdapter {
 
     /// The message an outbound action hangs off: the one being answered,
     /// else the inbound thread's root. Only used in topic mode.
+    /// The reaction protocol of a final reply: send the reaction, separate
+    /// the thinking block, and return the text that is left to post (`None`
+    /// when the reply was a reaction only or has no visible text).
+    async fn reply_outbound(&self, text: &str, ctx: &OutboundContext) -> Option<String> {
+        let message_id = ctx.reply_to_message_id.as_deref().unwrap_or("");
+        let (visible, thinking) = split_feishu_visible_and_thinking(text);
+        if !thinking.is_empty() {
+            info!(
+                "Feishu: separated thinking block from visible reply ({} chars)",
+                thinking.chars().count()
+            );
+        }
+        let plan = parse_feishu_reaction_plan(&visible);
+        let mut sent_reaction = false;
+        if let Some(reaction_token) = plan.token.as_deref() {
+            sent_reaction = self.send_reaction_token(reaction_token, message_id).await;
+        }
+        let outbound_visible = if plan.reaction_only {
+            if sent_reaction {
+                return None;
+            }
+            if !plan.allow_text_fallback_on_reaction_failure {
+                warn!("Feishu: reaction-only requested but the reaction could not be sent");
+                return None;
+            }
+            visible
+        } else if plan.token.is_some() {
+            plan.text
+        } else {
+            visible
+        };
+        let outbound = compose_feishu_outbound(self.show_thinking, &thinking, &outbound_visible);
+        (!outbound.is_empty()).then_some(outbound)
+    }
+
     fn anchor<'a>(&self, ctx: &'a OutboundContext) -> Option<&'a str> {
         if !self.topic_mode {
             return None;
@@ -586,40 +621,41 @@ impl ChannelAdapter for FeishuAdapter {
         text: &str,
         ctx: &OutboundContext,
     ) -> Result<(), String> {
-        let message_id = ctx.reply_to_message_id.as_deref().unwrap_or("");
-        let (visible, thinking) = split_feishu_visible_and_thinking(text);
-        if !thinking.is_empty() {
-            info!(
-                "Feishu: separated thinking block from visible reply ({} chars)",
-                thinking.chars().count()
-            );
-        }
-        let plan = parse_feishu_reaction_plan(&visible);
-        let mut sent_reaction = false;
-        if let Some(reaction_token) = plan.token.as_deref() {
-            sent_reaction = self.send_reaction_token(reaction_token, message_id).await;
-        }
-        let outbound_visible = if plan.reaction_only {
-            if sent_reaction {
-                return Ok(());
-            }
-            if !plan.allow_text_fallback_on_reaction_failure {
-                warn!("Feishu: reaction-only requested but the reaction could not be sent");
-                return Ok(());
-            }
-            visible
-        } else if plan.token.is_some() {
-            plan.text
-        } else {
-            visible
-        };
-        let outbound = compose_feishu_outbound(self.show_thinking, &thinking, &outbound_visible);
-        if outbound.is_empty() {
+        let Some(outbound) = self.reply_outbound(text, ctx).await else {
             return Ok(());
-        }
+        };
         self.post_text(external_chat_id, &outbound, self.anchor(ctx))
             .await
             .map(|_| ())
+    }
+
+    async fn send_reply_tracked(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        ctx: &OutboundContext,
+        delivery_id: &str,
+    ) -> Result<(), microclaw::engine::channel_adapter::PartialDelivery> {
+        let Some(outbound) = self.reply_outbound(text, ctx).await else {
+            return Ok(());
+        };
+        let anchor = self.anchor(ctx);
+        microclaw::engine::channel_adapter::send_parts_in_order(
+            split_text(&outbound, FEISHU_TEXT_MAX_LEN),
+            |index, part| async move {
+                let uuid = feishu_uuid_for(&format!("{delivery_id}:{}", index + 1));
+                self.post_message(
+                    external_chat_id,
+                    "text",
+                    feishu_text_content(&part),
+                    anchor,
+                    Some(&uuid),
+                )
+                .await
+                .map(|_| ())
+            },
+        )
+        .await
     }
 
     async fn send_notice(

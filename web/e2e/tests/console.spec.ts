@@ -59,6 +59,8 @@ test('all four pages fit the viewport with no horizontal scroll', async ({ page,
   for (const name of ['Channels & Model', 'System'] as const) {
     await openPage(page, name)
     const summaries = page.locator('.page-body details > summary')
+    // The sections render once the config (or the status) has loaded.
+    await expect(summaries.first()).toBeVisible()
     const count = await summaries.count()
     expect(count).toBeGreaterThan(3)
     for (let i = 0; i < count; i += 1) {
@@ -80,7 +82,7 @@ test('navigation is a bottom bar on phones and a left rail on desktop', async ({
   const nav = page.getByRole('navigation', { name: 'Pages' })
   const box = (await nav.boundingBox())!
   const viewport = page.viewportSize()!
-  if (testInfo.project.name === 'phone') {
+  if (testInfo.project.name.endsWith('phone')) {
     expect(box.width).toBe(viewport.width)
     expect(Math.round(box.y + box.height)).toBe(viewport.height)
     // 44px minimum touch targets.

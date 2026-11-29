@@ -78,7 +78,7 @@ document must be updated together with it.
 
 | Method | 0.31 path | 1.0 path | Notes |
 |---|---|---|---|
-| GET | `/api/config` | `/api/v1/config` | ID lists (`discord_allowed_channels`, `allowed_channels`, `allowed_groups`, `allowed_user_ids`, `control_chat_ids`) are returned as **strings**. `api_keys` pools are masked like `api_key`. |
+| GET | `/api/config` | `/api/v1/config` | ID lists (`control_chat_ids`; `allowed_channels`, `allowed_groups`, `allowed_user_ids` inside `channels`) are returned as **strings**. The 0.31 flat channel keys are never returned, and `PUT` rejects them with `400`. `api_keys` pools are masked like `api_key`. |
 | PUT | `/api/config` | `/api/v1/config` | Body semantics are now defined: absent = unchanged; `null` = remove the key (was: no way to clear); `"***"` in a secret = keep the stored value (was: stored literally in provider presets); a secret omitted from a wholly replaced section is kept; nested keys are written at the right place (was: column 0). ID lists accept integers or digit strings. `400` if the result would not load. |
 | GET | `/api/config/self_check` | `/api/v1/config/self_check` | |
 

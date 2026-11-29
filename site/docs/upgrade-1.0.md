@@ -101,11 +101,52 @@ In-code migrations older than 0.31 that are gone with them:
   skills directory (both date from February 2026; a 0.31 data directory
   already has the new layout).
 
-Still accepted in 1.0 (not removed): the flat channel keys
-`telegram_bot_token`, `bot_username`, `allowed_groups`, `discord_bot_token`,
-`discord_allowed_channels`, `discord_no_mention`, and `llm_providers` /
-`channels.<name>.llm_provider`. Prefer `channels.<name>.*` and
-`provider_presets` in new configs.
+The 0.31 flat channel keys moved into their sections. A file **without**
+`version` (a 0.31 file) still loads them, so an unmigrated install keeps
+running; a `version: 1` file that has one is refused with the replacement
+named. `--migrate` moves them, and the setup wizard, the Web console and
+`PUT /api/v1/config` read and write only the nested form (the API answers
+`400` for a flat field and names the nested one):
+
+| 0.31 key | 1.0 | What `--migrate` does |
+|---|---|---|
+| `telegram_bot_token` | `channels.telegram.bot_token` | Moves the value. |
+| `allowed_groups` | `channels.telegram.allowed_groups` | Moves the value. |
+| `discord_bot_token` | `channels.discord.bot_token` | Moves the value. |
+| `discord_allowed_channels` | `channels.discord.allowed_channels` | Moves the value. |
+| `discord_no_mention` | `channels.discord.no_mention` | Moves the value. |
+| `bot_username` | `channels.<name>.bot_username` | Copies it to every channel (and channel account) that has no name of its own — it was the default for all of them — then removes it. |
+| `llm_providers` | `provider_presets` | Renames the section; an alias already in `provider_presets` wins key by key. |
+| `channels.<name>.llm_provider` (also under `accounts.<id>`) | `channels.<name>.provider_preset` | Renames the key. |
+
+0.31 used the flat Telegram and Discord keys only while `channels:` was
+empty. So with an empty `channels:` the new sections are written
+`enabled: true` (nothing changes); with a non-empty one a flat token was not
+in effect and its section is written `enabled: false` — set it to `true` to
+use it. A flat key without its token (for example `allowed_groups` with no
+`telegram_bot_token`) did nothing and is deleted. Before and after:
+
+```yaml
+# 0.31
+telegram_bot_token: "123:abc"
+bot_username: "my_bot"
+allowed_groups: [-1001234567890]
+llm_providers:
+  fast: { provider: openai, model: gpt-4o-mini }
+
+# 1.0 (after `microclaw upgrade --migrate`)
+version: 1
+provider_presets:
+  fast: { provider: openai, model: gpt-4o-mini }
+channels:
+  telegram:
+    enabled: true
+    bot_token: "123:abc"
+    allowed_groups: [-1001234567890]
+    bot_username: "my_bot"
+  web:
+    bot_username: "my_bot"
+```
 
 ### Unknown config keys {#unknown-config-keys}
 
@@ -137,12 +178,64 @@ the example file write it. A `version` this binary does not know is refused.
 `[removed-channels] N configured channel(s) no longer exist: …`
 
 The DingTalk, QQ, WhatsApp, Signal, Nostr and Email bridge adapters and the
-iMessage adapter are removed. Remove the section from `channels:`, or move it
-to the generic `webhook` channel.
+iMessage adapter are removed (Matrix already went in 0.28). A config that
+still has one of these sections fails at load. Remove the section from
+`channels:`, or move it to the generic
+[`webhook` channel](./channel-setup-webhook): the six bridge adapters never
+talked to the platform themselves, so the bridge you already run keeps
+working with two changed calls.
 
-> **Placeholder — owned by the channels work:** the `channels.webhook`
-> config, the inbound/outbound protocol and a per-channel mapping from the
-> old sections will be documented here.
+The dry run prints, for each removed section, the
+`channels.webhook.accounts.<name>` block built from your own settings
+(tokens are referred to by their old key, not printed). `--migrate` does not
+do this step: the inbound path and header change, so your bridge has to
+change with it.
+
+Before and after, for a QQ bridge:
+
+```yaml
+# 0.31
+channels:
+  qq:
+    enabled: true
+    webhook_token: "s3cret"
+    send_command: "qq-send --to \"$MICROCLAW_QQ_TARGET\" \"$MICROCLAW_QQ_TEXT\""
+    allowed_user_ids: "10001,10002"
+
+# 1.0
+channels:
+  webhook:
+    accounts:
+      qq:
+        token: "s3cret"
+        outbound_command: "qq-send --to \"$MICROCLAW_WEBHOOK_CHAT_ID\" \"$MICROCLAW_WEBHOOK_TEXT\""
+        allowed_senders: ["10001", "10002"]
+```
+
+| Removed channel | 0.31 keys | In `channels.webhook.accounts.<name>` |
+|---|---|---|
+| `dingtalk` | `webhook_token`, `robot_webhook_url` | `token`; `outbound_url` of a bridge that posts to the robot webhook |
+| `qq`, `signal` | `webhook_token`, `send_command`, `allowed_user_ids` / `allowed_numbers` | `token`, `outbound_command`, `allowed_senders` |
+| `nostr` | `webhook_token`, `publish_command`, `allowed_pubkeys` | `token`, `outbound_command`, `allowed_senders` |
+| `email` | `webhook_token`, `sendmail_path`, `from_address`, `allowed_senders` | `token`; `outbound_command` (a script that calls `sendmail`); `allowed_senders` |
+| `whatsapp` | `webhook_verify_token`, `access_token`, `phone_number_id` | `token`; `outbound_url` of a bridge that calls the WhatsApp Cloud API |
+| `imessage` | `service` | no replacement in the Server |
+
+What changes for the bridge:
+
+- **Inbound**: `POST /api/v1/channels/webhook/<name>/messages` with
+  `Authorization: Bearer <token>` (or `X-Webhook-Token`) and the documented
+  JSON body, instead of `/qq/events`, `/signal/messages`, … with
+  `x-<channel>-webhook-token`. The token is now required.
+- **Outbound commands** get the reply in `MICROCLAW_WEBHOOK_TEXT` and the
+  chat in `MICROCLAW_WEBHOOK_CHAT_ID` (and on stdin) instead of
+  `MICROCLAW_<CHANNEL>_TEXT` / `_TARGET`.
+- **History**: the channel is now named `webhook.<name>`, so the new account
+  starts new chats; the old chats stay in the database, readable in the Web
+  console.
+
+The full protocol is in
+[Generic Webhook Channel](./channel-setup-webhook#migrating-from-the-removed-channels).
 
 ### No config file {#no-config}
 
@@ -297,17 +390,115 @@ mode.
 
 ### Channels
 
-> **Placeholder — owned by the channels work:** the unified inbound
-> pipeline, the capability matrix and the `webhook` channel.
+Supported in 1.0: Telegram, Discord, Slack, Feishu / Lark, Weixin, Web and
+the generic [`webhook` channel](./channel-setup-webhook). The removed ones
+are covered [above](#removed-channels).
 
-### SDK: one crate, `microclaw`
+- **IRC is experimental** and has to be opted into. Without the line below
+  the Server refuses to start and says so; `microclaw setup` and the Web
+  console write it for you:
 
-> **Placeholder — owned by the SDK work:** dependency and import changes,
-> `SdkError`, presets as features, custom tool registration. See
-> [docs/releases/upgrade-guide.md](https://github.com/microclaw/microclaw/blob/main/docs/releases/upgrade-guide.md)
-> for the crate merge.
+  ```yaml
+  channels:
+    irc:
+      enabled: true
+      experimental: true   # new in 1.0: required
+      server: "irc.example.com"
+      nick: "microclaw"
+      channels: "#general"
+  ```
 
-### Web console
+- **Feishu / Lark approval buttons**: approval prompts are now an
+  interactive card. Subscribe the app to the card action callback
+  (`card.action.trigger`) and grant it permission to send and update
+  interactive cards; without the subscription a tap does nothing (the text
+  reply `1` / `2` / `3` still works). In webhook mode a configured
+  `verification_token` is now checked on every event and callback, not only
+  on the URL challenge. Feishu also gains the progress heartbeat, file-diff
+  messages, reply quotes and pinning. See
+  [Feishu / Lark setup](./channel-setup-feishu-lark).
+- **One inbound pipeline.** Every channel now goes through the same steps
+  (duplicate drop, slash commands, storage, group mention gating, turn
+  queue, typing, run, heartbeat, approvals, delivery with the outbox). What
+  you may notice:
+  - slash commands are not answered in a Telegram group that is not in
+    `allowed_groups`, and command replies go to the topic they were sent in;
+  - Feishu, Weixin and IRC queue a message that arrives during a running
+    turn and answer it afterwards, and retry a failed send through the
+    delivery outbox instead of recording it as delivered;
+  - Feishu and Weixin no longer store slash commands in chat history;
+  - Feishu's `show_progress` tool log is replaced by the shared heartbeat.
+- **Declared capabilities.** Progress heartbeats, approval buttons and diff
+  messages appear only where the channel can do them (Weixin: no heartbeat,
+  text approvals; IRC: plain text only). The
+  [capability matrix](./generated-channel-capabilities) lists them.
+- **A cargo feature per channel** (`channel-telegram`, `channel-discord`,
+  `channel-slack`, `channel-feishu`, `channel-weixin`, `channel-webhook`,
+  `channel-irc`; all on by default). Only matters if you build from source
+  with `--no-default-features`: a config that enables a channel the build
+  lacks fails at start.
 
-> **Placeholder — owned by the Web work:** the four pages, the phone layout,
-> light and dark.
+### Library: one crate, `microclaw` {#library}
+
+Only for Rust programs that embed MicroClaw. `microclaw-core`,
+`microclaw-engine` and `microclaw-sdk` are merged into one crate,
+`microclaw`; the three old crates get a final, empty deprecation release
+that points to `microclaw`. In short:
+
+- **Dependency**: `microclaw = "1"` (the default `standard` feature is the
+  Agent Engine). `default-features = false` with `runtime` gives `Runtime`
+  and `RunExecutor` without the engine, `minimal` the protocol types only;
+  `otel`, `acp`, `document-tools` and `remote-worker` are opt-in (`full`
+  has all four).
+- **Imports**: `microclaw_sdk::X` → `microclaw::X`; `microclaw_core::…` →
+  `microclaw::protocol::…`. `microclaw-engine` has no replacement: the
+  engine is internal.
+- **Building**: `MicroClaw::configure(FullRuntimeConfig::…)` →
+  `MicroClaw::builder().provider(…).model(…).api_key(…)` plus `.data_dir(…)`
+  or `.temporary_storage()`; `MicroClaw::builder(path)` →
+  `builder_from_config_file(path)`.
+- **Errors**: `SdkError` → `Error`, a `#[non_exhaustive]` enum with
+  `kind()`, `is_retryable()` and `source()`; a cancelled run ends with
+  `RunStatus::Cancelled`.
+- **Behaviour**: a requested shell sandbox that the machine lacks makes
+  `build()` fail (`Error::SandboxUnavailable`) unless you call
+  `.allow_unsandboxed_fallback(true)`; a runtime configured in code asks
+  before high-risk tools (`.approvals(ApprovalMode::Never)` for the old
+  behaviour); no caller channel name (such as `code`) is special any more.
+- **New**: custom tools (`Tool::builder(…)` + `.tool(…)`), per-agent tool
+  lists, `microclaw::testing::ScriptedModel`.
+- Protocol structs and enums that will grow are `#[non_exhaustive]`: use
+  their constructors and add a wildcard `match` arm.
+
+The complete old → new table is
+[Migrating from `microclaw-sdk` 0.31](./embedding-rust.md#migrating-from-microclaw-sdk-031).
+
+### Web console {#web-console}
+
+The console is rebuilt as four pages, designed for a phone first (bottom
+navigation at 375px, a left rail and a session list beside the chat from
+1024px):
+
+| Page | What is there |
+|---|---|
+| **Chat** | sessions, streamed replies, tool cards, file diffs, the approval card in the thread, a stop button that cancels the run on the Server; a message sent during a run is answered after it |
+| **Tasks** | the approvals inbox (every waiting approval, from any browser), and all scheduled tasks: create (prompt or direct-exec command), edit, pause, resume, cancel, delete, run history |
+| **Channels & Model** | provider, model, key, provider presets, embeddings; every supported channel including webhook accounts and IRC with its opt-in |
+| **System** | version, config check, security posture, appearance, password, paired devices, API keys, Skills, usage, a read-only view of the other settings |
+
+What moved or went away:
+
+- The 13-tab settings dialog is gone: its channel and model settings are on
+  **Channels & Model**, access settings (password, API keys, paired devices)
+  on **System**. Settings without a form (runtime limits, memory, sandbox,
+  tool and egress policy, A2A, …) are shown read-only on **System** and are
+  edited in the config file.
+- The **Usage**, **Governance** and **Learning** panels are removed from the
+  UI. Their data is still served by `GET /api/v1/governance` and
+  `/api/v1/learning/*`; the current session's usage is a card on **System**.
+- The console reads and writes channel settings only in their nested form
+  (`channels.<name>.*`, `provider_presets`); see
+  [config keys](#config-keys).
+- **Dark and light** only, following the system by default, with a toggle
+  in every page header that is remembered per browser (System → Appearance
+  → *System* forgets it). The theme-colour picker is gone.

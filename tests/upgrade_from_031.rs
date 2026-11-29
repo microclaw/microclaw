@@ -203,12 +203,16 @@ fn upgrade_031_data_dir_dry_run_migrate_start_and_roll_back() {
     for expected in [
         "database: schema v44 -> v45",
         "[database-migration]",
-        "[config-keys] 2 config key(s) removed or renamed",
+        "[config-keys] 3 config key(s) removed or renamed",
         "`timezone` (top level)",
+        "renamed key `bot_username` (top level): moved to `channels.<name>.bot_username`",
         "override_timezone",
         "`web_auth_token` (top level)",
         "[config-version]",
         "[removed-channels] 1 configured channel(s) no longer exist: dingtalk",
+        // The webhook account that replaces it, from the user's settings.
+        "channels:\n            webhook:\n              accounts:\n                dingtalk:\n",
+        "(was POST /dingtalk/messages with x-dingtalk-webhook-token)",
         "[default-password]",
         "web_host is 0.0.0.0 (not loopback)",
         "[api-clients]",
@@ -243,6 +247,10 @@ fn upgrade_031_data_dir_dry_run_migrate_start_and_roll_back() {
         "{out}"
     );
     assert!(out.contains("Config: version: 1 added"), "{out}");
+    assert!(
+        out.contains("Config: bot_username: moved to channels.web.bot_username"),
+        "{out}"
+    );
     assert!(out.contains("[removed-channels]"), "{out}");
     assert!(!out.contains("[config-keys]"), "{out}");
     assert_eq!(schema_version(&install.db), 45);
@@ -272,6 +280,11 @@ fn upgrade_031_data_dir_dry_run_migrate_start_and_roll_back() {
     let migrated = std::fs::read_to_string(&install.config).unwrap();
     assert!(migrated.contains("\nversion: 1\n"));
     assert!(migrated.contains("# timezone: \"Asia/Shanghai\""));
+    assert!(
+        migrated.contains("  web:\n    enabled: true\n    bot_username: fixture_bot\n"),
+        "{migrated}"
+    );
+    assert!(!migrated.contains("\nbot_username:"), "{migrated}");
     let cut = migrated.find("  dingtalk:").unwrap();
     std::fs::write(&install.config, &migrated[..cut]).unwrap();
 

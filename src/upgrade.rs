@@ -20,21 +20,19 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::config::{
-    config_file_version, config_key_issues, Config, ConfigKeyIssue, ConfigKeyIssueKind,
+    config_file_version, config_key_issues, moved_key_issues, Config, ConfigKeyIssue,
+    ConfigKeyIssueKind,
 };
 use crate::db::{
     schema_baseline, schema_migration_notes, schema_refusal, schema_version_current, Database,
     SchemaRefusal, SchemaState,
 };
+use microclaw::engine::channel_adapter::{removed_channel_message, REMOVED_CHANNELS};
 
 /// Version of the running binary.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The upgrade guide; finding ids are anchors in it.
 pub const UPGRADE_DOC_URL: &str = "https://microclaw.org/docs/upgrade-1.0";
-/// Channels whose adapters were removed in 1.0.
-pub const REMOVED_CHANNELS: &[&str] = &[
-    "dingtalk", "qq", "whatsapp", "signal", "nostr", "email", "imessage",
-];
 /// Every finding id [`dry_run`] can print. Each one is a heading anchor in
 /// `site/docs/upgrade-1.0.md` (checked by a test).
 pub const FINDING_IDS: &[&str] = &[
@@ -307,7 +305,12 @@ fn findings_for(installation: &Installation, state: Option<SchemaState>) -> Vec<
 
     // --- config -----------------------------------------------------------
     if let Some(raw) = &installation.raw {
-        let issues = config_key_issues(raw);
+        let mut issues = config_key_issues(raw);
+        // A 0.31-style file still loads the moved flat keys; report them all
+        // the same, because `--migrate` (which adds `version: 1`) moves them.
+        if matches!(config_file_version(raw), Ok(None)) {
+            issues.extend(moved_key_issues(raw));
+        }
         let (unknown, changed): (Vec<_>, Vec<_>) = issues
             .iter()
             .partition(|issue| issue.kind == ConfigKeyIssueKind::Unknown);
@@ -387,16 +390,22 @@ fn findings_for(installation: &Installation, state: Option<SchemaState>) -> Vec<
                 details: removed_channels
                     .iter()
                     .map(|name| {
-                        if name == "imessage" {
-                            format!("channels.{name}: removed, no replacement")
-                        } else {
-                            format!(
-                                "channels.{name}: the bridge adapter is removed; move it to the generic `webhook` channel"
-                            )
+                        let mut detail = removed_channel_message(name);
+                        let section = raw.get("channels").and_then(|c| c.get(name.as_str()));
+                        if let Some(snippet) = section.and_then(|s| webhook_snippet(name, s)) {
+                            detail.push_str("\n        Equivalent for your settings:\n");
+                            for line in snippet.lines() {
+                                detail.push_str("          ");
+                                detail.push_str(line);
+                                detail.push('\n');
+                            }
+                            detail.truncate(detail.trim_end().len());
                         }
+                        detail
                     })
                     .collect(),
-                fix: "remove the section, or re-create it as a `channels.webhook` entry".to_string(),
+                fix: "remove the section, or re-create it as a `channels.webhook` entry"
+                    .to_string(),
                 automatic: false,
             });
         }
@@ -492,6 +501,186 @@ fn findings_for(installation: &Installation, state: Option<SchemaState>) -> Vec<
         });
     }
     findings
+}
+
+/// How a removed bridge channel's 0.31 section maps onto a `webhook` account.
+struct BridgeMapping {
+    name: &'static str,
+    /// 0.31 default of `webhook_path`.
+    old_path: &'static str,
+    /// 0.31 key that held the inbound token.
+    token_key: &'static str,
+    /// 0.31 header that carried it.
+    old_header: &'static str,
+    outbound: BridgeOutbound,
+    /// 0.31 allow-list key (a comma-separated string) that maps onto
+    /// `allowed_senders`; `None` when it listed something else.
+    senders_key: Option<&'static str>,
+}
+
+enum BridgeOutbound {
+    /// The 0.31 key held the shell command that sent a message.
+    Command(&'static str),
+    /// 0.31 called the platform itself; a bridge has to do that now.
+    Bridge(&'static str),
+}
+
+const BRIDGE_MAPPINGS: &[BridgeMapping] = &[
+    BridgeMapping {
+        name: "dingtalk",
+        old_path: "/dingtalk/events",
+        token_key: "webhook_token",
+        old_header: "x-dingtalk-webhook-token",
+        outbound: BridgeOutbound::Bridge(
+            "a bridge that POSTs {\"msgtype\":\"text\",\"text\":{\"content\":…}} to your `robot_webhook_url`",
+        ),
+        senders_key: None,
+    },
+    BridgeMapping {
+        name: "qq",
+        old_path: "/qq/events",
+        token_key: "webhook_token",
+        old_header: "x-qq-webhook-token",
+        outbound: BridgeOutbound::Command("send_command"),
+        senders_key: Some("allowed_user_ids"),
+    },
+    BridgeMapping {
+        name: "signal",
+        old_path: "/signal/messages",
+        token_key: "webhook_token",
+        old_header: "x-signal-webhook-token",
+        outbound: BridgeOutbound::Command("send_command"),
+        senders_key: Some("allowed_numbers"),
+    },
+    BridgeMapping {
+        name: "nostr",
+        old_path: "/nostr/events",
+        token_key: "webhook_token",
+        old_header: "x-nostr-webhook-token",
+        outbound: BridgeOutbound::Command("publish_command"),
+        senders_key: Some("allowed_pubkeys"),
+    },
+    BridgeMapping {
+        name: "email",
+        old_path: "/email/webhook",
+        token_key: "webhook_token",
+        old_header: "x-email-webhook-token",
+        outbound: BridgeOutbound::Bridge(
+            "a script that pipes the reply to your `sendmail_path` with `from_address` as the sender (set it as `outbound_command` instead of `outbound_url`)",
+        ),
+        senders_key: Some("allowed_senders"),
+    },
+    BridgeMapping {
+        name: "whatsapp",
+        old_path: "/whatsapp/webhook",
+        token_key: "webhook_verify_token",
+        old_header: "the Meta verification handshake",
+        outbound: BridgeOutbound::Bridge(
+            "a bridge that calls the WhatsApp Cloud API with your `access_token` and `phone_number_id`",
+        ),
+        senders_key: Some("allowed_user_ids"),
+    },
+];
+
+fn yaml_str<'a>(section: &'a serde_yaml::Value, key: &str) -> Option<&'a str> {
+    section
+        .get(key)
+        .and_then(serde_yaml::Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+}
+
+fn yaml_quote(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| format!("{value:?}"))
+}
+
+/// The `channels.webhook.accounts.<name>` YAML that replaces a removed bridge
+/// channel's section, built from the user's own settings. Values that are
+/// secrets are referred to by their old key instead of being printed.
+/// `None` for a channel with no webhook equivalent (iMessage, Matrix).
+fn webhook_snippet(name: &str, section: &serde_yaml::Value) -> Option<String> {
+    let mapping = BRIDGE_MAPPINGS.iter().find(|m| m.name == name)?;
+    // 0.31 let `accounts.<id>` override the section; each becomes an account.
+    let mut accounts: Vec<(String, &serde_yaml::Value)> = section
+        .get("accounts")
+        .and_then(serde_yaml::Value::as_mapping)
+        .map(|accounts| {
+            accounts
+                .iter()
+                .filter_map(|(id, cfg)| Some((format!("{name}-{}", id.as_str()?), cfg)))
+                .collect()
+        })
+        .unwrap_or_default();
+    if accounts.is_empty() {
+        accounts.push((name.to_string(), section));
+    } else if accounts.len() == 1 {
+        accounts[0].0 = name.to_string();
+    }
+
+    let mut out = String::from("channels:\n  webhook:\n    accounts:\n");
+    for (account, cfg) in &accounts {
+        let pick = |key: &str| yaml_str(cfg, key).or_else(|| yaml_str(section, key));
+        out.push_str(&format!("      {account}:\n"));
+        match pick(mapping.token_key) {
+            Some(_) => out.push_str(&format!(
+                "        token: \"<your channels.{name}.{}>\"\n",
+                mapping.token_key
+            )),
+            None => out.push_str(
+                "        token: \"<choose a long random secret>\"   # required in 1.0; 0.31 ran this endpoint without one\n",
+            ),
+        }
+        match mapping.outbound {
+            BridgeOutbound::Command(key) => match pick(key) {
+                Some(command) => out.push_str(&format!(
+                    "        outbound_command: {}   # was {key}; the text now arrives in MICROCLAW_WEBHOOK_TEXT, the chat in MICROCLAW_WEBHOOK_CHAT_ID\n",
+                    yaml_quote(command)
+                )),
+                None => out.push_str(&format!(
+                    "        outbound_command: \"<your command>\"   # 0.31 had no {key} set, so replies were not sent\n"
+                )),
+            },
+            BridgeOutbound::Bridge(what) => out.push_str(&format!(
+                "        outbound_url: \"<URL of your bridge>\"   # {what}\n"
+            )),
+        }
+        if let Some(senders) = mapping.senders_key.and_then(&pick) {
+            let list: Vec<String> = senders
+                .split(',')
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(yaml_quote)
+                .collect();
+            if !list.is_empty() {
+                out.push_str(&format!(
+                    "        allowed_senders: [{}]   # was {}\n",
+                    list.join(", "),
+                    mapping.senders_key.unwrap_or_default()
+                ));
+            }
+        }
+        for key in ["bot_username", "model"] {
+            if let Some(value) = pick(key) {
+                out.push_str(&format!("        {key}: {}\n", yaml_quote(value)));
+            }
+        }
+        if cfg.get("enabled").and_then(serde_yaml::Value::as_bool) == Some(false)
+            || section.get("enabled").and_then(serde_yaml::Value::as_bool) == Some(false)
+        {
+            out.push_str("        enabled: false\n");
+        }
+        let old_path = yaml_str(section, "webhook_path").unwrap_or(mapping.old_path);
+        out.push_str(&format!(
+            "# inbound: POST /api/v1/channels/webhook/{account}/messages with `Authorization: Bearer <token>`\n#          (was POST {old_path} with {})\n",
+            mapping.old_header
+        ));
+    }
+    if name == "dingtalk" && yaml_str(section, "allowed_chat_ids").is_some() {
+        out.push_str(
+            "# allowed_chat_ids has no equivalent (the webhook channel filters by sender): filter chats in your bridge\n",
+        );
+    }
+    Some(out)
 }
 
 fn peek_password_hash(runtime_dir: &Path) -> Option<String> {
@@ -798,18 +987,245 @@ fn line_paths(text: &str) -> Vec<Option<String>> {
     out
 }
 
-/// Apply the mechanical, behaviour-preserving config fixes: comment out the
-/// keys 0.31 already ignored, rewrite a channel `model` that names a provider
+fn ykey(name: &str) -> serde_yaml::Value {
+    serde_yaml::Value::String(name.to_string())
+}
+
+fn child_map<'a>(map: &'a mut serde_yaml::Mapping, name: &str) -> &'a mut serde_yaml::Mapping {
+    let entry = map
+        .entry(ykey(name))
+        .or_insert_with(|| serde_yaml::Value::Mapping(Default::default()));
+    if !entry.is_mapping() {
+        *entry = serde_yaml::Value::Mapping(Default::default());
+    }
+    entry.as_mapping_mut().expect("mapping")
+}
+
+fn non_empty(value: &serde_yaml::Value) -> bool {
+    match value {
+        serde_yaml::Value::Null => false,
+        serde_yaml::Value::String(s) => !s.trim().is_empty(),
+        serde_yaml::Value::Sequence(items) => !items.is_empty(),
+        serde_yaml::Value::Mapping(map) => !map.is_empty(),
+        serde_yaml::Value::Bool(flag) => *flag,
+        _ => true,
+    }
+}
+
+/// Move the 0.31 flat channel keys, `llm_providers` and channel-level
+/// `llm_provider` to where 1.0 reads them, without changing what the config
+/// does. Returns one line per change.
+///
+/// 0.31 only acted on the flat Telegram / Discord keys while `channels` was
+/// empty (it built the two sections from them in memory). So with an empty
+/// `channels` the sections are written out enabled; with a non-empty one a
+/// flat key that has no nested twin was not in effect, and its section is
+/// created disabled. The flat `bot_username` was the default for every
+/// channel (and channel account) without its own, so it is copied to each.
+fn move_flat_keys(root: &mut serde_yaml::Value) -> Vec<String> {
+    let mut changes = Vec::new();
+    let Some(top) = root.as_mapping_mut() else {
+        return changes;
+    };
+    let channels_were_empty = top
+        .get(ykey("channels"))
+        .and_then(serde_yaml::Value::as_mapping)
+        .is_none_or(|map| map.is_empty());
+
+    // llm_providers -> provider_presets (an existing preset wins key by key).
+    if let Some(legacy) = top.remove(ykey("llm_providers")) {
+        if let serde_yaml::Value::Mapping(legacy) = legacy {
+            let presets = child_map(top, "provider_presets");
+            for (alias, profile) in legacy {
+                match presets.get_mut(&alias) {
+                    Some(serde_yaml::Value::Mapping(existing)) => {
+                        if let serde_yaml::Value::Mapping(profile) = profile {
+                            for (key, value) in profile {
+                                existing.entry(key).or_insert(value);
+                            }
+                        }
+                    }
+                    Some(_) => {}
+                    None => {
+                        presets.insert(alias, profile);
+                    }
+                }
+            }
+        }
+        changes.push("llm_providers: renamed to provider_presets".to_string());
+    }
+
+    // Telegram and Discord.
+    let moves: [(&str, &str, &str); 5] = [
+        ("telegram_bot_token", "telegram", "bot_token"),
+        ("allowed_groups", "telegram", "allowed_groups"),
+        ("discord_bot_token", "discord", "bot_token"),
+        ("discord_allowed_channels", "discord", "allowed_channels"),
+        ("discord_no_mention", "discord", "no_mention"),
+    ];
+    let has_token =
+        |top: &serde_yaml::Mapping, key: &str| top.get(ykey(key)).is_some_and(non_empty);
+    let tokens = [
+        ("telegram", has_token(top, "telegram_bot_token")),
+        ("discord", has_token(top, "discord_bot_token")),
+    ];
+    for (flat, channel, nested) in moves {
+        let Some(value) = top.remove(ykey(flat)) else {
+            continue;
+        };
+        let target = format!("channels.{channel}.{nested}");
+        // Without a token 0.31 never built the section: the key did nothing.
+        let token_present = tokens.iter().any(|(c, present)| *c == channel && *present);
+        if !non_empty(&value) || !token_present {
+            changes.push(format!("{flat}: removed (it had no effect)"));
+            continue;
+        }
+        let channels = child_map(top, "channels");
+        let created = !channels.contains_key(ykey(channel));
+        let section = child_map(channels, channel);
+        if created {
+            section.insert(
+                ykey("enabled"),
+                serde_yaml::Value::Bool(channels_were_empty),
+            );
+        }
+        if section.contains_key(ykey(nested)) {
+            changes.push(format!(
+                "{flat}: removed ({target} is already set and was the one in effect)"
+            ));
+            continue;
+        }
+        section.insert(ykey(nested), value);
+        let enabled = section
+            .get(ykey("enabled"))
+            .and_then(serde_yaml::Value::as_bool);
+        changes.push(if !channels_were_empty && enabled == Some(false) && nested == "bot_token" {
+            format!(
+                "{flat}: moved to {target}; channels.{channel} is written with `enabled: false` because 0.31 ignored the flat key while `channels` was set — set `enabled: true` to use it"
+            )
+        } else {
+            format!("{flat}: moved to {target}")
+        });
+    }
+
+    // bot_username: the default for every channel and account without one.
+    if let Some(value) = top.remove(ykey("bot_username")) {
+        if !non_empty(&value) {
+            changes.push("bot_username: removed (it was empty)".to_string());
+        } else {
+            let web_on = top
+                .get(ykey("web_enabled"))
+                .and_then(serde_yaml::Value::as_bool)
+                .unwrap_or(true);
+            let channels = child_map(top, "channels");
+            if web_on && !channels.contains_key(ykey("web")) {
+                child_map(channels, "web");
+            }
+            let mut targets = Vec::new();
+            for (name, section) in channels.iter_mut() {
+                let (Some(name), Some(section)) = (name.as_str(), section.as_mapping_mut()) else {
+                    continue;
+                };
+                if REMOVED_CHANNELS.contains(&name) {
+                    continue;
+                }
+                let accounts = section
+                    .get_mut(ykey("accounts"))
+                    .and_then(serde_yaml::Value::as_mapping_mut)
+                    .filter(|accounts| !accounts.is_empty());
+                match accounts {
+                    Some(accounts) => {
+                        for (id, account) in accounts.iter_mut() {
+                            let (Some(id), Some(account)) = (id.as_str(), account.as_mapping_mut())
+                            else {
+                                continue;
+                            };
+                            if !account.get(ykey("bot_username")).is_some_and(non_empty) {
+                                account.insert(ykey("bot_username"), value.clone());
+                                targets.push(format!("channels.{name}.accounts.{id}.bot_username"));
+                            }
+                        }
+                    }
+                    None => {
+                        if !section.get(ykey("bot_username")).is_some_and(non_empty) {
+                            section.insert(ykey("bot_username"), value.clone());
+                            targets.push(format!("channels.{name}.bot_username"));
+                        }
+                    }
+                }
+            }
+            changes.push(if targets.is_empty() {
+                "bot_username: removed (every channel already has its own)".to_string()
+            } else {
+                format!("bot_username: moved to {}", targets.join(", "))
+            });
+        }
+    }
+
+    // channels.<name>[.accounts.<id>].llm_provider -> provider_preset
+    if let Some(channels) = top
+        .get_mut(ykey("channels"))
+        .and_then(serde_yaml::Value::as_mapping_mut)
+    {
+        let mut rename = |prefix: String, section: &mut serde_yaml::Mapping| {
+            if let Some(value) = section.remove(ykey("llm_provider")) {
+                if !section.get(ykey("provider_preset")).is_some_and(non_empty) && non_empty(&value)
+                {
+                    section.insert(ykey("provider_preset"), value);
+                }
+                changes.push(format!("{prefix}.llm_provider: renamed to provider_preset"));
+            }
+        };
+        for (name, section) in channels.iter_mut() {
+            let (Some(name), Some(section)) = (name.as_str(), section.as_mapping_mut()) else {
+                continue;
+            };
+            rename(format!("channels.{name}"), section);
+            if let Some(accounts) = section
+                .get_mut(ykey("accounts"))
+                .and_then(serde_yaml::Value::as_mapping_mut)
+            {
+                for (id, account) in accounts.iter_mut() {
+                    if let (Some(id), Some(account)) = (id.as_str(), account.as_mapping_mut()) {
+                        rename(format!("channels.{name}.accounts.{id}"), account);
+                    }
+                }
+            }
+        }
+    }
+    changes
+}
+
+/// [`move_flat_keys`] applied to the config text, keeping comments.
+fn move_flat_keys_in_text(text: &str) -> Result<(String, Vec<String>), String> {
+    let raw: serde_yaml::Value =
+        serde_yaml::from_str(text).map_err(|e| format!("config is not valid YAML: {e}"))?;
+    if moved_key_issues(&raw).is_empty() {
+        return Ok((text.to_string(), Vec::new()));
+    }
+    let mut after = raw;
+    let changes = move_flat_keys(&mut after);
+    let rewritten = crate::config_persistence::rewrite_config_text(text, &after)
+        .map_err(|e| format!("could not move the 0.31 flat keys ({e}); edit them by hand"))?;
+    Ok((rewritten, changes))
+}
+
+/// Apply the mechanical, behaviour-preserving config fixes: move the 0.31
+/// flat channel keys into `channels.<name>` / `provider_presets`, comment out
+/// the keys 0.31 already ignored, rewrite a channel `model` that names a provider
 /// preset (0.31 did that in memory), and add `version: 1`. The result is
 /// re-parsed and must be free of auto-fixable issues, otherwise the config is
 /// left for a manual edit.
 pub fn migrate_config_text(text: &str) -> Result<ConfigRewrite, String> {
+    // The moved keys first: afterwards the line pass below only sees the
+    // keys it handles.
+    let (moved_text, mut changes) = move_flat_keys_in_text(text)?;
+    let text = moved_text.as_str();
     let raw: serde_yaml::Value =
         serde_yaml::from_str(text).map_err(|e| format!("config is not valid YAML: {e}"))?;
     let issues = config_key_issues(&raw);
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let paths = line_paths(text);
-    let mut changes = Vec::new();
     let mut lines: Vec<String> = Vec::new();
     for (line, path) in text.lines().zip(paths.iter()) {
         let issue = path.as_deref().and_then(|path| {
@@ -1088,6 +1504,143 @@ mod tests {
         let again = migrate_config_text(&rewrite.text).unwrap();
         assert_eq!(again.text, rewrite.text);
         assert!(again.changes.is_empty());
+    }
+
+    #[test]
+    fn config_rewrite_moves_the_031_flat_keys_into_their_sections() {
+        // `channels` empty: 0.31 built the Telegram and Discord sections from
+        // the flat keys, so they are written out enabled.
+        let before = "# bot\nllm_provider: anthropic\napi_key: k\ntelegram_bot_token: tg  # telegram\nbot_username: mybot\nallowed_groups: [-100, 7]\ndiscord_bot_token: dc\ndiscord_allowed_channels: [42]\ndiscord_no_mention: true\nllm_providers:\n  fast:\n    provider: openai\n    api_key: k2\n";
+        let rewrite = migrate_config_text(before).unwrap();
+        let after: serde_yaml::Value = serde_yaml::from_str(&rewrite.text).unwrap();
+        assert!(
+            config_key_issues(&after).is_empty(),
+            "{}\n{:?}",
+            rewrite.text,
+            config_key_issues(&after)
+        );
+        for flat in crate::config::MOVED_KEYS {
+            assert!(after.get(flat.path).is_none(), "{}", rewrite.text);
+        }
+        assert!(rewrite.text.starts_with("# bot\n"), "{}", rewrite.text);
+        let tg = &after["channels"]["telegram"];
+        assert_eq!(tg["enabled"], serde_yaml::Value::Bool(true));
+        assert_eq!(tg["bot_token"].as_str(), Some("tg"));
+        assert_eq!(
+            tg["allowed_groups"],
+            serde_yaml::from_str::<serde_yaml::Value>("[-100, 7]").unwrap()
+        );
+        assert_eq!(tg["bot_username"].as_str(), Some("mybot"));
+        let dc = &after["channels"]["discord"];
+        assert_eq!(dc["enabled"], serde_yaml::Value::Bool(true));
+        assert_eq!(dc["bot_token"].as_str(), Some("dc"));
+        assert_eq!(dc["no_mention"], serde_yaml::Value::Bool(true));
+        assert_eq!(dc["bot_username"].as_str(), Some("mybot"));
+        assert_eq!(
+            after["channels"]["web"]["bot_username"].as_str(),
+            Some("mybot")
+        );
+        assert_eq!(
+            after["provider_presets"]["fast"]["provider"].as_str(),
+            Some("openai")
+        );
+        // The result loads as a 1.0 config with both channels on.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("microclaw.config.yaml");
+        std::fs::write(&path, &rewrite.text).unwrap();
+        let cfg = Config::load_from_path(&path).expect("migrated config loads");
+        assert!(cfg.channel_enabled("telegram") && cfg.channel_enabled("discord"));
+        assert!(cfg.channel_enabled("web"), "web stays on as in 0.31");
+        assert!(cfg.llm_providers.contains_key("fast"));
+
+        // Idempotent.
+        let again = migrate_config_text(&rewrite.text).unwrap();
+        assert_eq!(again.text, rewrite.text);
+        assert!(again.changes.is_empty());
+    }
+
+    #[test]
+    fn config_rewrite_keeps_a_flat_token_off_when_channels_was_set() {
+        // 0.31 ignored the flat Telegram token while `channels` had entries:
+        // it is kept, but its section is written disabled. A channel-level
+        // `llm_provider` becomes `provider_preset`.
+        let before = "api_key: k\ntelegram_bot_token: tg\ndiscord_no_mention: true\nchannels:\n  web:\n    enabled: true\n  slack:\n    enabled: true\n    llm_provider: fast\n";
+        let rewrite = migrate_config_text(before).unwrap();
+        let after: serde_yaml::Value = serde_yaml::from_str(&rewrite.text).unwrap();
+        assert!(config_key_issues(&after).is_empty(), "{}", rewrite.text);
+        assert_eq!(
+            after["channels"]["telegram"]["enabled"],
+            serde_yaml::Value::Bool(false)
+        );
+        assert_eq!(
+            after["channels"]["telegram"]["bot_token"].as_str(),
+            Some("tg")
+        );
+        // No Discord token: the flag did nothing and is dropped.
+        assert!(
+            after["channels"].get("discord").is_none(),
+            "{}",
+            rewrite.text
+        );
+        assert_eq!(
+            after["channels"]["slack"]["provider_preset"].as_str(),
+            Some("fast")
+        );
+        assert!(after["channels"]["slack"].get("llm_provider").is_none());
+        assert!(
+            rewrite.changes.iter().any(|c| c.contains("enabled: false")),
+            "{:?}",
+            rewrite.changes
+        );
+    }
+
+    #[test]
+    fn removed_bridge_channels_get_a_webhook_snippet_from_their_settings() {
+        let section: serde_yaml::Value = serde_yaml::from_str(
+            "enabled: true\nwebhook_token: s3cret-token\nsend_command: \"qq-send --to {chat}\"\nallowed_user_ids: \"10, 20\"\nbot_username: qqbot\n",
+        )
+        .unwrap();
+        let snippet = webhook_snippet("qq", &section).unwrap();
+        assert!(
+            snippet.contains("channels:\n  webhook:\n    accounts:\n      qq:\n"),
+            "{snippet}"
+        );
+        assert!(
+            snippet.contains("token: \"<your channels.qq.webhook_token>\""),
+            "{snippet}"
+        );
+        assert!(
+            !snippet.contains("s3cret-token"),
+            "secrets are not printed: {snippet}"
+        );
+        assert!(
+            snippet.contains("outbound_command: \"qq-send --to {chat}\""),
+            "{snippet}"
+        );
+        assert!(
+            snippet.contains("allowed_senders: [\"10\", \"20\"]"),
+            "{snippet}"
+        );
+        assert!(snippet.contains("bot_username: \"qqbot\""), "{snippet}");
+        assert!(
+            snippet.contains("/api/v1/channels/webhook/qq/messages"),
+            "{snippet}"
+        );
+        // The account part (everything before the comments) is valid YAML.
+        let yaml: String = snippet
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        assert!(parsed["channels"]["webhook"]["accounts"]["qq"].is_mapping());
+        // iMessage and Matrix have no webhook mapping.
+        assert!(webhook_snippet("imessage", &section).is_none());
+        assert!(webhook_snippet("matrix", &section).is_none());
+        // Every bridge mapping is a channel the engine lists as removed.
+        for mapping in BRIDGE_MAPPINGS {
+            assert!(REMOVED_CHANNELS.contains(&mapping.name), "{}", mapping.name);
+        }
     }
 
     #[test]

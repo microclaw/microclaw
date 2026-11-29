@@ -9,6 +9,7 @@ timezone: "Asia/Shanghai"
 web_host: "0.0.0.0"
 web_port: 10961
 web_auth_token: "fixture-legacy-token"
+bot_username: "fixture_bot"
 channels:
   web:
     enabled: true

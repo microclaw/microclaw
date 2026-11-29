@@ -9,6 +9,11 @@
 //! - any other unknown key, top-level or nested, is named with its location
 //!   and the closest valid key.
 //!
+//! The 0.31 flat channel keys ([`MOVED_KEYS`]) are the one difference
+//! between the two: a file without `version` still loads them (so
+//! `microclaw upgrade --migrate` can rewrite it), a `version: 1` file that
+//! has one is refused with the replacement named.
+//!
 //! Channel sections (`channels.<name>.*`) are owned by the channel adapters
 //! and validated there; this module only knows the handful of removed keys
 //! inside them.
@@ -106,6 +111,109 @@ pub const REMOVED_KEYS: &[RemovedKey] = &[
         auto_fixable: true,
     },
 ];
+
+/// A 0.31 top-level key whose value moved into a nested section.
+pub struct MovedKey {
+    /// Top-level key in a 0.31 file.
+    pub path: &'static str,
+    /// Where the value lives in 1.0.
+    pub replacement: &'static str,
+    pub fix: &'static str,
+}
+
+/// The 0.31 flat channel keys and the old name of `provider_presets`. A file
+/// without `version` (0.31-style) still loads them, so that
+/// `microclaw upgrade --migrate` can rewrite it; a `version: 1` file that
+/// has one is refused with the replacement named. Channel-level
+/// `llm_provider` (now `provider_preset`) follows the same rule and is
+/// found by [`moved_key_issues`].
+pub const MOVED_KEYS: &[MovedKey] = &[
+    MovedKey {
+        path: "telegram_bot_token",
+        replacement: "channels.telegram.bot_token",
+        fix: "moved to `channels.telegram.bot_token`",
+    },
+    MovedKey {
+        path: "bot_username",
+        replacement: "channels.<name>.bot_username",
+        fix: "moved to `channels.<name>.bot_username` (one per channel; it was the default for \
+              every channel)",
+    },
+    MovedKey {
+        path: "allowed_groups",
+        replacement: "channels.telegram.allowed_groups",
+        fix: "moved to `channels.telegram.allowed_groups`",
+    },
+    MovedKey {
+        path: "discord_bot_token",
+        replacement: "channels.discord.bot_token",
+        fix: "moved to `channels.discord.bot_token`",
+    },
+    MovedKey {
+        path: "discord_allowed_channels",
+        replacement: "channels.discord.allowed_channels",
+        fix: "moved to `channels.discord.allowed_channels`",
+    },
+    MovedKey {
+        path: "discord_no_mention",
+        replacement: "channels.discord.no_mention",
+        fix: "moved to `channels.discord.no_mention`",
+    },
+    MovedKey {
+        path: "llm_providers",
+        replacement: "provider_presets",
+        fix: "renamed to `provider_presets`",
+    },
+];
+
+/// Whether `name` is a 0.31 top-level key that moved (see [`MOVED_KEYS`]).
+pub fn is_moved_top_level_key(name: &str) -> bool {
+    MOVED_KEYS.iter().any(|moved| moved.path == name)
+}
+
+/// Every moved 0.31 key present in a raw config, whatever its `version`:
+/// the flat channel keys, `llm_providers`, and `llm_provider` inside a
+/// channel or channel account (now `provider_preset`). All of them are
+/// rewritten by `microclaw upgrade --migrate`.
+pub fn moved_key_issues(raw: &serde_yaml::Value) -> Vec<ConfigKeyIssue> {
+    let mut issues = Vec::new();
+    for moved in MOVED_KEYS {
+        if lookup(raw, &[moved.path]).is_some() {
+            issues.push(ConfigKeyIssue {
+                path: moved.path.to_string(),
+                kind: ConfigKeyIssueKind::Renamed,
+                replacement: Some(moved.replacement.to_string()),
+                fix: moved.fix.to_string(),
+                auto_fixable: true,
+            });
+        }
+    }
+    let mut channel_level = |prefix: String, section: &serde_yaml::Value| {
+        if lookup(section, &["llm_provider"]).is_some() {
+            issues.push(ConfigKeyIssue {
+                path: format!("{prefix}.llm_provider"),
+                kind: ConfigKeyIssueKind::Renamed,
+                replacement: Some(format!("{prefix}.provider_preset")),
+                fix: "renamed to `provider_preset`".to_string(),
+                auto_fixable: true,
+            });
+        }
+    };
+    if let Some(channels) = lookup(raw, &["channels"]).and_then(serde_yaml::Value::as_mapping) {
+        for (name, channel) in channels {
+            let Some(name) = name.as_str() else { continue };
+            channel_level(format!("channels.{name}"), channel);
+            if let Some(accounts) = lookup(channel, &["accounts"]).and_then(|v| v.as_mapping()) {
+                for (account, cfg) in accounts {
+                    if let Some(account) = account.as_str() {
+                        channel_level(format!("channels.{name}.accounts.{account}"), cfg);
+                    }
+                }
+            }
+        }
+    }
+    issues
+}
 
 fn key(name: &str) -> serde_yaml::Value {
     serde_yaml::Value::String(name.to_string())
@@ -268,6 +376,11 @@ pub fn config_key_issues(raw: &serde_yaml::Value) -> Vec<ConfigKeyIssue> {
         issues.push(issue);
     }
     issues.extend(removed_key_issues(raw));
+    // The moved keys are refused only in a file that says it is a 1.0
+    // config; a 0.31-style file keeps loading them until it is migrated.
+    if matches!(config_file_version(raw), Ok(Some(_))) {
+        issues.extend(moved_key_issues(raw));
+    }
     let Some(map) = raw.as_mapping() else {
         return issues;
     };
@@ -278,7 +391,10 @@ pub fn config_key_issues(raw: &serde_yaml::Value) -> Vec<ConfigKeyIssue> {
     if let Some(known) = known_top_level_config_keys() {
         let candidates: Vec<String> = known.iter().cloned().collect();
         for name in map.keys().filter_map(|k| k.as_str()) {
-            if !known.contains(name) && !already.iter().any(|p| p == name) {
+            if !known.contains(name)
+                && !already.iter().any(|p| p == name)
+                && !is_moved_top_level_key(name)
+            {
                 issues.push(unknown_issue(name.to_string(), &candidates));
             }
         }
@@ -416,6 +532,64 @@ mod tests {
         let nested = by_path("channels.web.auth_token");
         assert!(nested.message().contains("`auth_token` in `channels.web`"));
         assert!(found.iter().all(|i| i.auto_fixable));
+    }
+
+    #[test]
+    fn flat_031_channel_keys_are_refused_only_in_a_version_1_file() {
+        let flat = "telegram_bot_token: tg\nbot_username: b\nallowed_groups: [1]\ndiscord_bot_token: d\ndiscord_allowed_channels: [2]\ndiscord_no_mention: true\nllm_providers:\n  fast:\n    provider: openai\nchannels:\n  slack:\n    llm_provider: fast\n";
+        // 0.31-style file: accepted, so `upgrade --migrate` can rewrite it.
+        assert!(issues(flat).is_empty(), "{:?}", issues(flat));
+
+        let found = issues(&format!("version: 1\n{flat}"));
+        let by_path = |path: &str| found.iter().find(|i| i.path == path).unwrap().clone();
+        assert_eq!(found.len(), 8, "{found:?}");
+        for (path, replacement) in [
+            ("telegram_bot_token", "channels.telegram.bot_token"),
+            ("allowed_groups", "channels.telegram.allowed_groups"),
+            ("discord_bot_token", "channels.discord.bot_token"),
+            (
+                "discord_allowed_channels",
+                "channels.discord.allowed_channels",
+            ),
+            ("discord_no_mention", "channels.discord.no_mention"),
+            ("bot_username", "channels.<name>.bot_username"),
+            ("llm_providers", "provider_presets"),
+            (
+                "channels.slack.llm_provider",
+                "channels.slack.provider_preset",
+            ),
+        ] {
+            let issue = by_path(path);
+            assert_eq!(issue.replacement.as_deref(), Some(replacement), "{path}");
+            let named = replacement.rsplit('.').next().unwrap();
+            assert!(issue.message().contains(named), "{}", issue.message());
+            assert!(issue.auto_fixable);
+        }
+    }
+
+    #[test]
+    fn a_version_1_file_with_a_flat_key_fails_to_load_and_a_031_file_still_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("microclaw.config.yaml");
+        std::fs::write(
+            &path,
+            "version: 1\nllm_provider: anthropic\napi_key: k\ntelegram_bot_token: tg\n",
+        )
+        .unwrap();
+        let err = crate::engine::config::Config::load_from_path(&path)
+            .expect_err("refused")
+            .to_string();
+        assert!(err.contains("telegram_bot_token"), "{err}");
+        assert!(err.contains("channels.telegram.bot_token"), "{err}");
+
+        // The same keys without `version`: Telegram runs from them, as in 0.31.
+        std::fs::write(
+            &path,
+            "llm_provider: anthropic\napi_key: k\ntelegram_bot_token: tg\nbot_username: b\n",
+        )
+        .unwrap();
+        let cfg = crate::engine::config::Config::load_from_path(&path).expect("0.31 file loads");
+        assert!(cfg.channel_enabled("telegram"));
     }
 
     #[test]

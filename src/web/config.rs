@@ -155,10 +155,6 @@ const DIRECT_CONFIG_KEYS: &[&str] = &[
     "souls_dir",
     "working_dir_isolation",
     "high_risk_tool_user_confirmation_required",
-    "telegram_bot_token",
-    "bot_username",
-    "discord_bot_token",
-    "discord_allowed_channels",
     "reflector_enabled",
     "reflector_interval_mins",
     "tool_policy",
@@ -902,6 +898,21 @@ fn build_config_update(
     };
     let mut cfg = before.clone();
 
+    // The 0.31 flat channel fields are gone from the API: a silently ignored
+    // field would look like a saved setting.
+    for moved in crate::config::MOVED_KEYS {
+        if fields.contains_key(moved.path) {
+            let field = match moved.replacement.strip_prefix("channels.") {
+                Some(rest) => format!("channel_configs.{rest}"),
+                None => moved.replacement.to_string(),
+            };
+            return Err(bad_request(format!(
+                "`{}` is not a config field in 1.0: send `{field}` instead",
+                moved.path
+            )));
+        }
+    }
+
     // Explicit nulls: remove the key instead of changing its value.
     let mut removals: Vec<Vec<String>> = Vec::new();
     let cleared: Vec<String> = fields
@@ -937,10 +948,6 @@ fn build_config_update(
     }
 
     // ID lists: integers or digit strings in, integers on disk.
-    if let Some(ids) = fields.get_mut("discord_allowed_channels") {
-        *ids = parse_id_list(ids)
-            .map_err(|e| bad_request(format!("discord_allowed_channels: {e}")))?;
-    }
     let mut cleared_channels: Vec<String> = Vec::new();
     if let Some(serde_json::Value::Object(channels)) = fields.get_mut("channel_configs") {
         channels.retain(|name, value| {
@@ -1107,18 +1114,6 @@ fn build_config_update(
     }
     if let Some(v) = body.high_risk_tool_user_confirmation_required {
         cfg.high_risk_tool_user_confirmation_required = v;
-    }
-    if let Some(v) = body.telegram_bot_token {
-        cfg.telegram_bot_token = v;
-    }
-    if let Some(v) = body.bot_username {
-        cfg.bot_username = v;
-    }
-    if let Some(v) = body.discord_bot_token {
-        cfg.discord_bot_token = if v.trim().is_empty() { None } else { Some(v) };
-    }
-    if let Some(v) = body.discord_allowed_channels {
-        cfg.discord_allowed_channels = v;
     }
     let mut set_channel_bot_username = |channel: &str, value: Option<&str>| {
         if let Some(v) = value.map(str::trim) {
@@ -1481,8 +1476,6 @@ channels:
             json!({
                 "api_key": "***",
                 "embedding_api_key": "***",
-                "telegram_bot_token": "***",
-                "discord_bot_token": "***",
                 "a2a_shared_tokens": ["***"],
                 "channel_configs": {"telegram": {
                     "bot_token": "***",
@@ -1594,10 +1587,57 @@ channels:
             }),
         );
         assert_eq!(saved, WITH_PRESET);
-        // A blank discord_bot_token still clears it, as before.
-        let original = format!("{WITH_PRESET}discord_bot_token: abc\n");
-        let saved = put(&original, json!({"discord_bot_token": ""}));
-        assert_eq!(saved, WITH_PRESET);
+    }
+
+    #[test]
+    fn test_flat_channel_fields_are_rejected_with_the_nested_field_named() {
+        for (field, value, nested) in [
+            (
+                "telegram_bot_token",
+                json!("t"),
+                "channel_configs.telegram.bot_token",
+            ),
+            (
+                "bot_username",
+                json!("b"),
+                "channel_configs.<name>.bot_username",
+            ),
+            (
+                "allowed_groups",
+                json!([1]),
+                "channel_configs.telegram.allowed_groups",
+            ),
+            (
+                "discord_bot_token",
+                json!("d"),
+                "channel_configs.discord.bot_token",
+            ),
+            (
+                "discord_allowed_channels",
+                json!(["1"]),
+                "channel_configs.discord.allowed_channels",
+            ),
+            (
+                "discord_no_mention",
+                json!(true),
+                "channel_configs.discord.no_mention",
+            ),
+            ("llm_providers", json!({}), "provider_presets"),
+        ] {
+            let (status, message) = try_put(BASE, json!({ field: value })).expect_err("rejected");
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{field}");
+            assert!(
+                message.contains(field) && message.contains(nested),
+                "{message}"
+            );
+        }
+        // GET never shows them either, even for a 0.31-style file that has them.
+        let shown = redact_config(&load(&format!(
+            "{BASE}telegram_bot_token: tok\nbot_username: b\nallowed_groups: [1]\ndiscord_bot_token: d\ndiscord_allowed_channels: [2]\ndiscord_no_mention: true\n"
+        )));
+        for moved in crate::config::MOVED_KEYS {
+            assert!(shown.get(moved.path).is_none(), "{}", moved.path);
+        }
     }
 
     #[test]
@@ -1605,7 +1645,6 @@ channels:
         let saved = put(
             BASE,
             json!({
-                "discord_allowed_channels": ["1234567890123456789", 42],
                 "channel_configs": {
                     "discord": {
                         "allowed_channels": ["9007199254740993", "18446744073709551615"],
@@ -1617,10 +1656,6 @@ channels:
             }),
         );
         let parsed = yaml(&saved);
-        assert_eq!(
-            parsed["discord_allowed_channels"],
-            yaml("[1234567890123456789, 42]")
-        );
         assert_eq!(
             parsed["channels"]["discord"]["allowed_channels"],
             yaml("[9007199254740993, 18446744073709551615]")
@@ -1649,10 +1684,6 @@ channels:
         );
         let shown = redact_config(&reloaded);
         assert_eq!(
-            shown["discord_allowed_channels"],
-            json!(["1234567890123456789", "42"])
-        );
-        assert_eq!(
             shown["channels"]["discord"]["allowed_channels"],
             json!(["9007199254740993", "18446744073709551615"])
         );
@@ -1665,7 +1696,6 @@ channels:
         let again = try_put(
             &saved,
             json!({
-                "discord_allowed_channels": shown["discord_allowed_channels"],
                 "channel_configs": {"discord": {
                     "allowed_channels": shown["channels"]["discord"]["allowed_channels"]
                 }}
@@ -1691,9 +1721,9 @@ channels:
     #[test]
     fn test_invalid_ids_and_bodies_are_rejected() {
         for body in [
-            json!({"discord_allowed_channels": ["12ab"]}),
-            json!({"discord_allowed_channels": [1.5]}),
-            json!({"discord_allowed_channels": "123"}),
+            json!({"channel_configs": {"discord": {"allowed_channels": ["12ab"]}}}),
+            json!({"channel_configs": {"discord": {"allowed_channels": [1.5]}}}),
+            json!({"channel_configs": {"discord": {"allowed_channels": "123"}}}),
             json!({"channel_configs": {"discord": {"allowed_channels": ["nope"]}}}),
             json!(["not", "an", "object"]),
         ] {

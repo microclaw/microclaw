@@ -1,5 +1,6 @@
 // Message composer: auto-growing textarea, Enter to send (Shift+Enter for a
-// newline), and a stop button while a turn is running.
+// newline). While a turn is running an empty composer shows the stop button;
+// typed text can still be sent and is answered after the running turn.
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Button } from '../ui'
 import { SendIcon, StopIcon } from '../ui/icons'
@@ -25,7 +26,7 @@ export function Composer({ running, disabled, disabledReason, onSend, onCancel }
 
   const submit = () => {
     const text = value.trim()
-    if (!text || running || disabled) return
+    if (!text || disabled) return
     setValue('')
     void onSend(text).then((accepted) => {
       if (!accepted) setValue((current) => current || text)
@@ -55,7 +56,7 @@ export function Composer({ running, disabled, disabledReason, onSend, onCancel }
           submit()
         }}
       />
-      {running ? (
+      {running && !value.trim() ? (
         <Button variant="primary" icon onClick={onCancel} aria-label="Stop">
           <StopIcon />
         </Button>

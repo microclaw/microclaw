@@ -364,19 +364,29 @@ async fn store_bot_message(
         .map_err(|e| format!("Failed to store sent message: {e}"))
 }
 
+/// What [`send_persisted_outbox_chunk`] did with a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutboxChunkSend {
+    /// Another worker holds the row; nothing was sent.
+    NotClaimed,
+    /// The chunk reached the platform. `message_complete` is true when it
+    /// was the last missing chunk and the whole message is now in history.
+    Delivered { message_complete: bool },
+}
+
 /// Send one persisted outbox chunk. The caller owns retry/backoff policy.
 pub async fn send_persisted_outbox_chunk(
     registry: &ChannelRegistry,
     db: Arc<Database>,
     bot_username: &str,
     row: &OutboxMessageRecord,
-) -> Result<bool, String> {
+) -> Result<OutboxChunkSend, String> {
     let row_id = row.id;
     let claimed = call_blocking(db.clone(), move |d| d.mark_outbox_sending(row_id))
         .await
         .map_err(|e| format!("Failed to claim outbox chunk: {e}"))?;
     if !claimed {
-        return Ok(false);
+        return Ok(OutboxChunkSend::NotClaimed);
     }
     let routing = get_required_chat_routing(registry, db.clone(), row.chat_id).await?;
     if routing.channel_name != row.channel {
@@ -405,11 +415,23 @@ pub async fn send_persisted_outbox_chunk(
         .map_err(|e| format!("Chunk sent but ledger update failed: {e}"))?;
     let delivery_id = row.delivery_id.clone();
     let sender = bot_username.to_string();
-    call_blocking(db, move |d| {
+    // The chunk is out and recorded; a failure to store the finished
+    // message must not make the caller send it again.
+    let message_complete = match call_blocking(db, move |d| {
         d.finalize_outbound_delivery(&delivery_id, &sender)
     })
     .await
-    .map_err(|e| format!("Failed to finalize outbound delivery: {e}"))
+    {
+        Ok(stored) => stored,
+        Err(e) => {
+            tracing::warn!(
+                delivery_id = %row.delivery_id,
+                "outbox chunk delivered but the message could not be stored in history: {e}"
+            );
+            false
+        }
+    };
+    Ok(OutboxChunkSend::Delivered { message_complete })
 }
 
 #[cfg(test)]

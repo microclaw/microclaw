@@ -448,3 +448,33 @@ textarea::placeholder {
 .kv dd {
   overflow-wrap: anywhere;
 }
+
+/* --- tasks: forms, command text, run rows --- */
+textarea.input {
+  padding: 8px 10px;
+  resize: vertical;
+  line-height: 1.4;
+}
+
+.card-head > .row {
+  flex-wrap: wrap;
+}
+
+.task-command {
+  font-family: var(--mono);
+  font-size: var(--text-small);
+}
+
+.run-error {
+  color: var(--danger);
+}
+
+.approval-item {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.approval-item code {
+  overflow-wrap: anywhere;
+}

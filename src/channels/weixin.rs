@@ -2315,6 +2315,27 @@ impl ChannelAdapter for WeixinAdapter {
             .await
     }
 
+    async fn send_reply_tracked(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        _ctx: &OutboundContext,
+        delivery_id: &str,
+    ) -> Result<(), microclaw::engine::channel_adapter::PartialDelivery> {
+        self.cancel_typing(external_chat_id).await;
+        microclaw::engine::channel_adapter::send_parts_in_order(
+            split_text(text, WEIXIN_TEXT_MAX_LEN),
+            |index, part| async move {
+                if index > 0 {
+                    tokio::time::sleep(Duration::from_millis(WEIXIN_CHUNK_DELAY_MS)).await;
+                }
+                let key = format!("{delivery_id}:{}", index + 1);
+                self.send_text_chunk(external_chat_id, &part, &key).await
+            },
+        )
+        .await
+    }
+
     /// `ilink/bot/sendtyping` (status "typing"). The typing ticket comes
     /// from `ilink/bot/getconfig` once per chat and is cached, as is a
     /// failed lookup, so the repeated calls during a turn cost one request.

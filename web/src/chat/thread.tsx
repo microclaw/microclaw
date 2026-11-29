@@ -1,6 +1,7 @@
 // Scrolling message list. Sticks to the bottom while new content streams in,
 // unless the operator has scrolled up to read.
 import { useEffect, useLayoutEffect, useRef } from 'react'
+import type { ApprovalDecision } from '../api/types'
 import { ApprovalCard } from './approval-card'
 import { Message } from './message'
 import type { ChatMessage, PendingApproval } from './types'
@@ -8,8 +9,8 @@ import type { ChatMessage, PendingApproval } from './types'
 export function Thread({ messages, approval, onAnswer, busy }: {
   messages: ChatMessage[]
   approval: PendingApproval | null
-  onAnswer: (reply: string) => void
-  busy: boolean
+  onAnswer: (approval: PendingApproval, decision: ApprovalDecision) => void
+  busy?: boolean
 }) {
   const scroller = useRef<HTMLDivElement | null>(null)
   const pinned = useRef(true)
@@ -39,7 +40,7 @@ export function Thread({ messages, approval, onAnswer, busy }: {
         ) : (
           messages.map((message) => <Message key={message.id} message={message} />)
         )}
-        {approval ? <ApprovalCard approval={approval} onAnswer={onAnswer} disabled={busy} /> : null}
+        {approval ? <ApprovalCard approval={approval} onAnswer={(decision) => onAnswer(approval, decision)} disabled={busy} /> : null}
       </div>
     </div>
   )

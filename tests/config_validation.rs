@@ -242,7 +242,10 @@ fn test_yaml_roundtrip() {
     let config = minimal_config();
     let yaml = serde_yaml::to_string(&config).unwrap();
     let parsed: Config = serde_yaml::from_str(&yaml).unwrap();
-    assert_eq!(parsed.telegram_bot_token, config.telegram_bot_token);
+    // The 0.31 flat channel keys are read (from a file without `version`)
+    // but never written.
+    assert!(!yaml.contains("telegram_bot_token"), "{yaml}");
+    assert!(!yaml.contains("\nbot_username:"), "{yaml}");
     assert_eq!(parsed.api_key, config.api_key);
     assert_eq!(parsed.max_tokens, config.max_tokens);
     assert_eq!(parsed.timezone, "auto");

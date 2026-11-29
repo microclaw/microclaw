@@ -79,13 +79,16 @@ export function ChannelsPage() {
           <>
             <ModelSection draft={loaded.draft} update={update} />
             <Card title="Channels" description="Open a channel to enable it and enter its credentials." testId="channels-card">
-              <WebSection web={loaded.draft.web} update={update} />
-              {CHANNELS.map((def) => (
-                <ChannelSection key={def.name} def={def} channel={loaded.draft.channels[def.name]} update={update} context={context} />
-              ))}
+              {CHANNELS.map((def) =>
+                def.custom ? (
+                  <WebSection key={def.name} web={loaded.draft.web} update={update} />
+                ) : (
+                  <ChannelSection key={def.name} def={def} channel={loaded.draft.channels[def.name]} update={update} context={context} />
+                ),
+              )}
             </Card>
             <p className="muted small">
-              Changes are written to <code>{loaded.path}</code>. Secrets are never shown; a blank field keeps the stored value.
+              Changes are written to <code>{loaded.path}</code>. Secrets are never shown; a blank secret keeps the stored value. Emptying any other field removes its key.
             </p>
           </>
         ) : null}

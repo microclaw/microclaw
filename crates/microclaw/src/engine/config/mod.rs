@@ -230,7 +230,8 @@ discord:
         let path = dir.join("microclaw_test_config.yaml");
         config.save_yaml(path.to_str().unwrap()).unwrap();
         let content = std::fs::read_to_string(&path).unwrap();
-        assert!(content.contains("telegram_bot_token"));
+        assert!(content.contains("llm_provider"));
+        assert!(!content.contains("telegram_bot_token"), "{content}");
         std::fs::remove_file(path).ok();
     }
 

@@ -516,6 +516,29 @@ impl Database {
 
     // --- Auth: password/session/api-key ---
 
+    /// Give already-stored messages a fresh timestamp, keeping their order.
+    /// A message that was queued behind a running turn was stored before
+    /// that turn saved its session; without this the next turn's "new
+    /// messages since the session was saved" query would skip it.
+    pub fn restamp_messages_as_new(
+        &self,
+        chat_id: i64,
+        message_ids: &[String],
+    ) -> Result<usize, MicroClawError> {
+        let conn = self.lock_conn();
+        let now = chrono::Utc::now();
+        let mut changed = 0usize;
+        for (index, id) in message_ids.iter().enumerate() {
+            let stamp = (now + chrono::Duration::milliseconds(index as i64)).to_rfc3339();
+            changed += conn.execute(
+                "UPDATE messages SET timestamp = ?3
+                 WHERE chat_id = ?1 AND id = ?2 AND is_from_bot = 0",
+                params![chat_id, id, stamp],
+            )?;
+        }
+        Ok(changed)
+    }
+
     pub fn get_new_user_messages_since(
         &self,
         chat_id: i64,

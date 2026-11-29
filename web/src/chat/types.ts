@@ -40,14 +40,21 @@ export type ChatMessage = {
   error?: string
 }
 
-// A high-risk tool call paused for the operator. Answered by sending the
-// option number ("1" approve once, "2" always allow, "3" deny) as the next
-// message of the same session; the Server parses numbered replies.
+// A high-risk tool call paused for the operator.
+//
+// The console starts its runs with `interactive_approvals`, so the run waits
+// and the answer goes to the approvals route (`approvalId`). A run started
+// without the flag ends with a text prompt instead; that one is answered by
+// sending the option number ("1" approve once, "2" always allow, "3" deny) as
+// the next message of the same session.
 export type PendingApproval = {
   sessionKey: string
   approvalId: string
   tool: string
   preview: string | null
+  /** Button labels, in the order approve once / always allow / deny. */
   options: string[]
   advisory: string | null
+  channel?: string
+  createdAt?: string
 }

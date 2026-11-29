@@ -1,5 +1,6 @@
 import { test as base, expect, type ConsoleMessage, type Page } from '@playwright/test'
 import { startMicroclaw, type MicroclawServer } from './microclaw-server'
+import { startMockModel, type MockModel } from './mock-model'
 
 export interface BrowserErrors {
   /** Uncaught exceptions thrown in the page (`pageerror`). */
@@ -13,6 +14,12 @@ type Fixtures = {
 }
 
 type ServerFixtures = {
+  /**
+   * `test.use({ scriptedModel: true })` points the Server at the scripted
+   * model of fixtures/mock-model.ts instead of a placeholder provider key.
+   */
+  scriptedModel: boolean
+  mockModel: MockModel | null
   microclaw: MicroclawServer
 }
 
@@ -20,9 +27,20 @@ export const test = base.extend<Fixtures & ServerFixtures>({
   // One server per test: booting the binary costs a second or two, and a
   // fresh data dir means each test signs in to an empty session instead of
   // landing on, and queueing behind, the chat a previous test left running.
+  scriptedModel: [false, { option: true }],
+
+  mockModel: async ({ scriptedModel }, use) => {
+    const model = scriptedModel ? await startMockModel() : null
+    try {
+      await use(model)
+    } finally {
+      await model?.stop()
+    }
+  },
+
   microclaw: [
-    async ({}, use) => {
-      const server = await startMicroclaw()
+    async ({ mockModel }, use) => {
+      const server = await startMicroclaw({ modelBaseURL: mockModel?.baseURL })
       try {
         await use(server)
       } finally {

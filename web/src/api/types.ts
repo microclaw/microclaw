@@ -67,16 +67,58 @@ export type TaskView = {
   max_runs?: number | null
   not_after?: string | null
   has_contract: boolean
+  /** `agent` (a model turn over `prompt`) or `exec` (a shell command, no model call). */
+  kind?: string
+  /** The shell command of an `exec` task. */
+  command?: string | null
+  consecutive_failures?: number
 }
 
 export type TaskRun = {
   id: number
   started_at: string
-  finished_at: string
+  finished_at?: string | null
   duration_ms: number
   success: boolean
   result_summary?: string | null
+  /** `running`, `succeeded` or `failed`. */
+  status?: string
+  /** `none`, `pending`, `delivered` or `delivery_failed`. */
+  delivery_status?: string
+  error?: string | null
+  kind?: string
+  input_tokens?: number
+  output_tokens?: number
+  llm_requests?: number
 }
+
+// Body of the create-task route; the update route takes a subset.
+export type TaskWrite = {
+  session_key?: string
+  chat_id?: number
+  kind?: 'agent' | 'exec'
+  prompt?: string
+  command?: string
+  schedule_type?: 'cron' | 'once'
+  schedule_value?: string
+  timezone?: string
+  max_runs?: number | null
+}
+
+// One in-run approval waiting for the operator (approvals route).
+export type ApprovalItem = {
+  id: string
+  session_key: string
+  chat_id: number
+  channel: string
+  tool: string
+  summary?: string
+  preview?: string | null
+  created_at?: string
+  options?: { value: string; label: string }[]
+}
+
+export type ApprovalDecision = 'approve' | 'always' | 'deny'
 
 export type ApiKeyRecord = {
   id: number

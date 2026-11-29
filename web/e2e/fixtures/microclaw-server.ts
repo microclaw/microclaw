@@ -78,11 +78,13 @@ async function waitForHttp200(url: string, timeoutMs: number, isAlive: () => boo
  * No password is set unless `options.password` is given, so the Server starts
  * on its default password — the state a new install is in.
  *
- * The LLM credentials are placeholders: sending a message will fail at the
- * provider, which is fine because the smoke test asserts on the UI, not the
- * reply. Everything lives in a scratch data_dir that is removed on stop().
+ * Without `modelBaseURL` the LLM credentials are placeholders: sending a
+ * message fails at the provider, which is fine for specs that assert on the
+ * UI, not the reply. With it (see fixtures/mock-model.ts) the Server talks to
+ * a scripted OpenAI-compatible model and runs real turns. Everything lives
+ * in a scratch data_dir that is removed on stop().
  */
-export async function startMicroclaw(options: { password?: string } = {}): Promise<MicroclawServer> {
+export async function startMicroclaw(options: { password?: string; modelBaseURL?: string } = {}): Promise<MicroclawServer> {
   const binary = resolveBinary()
   const scratch = mkdtempSync(path.join(tmpdir(), 'microclaw-e2e-'))
   const dataDir = path.join(scratch, 'data')
@@ -94,9 +96,18 @@ export async function startMicroclaw(options: { password?: string } = {}): Promi
   writeFileSync(
     configPath,
     [
-      'llm_provider: "anthropic"',
-      'api_key: "sk-ant-e2e-placeholder-key"',
-      'model: "claude-sonnet-4-5"',
+      ...(options.modelBaseURL
+        ? [
+            'llm_provider: "openai"',
+            'api_key: "sk-e2e-scripted-model"',
+            'model: "scripted-model"',
+            `llm_base_url: ${yamlString(options.modelBaseURL)}`,
+          ]
+        : [
+            'llm_provider: "anthropic"',
+            'api_key: "sk-ant-e2e-placeholder-key"',
+            'model: "claude-sonnet-4-5"',
+          ]),
       `data_dir: ${yamlString(dataDir)}`,
       `working_dir: ${yamlString(workingDir)}`,
       'web_host: "127.0.0.1"',

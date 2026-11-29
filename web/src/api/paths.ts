@@ -56,8 +56,13 @@ export const paths = {
 
   // --- scheduled tasks ----------------------------------------------------
   tasks: (status?: string) => `${API_PREFIX}/tasks${q({ status })}`,
+  task: (id: number) => `${API_PREFIX}/tasks/${seg(id)}`,
   taskRuns: (id: number) => `${API_PREFIX}/tasks/${seg(id)}/runs`,
   taskAction: (id: number, action: TaskAction) => `${API_PREFIX}/tasks/${seg(id)}/${action}`,
+
+  // --- approvals ----------------------------------------------------------
+  approvals: () => `${API_PREFIX}/approvals`,
+  approval: (id: string) => `${API_PREFIX}/approvals/${seg(id)}`,
 
   // --- usage ----------------------------------------------------------------
   usage: (sessionKey: string) => `${API_PREFIX}/usage${q({ session_key: sessionKey })}`,

@@ -1,11 +1,12 @@
 import type { Page, Route } from '@playwright/test'
 import { test, expect } from '../fixtures/test'
-import { COMPOSER_PLACEHOLDER, apiPath, expectNoHorizontalOverflow, openPage, signIn } from '../fixtures/console'
+import { apiPath, expectNoHorizontalOverflow, openPage, send, signIn } from '../fixtures/console'
 
-// A run with tool calls, a file diff and an approval needs a working model,
-// which the test Server does not have (placeholder key). These specs replay
-// the Server's run events (src/web/stream.rs) through stubbed send/stream
-// routes and check what the thread does with them.
+// What the thread does with the Server's run events (src/web/stream.rs),
+// replayed through stubbed send/stream routes: a file diff, a provider error
+// and a never-ending stream are not something the scripted model of the other
+// specs can produce. Real turns, approvals and queued messages are covered
+// without stubs in approvals.spec.ts.
 
 type RunEvent = [event: string, data: Record<string, unknown>]
 
@@ -32,12 +33,6 @@ async function stubRuns(page: Page, runs: RunEvent[][]) {
     return route.fulfill({ json: { ok: true, aborted: true } })
   })
   return { sent, cancelled }
-}
-
-async function send(page: Page, text: string) {
-  const composer = page.getByPlaceholder(COMPOSER_PLACEHOLDER)
-  await composer.fill(text)
-  await composer.press('Enter')
 }
 
 test('renders streamed text, a tool call with its arguments, and a file diff', async ({ page, errors }) => {
@@ -81,18 +76,26 @@ test('renders streamed text, a tool call with its arguments, and a file diff', a
   expect(errors.consoleErrors).toEqual([])
 })
 
-test('shows the approval card and answers it', async ({ page, errors }) => {
+test('a run that ends with a text approval prompt shows the card once and answers with the option number', async ({ page, errors }) => {
+  // The text path: a run started without `interactive_approvals` (another
+  // client, an older Server) ends on the approval, and its final response is
+  // the numbered prompt. The console shows the card instead of that text.
+  const prompt = "High-risk tool 'bash' is waiting for your confirmation.\n1. Approve once\n2. Always allow 'bash' in this chat\n3. Deny"
   const approvalRun: RunEvent[] = [
     ['tool_start', { call_id: 'c1', name: 'bash', input: { command: 'rm -rf build' } }],
+    ['tool_result', { call_id: 'c1', name: 'bash', is_error: true, preview: 'waiting for confirmation' }],
     ['approval_required', {
       approval_id: 'ap-1',
       tool: 'bash',
       preview: 'rm -rf build',
-      options: ['Approve once', "Always allow 'bash' in this chat", 'Deny'],
-      advisory: null,
+      options: [
+        { value: '1', label: 'Approve once', kind: 'primary', decision: 'approve' },
+        { value: '2', label: "Always allow 'bash' in this chat", kind: 'secondary', decision: 'approve' },
+        { value: '3', label: 'Deny', kind: 'danger', decision: 'deny' },
+      ],
+      advisory: 'CAUTION deletes a directory',
     }],
-    ['tool_result', { call_id: 'c1', name: 'bash', is_error: true, preview: 'waiting for confirmation' }],
-    ['done', { response: "High-risk tool 'bash' is waiting for your confirmation." }],
+    ['done', { response: prompt }],
   ]
   const { sent } = await stubRuns(page, [
     approvalRun,
@@ -100,13 +103,22 @@ test('shows the approval card and answers it', async ({ page, errors }) => {
     approvalRun,
     [['done', { response: 'Okay, I will not run it.' }]],
   ])
+  const resolved: string[] = []
+  page.on('request', (req) => {
+    if (req.method() === 'POST' && new URL(req.url()).pathname.startsWith(apiPath('/approvals/'))) resolved.push(req.url())
+  })
   await signIn(page)
   await send(page, 'clean the build directory')
 
   const card = page.getByTestId('approval-card')
   await expect(card).toContainText('Approval required: bash')
   await expect(card).toContainText('rm -rf build')
+  await expect(card).toContainText('Reviewer: CAUTION deletes a directory')
   await expect(card.getByRole('button')).toHaveText(['Approve once', "Always allow 'bash' in this chat", 'Deny'])
+  // The options are shown once: on the card, not again as numbered text.
+  await expect(page.getByTestId('message-assistant')).toHaveAttribute('data-status', 'done')
+  await expect(page.getByTestId('message-assistant')).not.toContainText('waiting for your confirmation')
+  await expect(page.getByTestId('thread').getByText('Approve once')).toHaveCount(1)
   await expectNoHorizontalOverflow(page, 'Chat with approval card')
 
   // The same approval is offered on the Tasks page, and survives the trip.
@@ -130,7 +142,25 @@ test('shows the approval card and answers it', async ({ page, errors }) => {
   await openPage(page, 'Chat')
   await expect(page.getByTestId('message-assistant').last()).toContainText('Okay, I will not run it.')
   expect(sent).toEqual(['clean the build directory', '1', 'clean it again', '3'])
+  // Nothing was waiting on the Server, so the approvals route was not used.
+  expect(resolved).toEqual([])
   expect(errors.pageErrors).toEqual([])
+})
+
+test('starts every run with in-run approvals', async ({ page }) => {
+  const bodies: Record<string, unknown>[] = []
+  await page.route(`**${apiPath('/chat/stream')}`, (route) => {
+    bodies.push(route.request().postDataJSON())
+    return route.fulfill({ json: { ok: true, run_id: 'run-flag' } })
+  })
+  await page.route(new RegExp(`${apiPath('/runs/')}[^/]+/events`), (route) =>
+    route.fulfill({ contentType: 'text/event-stream', body: sse([['done', { response: 'ok' }]]) }),
+  )
+  await signIn(page)
+  await send(page, 'hello')
+  await expect(page.getByTestId('message-assistant')).toHaveAttribute('data-status', 'done')
+  expect(bodies).toHaveLength(1)
+  expect(bodies[0]).toMatchObject({ message: 'hello', interactive_approvals: true })
 })
 
 test('stops a running turn through the cancel route', async ({ page }) => {

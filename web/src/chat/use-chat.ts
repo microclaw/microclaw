@@ -44,11 +44,21 @@ function sortSessions(items: SessionItem[], pinnedKey: string | null): SessionIt
   })
 }
 
-type ActiveRun = { controller: AbortController; runId: string; sessionKey: string }
+// One sent message: its run on the Server and the assistant message it fills.
+type ActiveRun = {
+  controller: AbortController
+  runId: string
+  sessionKey: string
+  assistantId: string
+  /** The approval this run is currently waiting on, if any. */
+  approvalId: string
+  /** Resolves with the run id once the Server accepted the message. */
+  started: Promise<string>
+}
 
 export type ChatState = ReturnType<typeof useChat>
 
-export function useChat(authenticated: boolean, onUnauthorized: (message?: string) => void) {
+export function useChat(authenticated: boolean, onUnauthorized: (message?: string) => void, onApprovalChange?: () => void) {
   const [stored, setStored] = useState<SessionItem[]>([])
   const [sessionKey, setSessionKey] = useState<string>(() => makeSessionKey())
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -58,8 +68,15 @@ export function useChat(authenticated: boolean, onUnauthorized: (message?: strin
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null)
+  // True when the pending approval ended its run with a text prompt and is
+  // answered by sending the option number.
+  const [approvalIsText, setApprovalIsText] = useState(false)
 
+  // The run being read, and every run sent and not yet read to its end.
   const runRef = useRef<ActiveRun | null>(null)
+  const jobsRef = useRef<ActiveRun[]>([])
+  const onApprovalRef = useRef(onApprovalChange)
+  onApprovalRef.current = onApprovalChange
   const sessionKeyRef = useRef(sessionKey)
   sessionKeyRef.current = sessionKey
   const onUnauthorizedRef = useRef(onUnauthorized)
@@ -93,7 +110,8 @@ export function useChat(authenticated: boolean, onUnauthorized: (message?: strin
 
   // Stop reading the current stream without cancelling the run on the Server.
   const detachRun = useCallback(() => {
-    runRef.current?.controller.abort()
+    for (const job of jobsRef.current) job.controller.abort()
+    jobsRef.current = []
     runRef.current = null
   }, [])
 
@@ -211,60 +229,47 @@ export function useChat(authenticated: boolean, onUnauthorized: (message?: strin
     }
   }, [guard, loadSessions, openSession])
 
-  const send = useCallback(async (raw: string): Promise<boolean> => {
-    const text = raw.trim()
-    if (!text || runRef.current) return false
-    if (readOnly) {
-      setError('This channel is read-only in the Web UI. Send messages from the original channel.')
-      return false
-    }
-
-    const key = sessionKeyRef.current
-    const assistantId = nextId('assistant')
-    const controller = new AbortController()
-    const run: ActiveRun = { controller, runId: '', sessionKey: key }
-    runRef.current = run
-    const isCurrent = () => runRef.current === run
+  // Read one run's event stream into its assistant message.
+  const consume = useCallback(async (job: ActiveRun): Promise<void> => {
+    const isCurrent = () => jobsRef.current[0] === job
     const patch = (fn: (message: ChatMessage) => ChatMessage) => {
       if (!isCurrent()) return
-      setMessages((prev) => prev.map((m) => (m.id === assistantId ? fn(m) : m)))
+      setMessages((prev) => prev.map((m) => (m.id === job.assistantId ? fn(m) : m)))
     }
-
-    setSending(true)
-    setStatusText('Sending…')
-    setError('')
-    setNotice('')
-    // Any outgoing message answers (or supersedes) a pending approval.
-    setPendingApproval(null)
-    setMessages((prev) => [
-      ...prev,
-      { id: nextId('user'), role: 'user', parts: [{ kind: 'text', text }], createdAt: new Date(), status: 'done' },
-      { id: assistantId, role: 'assistant', parts: [], createdAt: new Date(), status: 'running' },
-    ])
-
+    const { controller } = job
     try {
-      const started = await post<{ run_id?: string }>(
-        paths.sendStream(),
-        { session_key: key, sender_name: 'web-user', message: text },
-        { signal: controller.signal },
-      )
-      if (!started.run_id) throw new Error('missing run_id')
-      run.runId = started.run_id
-
-      const response = await openStream(paths.stream(run.runId), controller.signal)
+      const runId = await job.started
+      if (!isCurrent()) return
+      const response = await openStream(paths.stream(runId), controller.signal)
       let finished = false
       for await (const event of parseSseFrames(response, controller.signal)) {
-        if (!isCurrent()) return true
+        if (!isCurrent()) return
         if (event.event === 'replay_meta') {
           setNotice(replayNotice(event.payload))
           continue
         }
+        let shown = event
         if (event.event === 'approval_required') {
-          setPendingApproval(approvalFromEvent(key, event.payload))
+          const approval = approvalFromEvent(job.sessionKey, event.payload)
+          job.approvalId = approval.approvalId
+          setPendingApproval(approval)
+          setApprovalIsText(false)
+          onApprovalRef.current?.()
+        } else if (job.approvalId && event.event === 'done') {
+          // The run ended on the approval: this is the text path, and the
+          // final response is the numbered prompt the card already shows.
+          setApprovalIsText(true)
+          shown = { ...event, payload: { ...event.payload, response: '' } }
+        } else if (job.approvalId && event.event !== 'status') {
+          // The run moved on, so the approval was answered (here or elsewhere).
+          const answered = job.approvalId
+          job.approvalId = ''
+          setPendingApproval((prev) => (prev?.approvalId === answered ? null : prev))
+          onApprovalRef.current?.()
         }
         const status = statusFromEvent(event)
         if (status) setStatusText(status)
-        patch((message) => applyRunEvent(message, event))
+        patch((message) => applyRunEvent(message, shown))
         if (event.event === 'done' || event.event === 'aborted' || event.event === 'error') {
           finished = true
           break
@@ -280,29 +285,103 @@ export function useChat(authenticated: boolean, onUnauthorized: (message?: strin
         if (guard(err)) setStatusText('Auth required')
         patch((m) => ({ ...m, status: 'error', error: errorText(err) }))
       }
-    } finally {
-      if (isCurrent()) {
-        runRef.current = null
-        setSending(false)
-        setStatusText((prev) => (prev === 'Sending…' || prev.startsWith('tool:') || prev === 'running' || prev.startsWith('iteration') ? 'Idle' : prev))
-        void loadSessions().catch(() => {})
-      }
     }
-    return true
-  }, [guard, loadSessions, readOnly])
+  }, [guard])
 
-  // Stop the running turn: tell the Server to abort the run, then stop reading.
-  const cancel = useCallback(() => {
-    const run = runRef.current
-    if (!run) return
-    if (run.runId) void post(paths.runCancel(run.runId)).catch(() => {})
-    run.controller.abort()
-    setMessages((prev) => prev.map((m) => (m.status === 'running' ? { ...m, status: 'stopped' } : m)))
+  // Runs are read one at a time, in the order they were sent; the Server
+  // serializes the turns of a session the same way.
+  const pump = useCallback(async (): Promise<void> => {
+    while (jobsRef.current.length > 0) {
+      const job = jobsRef.current[0]
+      runRef.current = job
+      await consume(job)
+      // Detached or stopped while reading: the queue was reset.
+      if (jobsRef.current[0] !== job) return
+      jobsRef.current.shift()
+    }
     runRef.current = null
+    setSending(false)
+    setStatusText((prev) => (prev === 'Sending…' || prev.startsWith('tool:') || prev === 'running' || prev.startsWith('iteration') ? 'Idle' : prev))
+    void loadSessions().catch(() => {})
+  }, [consume, loadSessions])
+
+  // Send a message. While a turn is running the message is still posted at
+  // once (the Server queues it behind the running turn) and its reply is read
+  // when the earlier run has finished.
+  const send = useCallback(async (raw: string): Promise<boolean> => {
+    const text = raw.trim()
+    if (!text) return false
+    if (readOnly) {
+      setError('This channel is read-only in the Web UI. Send messages from the original channel.')
+      return false
+    }
+
+    const key = sessionKeyRef.current
+    const queued = jobsRef.current.length > 0
+    const job: ActiveRun = {
+      controller: new AbortController(),
+      runId: '',
+      sessionKey: key,
+      assistantId: nextId('assistant'),
+      approvalId: '',
+      started: Promise.resolve(''),
+    }
+    job.started = post<{ run_id?: string }>(paths.sendStream(), {
+      session_key: key,
+      sender_name: 'web-user',
+      message: text,
+      // A tool call that needs a human waits in the run and is answered
+      // through the approvals route, from this tab or any other.
+      interactive_approvals: true,
+    }).then((started) => {
+      if (!started.run_id) throw new Error('missing run_id')
+      job.runId = started.run_id
+      return started.run_id
+    })
+    job.started.catch(() => {})
+
+    setError('')
+    setNotice('')
+    if (!queued) {
+      setSending(true)
+      setStatusText('Sending…')
+      // A message sent while nothing runs answers (or supersedes) an
+      // approval that ended its run with a text prompt.
+      setPendingApproval(null)
+      setApprovalIsText(false)
+    }
+    setMessages((prev) => [
+      ...prev,
+      { id: nextId('user'), role: 'user', parts: [{ kind: 'text', text }], createdAt: new Date(), status: 'done' },
+      { id: job.assistantId, role: 'assistant', parts: [], createdAt: new Date(), status: 'running' },
+    ])
+    jobsRef.current.push(job)
+    if (!queued) void pump()
+    return true
+  }, [pump, readOnly])
+
+  // Stop the running turn and anything queued behind it: tell the Server to
+  // abort the runs, then stop reading.
+  const cancel = useCallback(() => {
+    const jobs = jobsRef.current
+    if (jobs.length === 0) return
+    for (const job of jobs) {
+      void job.started.then((runId) => post(paths.runCancel(runId))).catch(() => {})
+      job.controller.abort()
+    }
+    jobsRef.current = []
+    runRef.current = null
+    setMessages((prev) => prev.map((m) => (m.status === 'running' ? { ...m, status: 'stopped' } : m)))
+    setPendingApproval(null)
+    setApprovalIsText(false)
     setSending(false)
     setStatusText('Stopped')
     void loadSessions().catch(() => {})
   }, [loadSessions])
+
+  const dismissApproval = useCallback((approvalId: string) => {
+    setPendingApproval((prev) => (prev?.approvalId === approvalId ? null : prev))
+  }, [])
 
   // Once the detached run is gone, `sending` must not stay stuck.
   useEffect(() => {
@@ -321,6 +400,8 @@ export function useChat(authenticated: boolean, onUnauthorized: (message?: strin
     error,
     notice,
     pendingApproval,
+    approvalIsText,
+    dismissApproval,
     clearError: () => setError(''),
     selectSession,
     newSession,

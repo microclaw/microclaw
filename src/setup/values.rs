@@ -4,6 +4,20 @@ pub(crate) fn dynamic_channel_uses_minimal_setup(channel: &str) -> bool {
     channel == "weixin"
 }
 
+/// Channels that hold one connection and read their settings directly under
+/// `channels.<name>` (no `accounts`). The wizard asks for one bot and writes
+/// the fields flat, in the layout the adapter reads and the docs show.
+pub(crate) fn dynamic_channel_is_single_connection(channel: &str) -> bool {
+    channel == "irc"
+}
+
+/// Whether the channel is experimental, so the wizard writes the
+/// `experimental: true` opt-in the registry requires.
+pub(crate) fn dynamic_channel_is_experimental(channel: &str) -> bool {
+    crate::channels::registry::descriptor(channel)
+        .is_some_and(|d| d.tier() == crate::channels::capabilities::SupportTier::Experimental)
+}
+
 pub(crate) fn effective_dynamic_slot_field_value<F>(
     channel: &str,
     slot: usize,

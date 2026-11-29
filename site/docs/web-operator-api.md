@@ -46,9 +46,13 @@ or `3` answers the prompt.
 - **`"***"`** in a secret field (what `GET` returns) keeps the stored value;
   a secret omitted from a section that is replaced as a whole
   (`provider_presets`, `a2a_peers`, …) is kept as well;
-- ID lists (`discord_allowed_channels`, `allowed_channels`, `allowed_groups`,
-  `allowed_user_ids`) accept JSON integers or digit strings and are returned
-  by `GET` as strings, so 64-bit IDs survive JavaScript;
+- ID lists (`control_chat_ids`, and `allowed_channels`, `allowed_groups`,
+  `allowed_user_ids` inside `channel_configs`) accept JSON integers or digit
+  strings and are returned by `GET` as strings, so 64-bit IDs survive
+  JavaScript;
+- channel settings are sent nested (`channel_configs.<name>.*`,
+  `provider_presets`); a 0.31 flat field such as `telegram_bot_token` or
+  `discord_allowed_channels` is rejected with `400` naming the nested field;
 - nested keys are written in place with the file's indentation and comments
   kept; saving the same body twice changes nothing.
 

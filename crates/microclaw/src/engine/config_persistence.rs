@@ -131,24 +131,47 @@ fn patch_config_yaml(
             ChangeKind::Delete => remove_value_at(&mut expected, &op.path),
         }
     }
+    apply_changes(raw, &expected, &ops).map(Some)
+}
 
+/// Rewrite the text of a config file so that it parses to `after`, keeping
+/// comments, key order and the formatting of everything that did not change
+/// (the same editor a save uses). Used by `microclaw upgrade --migrate` to
+/// move keys.
+pub fn rewrite_config_text(raw: &str, after: &Value) -> Result<String, MicroClawError> {
+    let current = parse_document(raw)
+        .map_err(|e| MicroClawError::Config(format!("Failed to parse YAML config: {e}")))?;
+    let mut ops = collect_changes(&current, after);
+    if ops.is_empty() {
+        return Ok(raw.to_string());
+    }
+    ops.sort_by_key(|op| (matches!(op.kind, ChangeKind::Set(_)), op.path.len()));
+    apply_changes(raw, after, &ops)
+}
+
+/// Apply `ops` to the text; `expected` is what the result must parse to.
+fn apply_changes(
+    raw: &str,
+    expected: &Value,
+    ops: &[YamlChange],
+) -> Result<String, MicroClawError> {
     let mut text = YamlText::parse(raw);
     let patched = ops
         .iter()
-        .try_for_each(|op| text.apply(op, &expected))
+        .try_for_each(|op| text.apply(op, expected))
         .map(|()| text.render());
     if let Some(patched) = patched {
-        if parse_document(&patched).is_ok_and(|value| value == expected) {
-            return Ok(Some(patched));
+        if parse_document(&patched).is_ok_and(|value| &value == expected) {
+            return Ok(patched);
         }
     }
 
     tracing::warn!(
         "config file layout could not be patched in place; rewriting it without inline comments"
     );
-    let body = serde_yaml::to_string(&expected)
+    let body = serde_yaml::to_string(expected)
         .map_err(|e| MicroClawError::Config(format!("Failed to serialize updated config: {e}")))?;
-    Ok(Some(restore_leading_comments(raw, &body)))
+    Ok(restore_leading_comments(raw, &body))
 }
 
 fn parse_document(raw: &str) -> Result<Value, String> {
@@ -1317,38 +1340,47 @@ provider_presets:
         let original = r#"llm_provider: anthropic
 api_key: test-key
 # who may talk
-allowed_groups: [1, 2] # flow list
-control_chat_ids:
-- 10
-- 20
-discord_allowed_channels:
-  - 111
+control_chat_ids: [1, 2] # flow list
+api_keys:
+- k1
+- k2
+channels:
+  discord:
+    allowed_channels:
+      - 111
 "#;
         let saved = save_and_check(
             original,
             |cfg| {
-                cfg.allowed_groups = vec![3, 4, 5];
-                cfg.control_chat_ids = vec![30];
-                cfg.discord_allowed_channels = vec![1234567890123456789, 222];
+                cfg.control_chat_ids = vec![3, 4, 5];
+                cfg.api_keys = vec!["k3".to_string()];
+                set_channel_field(
+                    cfg,
+                    "discord",
+                    "allowed_channels",
+                    yaml("[1234567890123456789, 222]"),
+                );
                 cfg.a2a.shared_tokens = vec!["tok: 1".to_string(), "two".to_string()];
             },
             r#"
 llm_provider: anthropic
 api_key: test-key
-allowed_groups: [3, 4, 5]
-control_chat_ids: [30]
-discord_allowed_channels: [1234567890123456789, 222]
+control_chat_ids: [3, 4, 5]
+api_keys: [k3]
+channels:
+  discord:
+    allowed_channels: [1234567890123456789, 222]
 a2a:
   shared_tokens: ["tok: 1", two]
 "#,
         );
         assert!(
-            saved.contains("allowed_groups: [3, 4, 5] # flow list"),
+            saved.contains("control_chat_ids: [3, 4, 5] # flow list"),
             "{saved}"
         );
-        assert!(saved.contains("control_chat_ids:\n- 30\n"), "{saved}");
+        assert!(saved.contains("api_keys:\n- k3\n"), "{saved}");
         assert!(
-            saved.contains("discord_allowed_channels:\n  - 1234567890123456789\n  - 222\n"),
+            saved.contains("    allowed_channels:\n      - 1234567890123456789\n      - 222\n"),
             "{saved}"
         );
         assert!(saved.contains("# who may talk"));

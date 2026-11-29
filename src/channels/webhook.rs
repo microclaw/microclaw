@@ -520,6 +520,24 @@ impl ChannelAdapter for WebhookAdapter {
         self.deliver_split(external_chat_id, text, ctx).await
     }
 
+    async fn send_reply_tracked(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        ctx: &OutboundContext,
+        delivery_id: &str,
+    ) -> Result<(), microclaw::engine::channel_adapter::PartialDelivery> {
+        let parts = match self.runtime.max_text_len {
+            Some(limit) => split_text(text, limit),
+            None => vec![text.to_string()],
+        };
+        microclaw::engine::channel_adapter::send_parts_in_order(parts, |index, part| async move {
+            let key = format!("{delivery_id}:{}", index + 1);
+            self.deliver(external_chat_id, &part, &key, ctx).await
+        })
+        .await
+    }
+
     async fn send_notice(
         &self,
         external_chat_id: &str,
@@ -1340,5 +1358,56 @@ webhook:
             .await
             .unwrap_err();
         assert!(err.contains("exited with"), "{err}");
+    }
+
+    /// A reply split into three parts whose second part fails reports parts
+    /// two and three as missing, and retrying those two (what the outbox
+    /// does, with the same idempotency keys) never repeats part one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_split_reply_reports_how_far_it_got_and_resumes_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log.txt");
+        let flag = dir.path().join("failed-once");
+        let mut rt = runtime();
+        rt.max_text_len = Some(4);
+        // Fails the first time it is asked to deliver the `bbb` part.
+        rt.outbound = WebhookOutbound::Shell(format!(
+            "case \"$MICROCLAW_WEBHOOK_TEXT\" in bbb*) if [ ! -e '{flag}' ]; then touch '{flag}'; exit 1; fi;; esac; \
+             printf '%s=%s;' \"$MICROCLAW_WEBHOOK_IDEMPOTENCY_KEY\" \"$(printf %s \"$MICROCLAW_WEBHOOK_TEXT\" | tr -d '\\n')\" >> '{log}'",
+            flag = flag.display(),
+            log = log.display()
+        ));
+        let adapter = WebhookAdapter::new(rt);
+
+        let partial = adapter
+            .send_reply_tracked(
+                "c1",
+                "aaa\nbbb\nccc",
+                &OutboundContext::default(),
+                "delivery-7",
+            )
+            .await
+            .expect_err("part 2 fails");
+        let state: Vec<(&str, bool)> = partial
+            .parts
+            .iter()
+            .map(|p| (p.text.as_str(), p.delivered))
+            .collect();
+        assert_eq!(state, [("aaa\n", true), ("bbb\n", false), ("ccc", false)]);
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "delivery-7:1=aaa;");
+
+        for (index, part) in partial.parts.iter().enumerate() {
+            if !part.delivered {
+                adapter
+                    .send_text_chunk("c1", &part.text, &format!("delivery-7:{}", index + 1))
+                    .await
+                    .expect("retry");
+            }
+        }
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "delivery-7:1=aaa;delivery-7:2=bbb;delivery-7:3=ccc;"
+        );
     }
 }
