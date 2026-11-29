@@ -32,7 +32,7 @@ The console is designed for a phone first (375px wide, single column, bottom nav
 | **Channels & Model** | The global provider, model and API key, provider profiles and embedding settings; enable and configure Telegram, Discord, Slack, Feishu / Lark, Weixin, Web, the generic webhook channel (named accounts: inbound token, outbound URL or command) and IRC (experimental, with its `experimental: true` opt-in switch). Save writes `microclaw.config.yaml`; restart to apply. Only the sections you edited are sent. |
 | **System** | Version, config self-check with warnings and security posture, appearance, operator password and sign-out, paired devices, API keys, a small usage card for the current session, and a read-only listing of the remaining settings (runtime limits, memory, sandbox, tool and egress policy, A2A, …) that points at the config file. Skills can be switched on and off here. |
 
-Anything not listed is edited in the config file. The Governance and Learning panels of earlier versions are gone from the UI; their data is still served by `GET /api/governance` and the `/api/learning/*` routes.
+Anything not listed is edited in the config file. The Governance and Learning panels of earlier versions are gone from the UI; their data is still served by `GET /api/v1/governance` and the `/api/v1/learning/*` routes.
 
 ## Approvals
 

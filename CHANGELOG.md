@@ -57,6 +57,28 @@ Engine: the Server and the Rust SDK.
   the first control chat) when the task's chat is unreachable. A failed
   completion contract is reported through that notice instead of posting the
   annotated reply on every run.
+- **The 0.31 flat channel keys moved.** `telegram_bot_token`,
+  `bot_username`, `allowed_groups`, `discord_bot_token`,
+  `discord_allowed_channels`, `discord_no_mention`, `llm_providers` and a
+  channel-level `llm_provider` are read only from a file without `version`
+  (so an unmigrated 0.31 install keeps running) and are never written. A
+  `version: 1` file that has one fails to load with the replacement named
+  (`channels.telegram.*`, `channels.discord.*`, `channels.<name>.bot_username`,
+  `provider_presets`, `provider_preset`). `upgrade --dry-run` lists them
+  under `[config-keys]` and `upgrade --migrate` moves them, keeping comments;
+  the setup wizard, the Web console and `PUT /api/v1/config` use only the
+  nested form (the API answers `400` for a flat field and names the nested
+  one).
+- **Web console rebuilt as four pages** (Chat, Tasks, Channels & Model,
+  System), phone first with a bottom bar and a left rail from 1024px. The
+  13-tab settings dialog and the Usage, Governance and Learning panels are
+  gone (their APIs stay); dark and light only, following the system with a
+  remembered toggle; the theme-colour picker is removed. Tasks has an
+  approvals inbox (`interactive_approvals` runs, answered from any browser)
+  and creates, edits and deletes tasks, including direct-exec ones; Channels
+  & Model edits webhook accounts and IRC with its opt-in. A message sent
+  during a running turn is answered after it. `web/dist` shrank from
+  2.03 MB to 0.49 MB.
 - **`PUT /api/v1/config` semantics.** Nested keys are written in place
   (adding one used to corrupt the file); an absent or masked (`"***"`) secret
   keeps the stored value; `null` removes a key; ID lists accept strings and
@@ -86,6 +108,9 @@ Engine: the Server and the Rust SDK.
   `PATCH /api/v1/tasks/:id`, `DELETE /api/v1/tasks/:id`;
   `GET /api/v1/approvals` and `POST /api/v1/approvals/:id` for streamed runs
   started with `"interactive_approvals": true`.
+- **`upgrade --dry-run` shows the webhook account for a removed channel**,
+  built from that section's settings (token reference, outbound command,
+  sender list, old and new inbound path); secrets are not printed.
 - **`microclaw doctor` names the active shell sandbox** (Seatbelt,
   bubblewrap, Landlock, Docker, Podman or none) and, on Windows, states that
   there is no OS sandbox and lists the alternatives (Docker backend, approval
@@ -97,6 +122,21 @@ Engine: the Server and the Rust SDK.
   `logs/`, `uploads/`, `skills/`) and the in-memory rewrite of a channel
   `model` holding a preset alias are gone; the config keys `timezone`,
   `web_auth_token` and `channels.web.auth_token` are no longer accepted.
+
+### Fixed
+
+- **Messages queued behind a running turn got no reply.** The rerun for a
+  message that arrived during a turn ran the agent and dropped its answer,
+  and the resumed session did not contain the queued message. The rerun now
+  goes through the same run-and-deliver path as any message, on every
+  channel, until the queue is empty.
+- **A split reply was resent from the start.** When a long reply failed part
+  way, the outbox retried the whole text, repeating the parts already
+  delivered. Each part is now its own outbox row and the retry resumes at
+  the part that failed, in order.
+- **The setup wizard's IRC section was not read.** It was written under
+  `channels.irc.accounts.<id>`, which the IRC adapter ignores; the wizard
+  now writes the documented flat layout with `experimental: true`.
 
 ### Changed (crates)
 
