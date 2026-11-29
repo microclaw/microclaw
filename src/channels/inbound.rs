@@ -7,7 +7,8 @@
 //! queue, the typing indicator, the agent run with its event tap, the
 //! progress heartbeat, file-diff messages, the approval prompt, final reply
 //! delivery with the outbox fallback, bot-message storage and the
-//! queued-message rerun — happens here, once, for every channel.
+//! queued-message rerun (which delivers its reply the same way) — happens
+//! here, once, for every channel.
 //!
 //! Progress updates, approval buttons and diff messages are driven by the
 //! adapter's declared [`ChannelCapabilities`], never by the channel's name.
@@ -18,8 +19,8 @@ use std::time::Duration;
 use tracing::{debug, error, info, warn};
 
 use crate::agent_engine::{
-    maybe_rerun_for_pending, process_with_agent_with_events_guarded, should_suppress_user_error,
-    AgentEvent, AgentRequestContext,
+    process_with_agent_with_events_guarded, should_suppress_user_error, AgentEvent,
+    AgentRequestContext,
 };
 use crate::channels::event_tap::{
     mid_turn_injection_ack_text, progress_updates_settings, DiffEmit, EventTap, InjectionAck,
@@ -154,14 +155,6 @@ impl InboundMessage {
             fallback_chat_id: None,
             bot_username: String::new(),
         }
-    }
-
-    fn is_private(&self) -> bool {
-        self.chat_kind == ConversationKind::Private
-    }
-
-    fn agent_chat_type(&self) -> &'static str {
-        self.chat_kind.as_agent_chat_type()
     }
 
     /// The text stored in chat history (and therefore what the agent reads):
@@ -772,7 +765,52 @@ pub async fn process_inbound(state: Arc<AppState>, mut msg: InboundMessage) -> I
         msg.text.chars().take(100).collect::<String>()
     );
 
-    // 8. Typing indicator for as long as the turn runs.
+    // 8-12. Run the turn and deliver its reply.
+    let turn = TurnRequest {
+        chat_id,
+        chat_kind: msg.chat_kind,
+        bot_username,
+        reply_ctx,
+        image: msg
+            .images
+            .first()
+            .map(|img| (img.base64.clone(), img.media_type.clone())),
+        voice: msg.voice,
+    };
+    let outcome = run_turn_and_deliver(&state, &out, caps, &turn, Some(turn_guard)).await;
+
+    // 13. Messages queued during this run get their own turn, delivered the
+    //     same way.
+    spawn_rerun_for_pending(state, out, caps, turn);
+    outcome
+}
+
+/// What one agent turn needs besides the chat it runs in.
+struct TurnRequest {
+    chat_id: i64,
+    chat_kind: ConversationKind,
+    bot_username: String,
+    /// Thread and message the final reply answers.
+    reply_ctx: OutboundContext,
+    image: Option<(String, String)>,
+    /// The message was a voice message: answer with speech as well.
+    voice: bool,
+}
+
+/// Run one agent turn for a chat and deliver what it produced: typing
+/// indicator, event tap (progress, diffs), the final reply with the outbox
+/// fallback, approval buttons and the voice round-trip. Used for the turn an
+/// inbound message starts and for the rerun that answers queued messages.
+/// `turn_guard: None` waits for the chat's turn lock.
+async fn run_turn_and_deliver(
+    state: &Arc<AppState>,
+    out: &Outbound,
+    caps: ChannelCapabilities,
+    turn: &TurnRequest,
+    turn_guard: Option<crate::chat_turn_queue::TurnGuard>,
+) -> InboundOutcome {
+    let chat_id = turn.chat_id;
+    // Typing indicator for as long as the turn runs.
     let typing = caps.typing_indicator.then(|| {
         let out = out.clone();
         tokio::spawn(async move {
@@ -789,26 +827,29 @@ pub async fn process_inbound(state: Arc<AppState>, mut msg: InboundMessage) -> I
         }
     };
 
-    // 9. Run the agent with a live event tap.
+    // Run the agent with a live event tap.
     let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
-    let mut tap =
-        EventTap::spawn_with_options(event_rx, tap_options(&state, &out, caps, msg.is_private()));
-    let chat_type = msg.agent_chat_type();
-    let image = msg
-        .images
-        .first()
-        .map(|img| (img.base64.clone(), img.media_type.clone()));
+    let mut tap = EventTap::spawn_with_options(
+        event_rx,
+        tap_options(
+            state,
+            &out,
+            caps,
+            turn.chat_kind == ConversationKind::Private,
+        ),
+    );
+    let chat_type = turn.chat_kind.as_agent_chat_type();
     let result = process_with_agent_with_events_guarded(
-        &state,
+        state,
         AgentRequestContext {
-            caller_channel: &msg.channel,
+            caller_channel: &out.channel,
             chat_id,
             chat_type,
         },
         None,
-        image,
+        turn.image.clone(),
         Some(&event_tx),
-        Some(turn_guard),
+        turn_guard,
     )
     .await;
     stop_typing();
@@ -820,7 +861,7 @@ pub async fn process_inbound(state: Arc<AppState>, mut msg: InboundMessage) -> I
         Ok(response) => {
             let response_for_voice = response.clone();
 
-            // 10. Final reply. A channel with native streaming consumes the
+            // Final reply. A channel with native streaming consumes the
             //     replayed events itself.
             let mut streamed = false;
             if !response.is_empty() {
@@ -829,19 +870,20 @@ pub async fn process_inbound(state: Arc<AppState>, mut msg: InboundMessage) -> I
                     .send_reply_streaming(
                         &out.external_chat_id,
                         &response,
-                        &reply_ctx,
+                        &turn.reply_ctx,
                         &mut tap.replay_rx,
                     )
                     .await
                 {
                     Some(Ok(())) => {
                         streamed = true;
-                        store_bot_message(&state, chat_id, &bot_username, response.clone()).await;
+                        store_bot_message(state, chat_id, &turn.bot_username, response.clone())
+                            .await;
                     }
                     Some(Err(e)) => {
                         warn!(
                             "{}: streaming failed, falling back to regular send: {e}",
-                            msg.channel
+                            out.channel
                         );
                     }
                     None => {}
@@ -855,12 +897,19 @@ pub async fn process_inbound(state: Arc<AppState>, mut msg: InboundMessage) -> I
             } else if tap_result.used_send_message_tool {
                 info!(
                     "{}: suppressing final response for chat {chat_id} because send_message already delivered output",
-                    msg.channel
+                    out.channel
                 );
                 InboundOutcome::ReplySuppressed
             } else if !response.is_empty() {
-                if deliver_final_reply(&state, &out, chat_id, &bot_username, response, &reply_ctx)
-                    .await
+                if deliver_final_reply(
+                    state,
+                    &out,
+                    chat_id,
+                    &turn.bot_username,
+                    response,
+                    &turn.reply_ctx,
+                )
+                .await
                 {
                     InboundOutcome::Replied
                 } else {
@@ -869,26 +918,26 @@ pub async fn process_inbound(state: Arc<AppState>, mut msg: InboundMessage) -> I
             } else {
                 let _ = out
                     .adapter
-                    .send_reply(&out.external_chat_id, EMPTY_REPLY_FALLBACK, &reply_ctx)
+                    .send_reply(&out.external_chat_id, EMPTY_REPLY_FALLBACK, &turn.reply_ctx)
                     .await;
                 store_bot_message(
-                    &state,
+                    state,
                     chat_id,
-                    &bot_username,
+                    &turn.bot_username,
                     EMPTY_REPLY_FALLBACK.to_string(),
                 )
                 .await;
                 InboundOutcome::Replied
             };
 
-            // 11. The turn paused on a high-risk tool: offer buttons. A tap
+            // The turn paused on a high-risk tool: offer buttons. A tap
             //     re-enters through `process_button_tap`.
             if tap_result.approval_requested {
-                offer_approval_buttons(&state, &out, caps, chat_id, msg.chat_kind).await;
+                offer_approval_buttons(state, &out, caps, chat_id, turn.chat_kind).await;
             }
 
-            // 12. Voice round-trip: a voice message gets a spoken reply.
-            if msg.voice
+            // Voice round-trip: a voice message gets a spoken reply.
+            if turn.voice
                 && crate::voice::round_trip_enabled(&state.config)
                 && !response_for_voice.trim().is_empty()
             {
@@ -899,11 +948,11 @@ pub async fn process_inbound(state: Arc<AppState>, mut msg: InboundMessage) -> I
                             .send_voice(&out.external_chat_id, &audio_path, &out.in_thread())
                             .await
                         {
-                            warn!("{}: voice round-trip send failed: {e}", msg.channel);
+                            warn!("{}: voice round-trip send failed: {e}", out.channel);
                         }
                         let _ = tokio::fs::remove_file(&audio_path).await;
                     }
-                    Err(e) => warn!("{}: voice round-trip synth failed: {e}", msg.channel),
+                    Err(e) => warn!("{}: voice round-trip synth failed: {e}", out.channel),
                 }
             }
             outcome
@@ -911,17 +960,66 @@ pub async fn process_inbound(state: Arc<AppState>, mut msg: InboundMessage) -> I
         Err(e) => {
             while tap.replay_rx.recv().await.is_some() {}
             let _ = tap.join.await;
-            error!("{}: error processing message: {e}", msg.channel);
+            error!("{}: error processing message: {e}", out.channel);
             if !should_suppress_user_error(&e) {
-                out.notice(&format!("Error: {e}"), &reply_ctx).await;
+                out.notice(&format!("Error: {e}"), &turn.reply_ctx).await;
             }
             InboundOutcome::Failed
         }
     };
-
-    // 13. Messages queued during this run get their own turn.
-    maybe_rerun_for_pending(state, &msg.channel, chat_id, chat_type);
     outcome
+}
+
+/// Answer the messages that were queued while a turn ran. They are already
+/// stored; each pass drains the queue, runs one more turn and delivers its
+/// reply through [`run_turn_and_deliver`] (so a failed send lands in the
+/// outbox like any other reply). Loops until nothing is queued.
+fn spawn_rerun_for_pending(
+    state: Arc<AppState>,
+    out: Outbound,
+    caps: ChannelCapabilities,
+    first: TurnRequest,
+) {
+    tokio::spawn(async move {
+        let chat_id = first.chat_id;
+        loop {
+            let pending = state
+                .chat_turn_queue
+                .drain_pending(&out.channel, chat_id)
+                .await;
+            let Some(last) = pending.last() else {
+                return;
+            };
+            info!(
+                "{}: answering {} message(s) queued during the last turn: chat_id={chat_id}",
+                out.channel,
+                pending.len()
+            );
+            // The queued messages were stored while the previous turn ran,
+            // so they are older than the session it saved. Move them after
+            // it, or the resumed session would not see them as new.
+            let ids: Vec<String> = pending.iter().map(|m| m.message_id.clone()).collect();
+            if let Err(e) = call_blocking(state.db.clone(), move |db| {
+                db.restamp_messages_as_new(chat_id, &ids)
+            })
+            .await
+            {
+                warn!(
+                    "{}: could not mark queued messages as new for chat {chat_id}: {e}",
+                    out.channel
+                );
+            }
+            let turn = TurnRequest {
+                chat_id,
+                chat_kind: first.chat_kind,
+                bot_username: first.bot_username.clone(),
+                reply_ctx: out.replying_to(Some(&last.message_id)),
+                image: None,
+                voice: false,
+            };
+            run_turn_and_deliver(&state, &out, caps, &turn, None).await;
+        }
+    });
 }
 
 /// A tap on an interactive button, translated by the adapter.

@@ -15,6 +15,7 @@
 //!   and stays a text prompt otherwise
 //! - the progress heartbeat edits one message in place when edit is supported
 //! - a failed send lands in the delivery outbox
+//! - a message that arrives while a turn runs gets its own delivered reply
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -224,11 +225,36 @@ enum Script {
     SendMessageThenReply,
     /// Call a high-risk tool (`bash`), then answer with text.
     HighRiskTool,
+    /// Wait at the gate, then answer with `reply N` (N counts the turns).
+    GatedReply,
 }
 
 struct ScriptedLlm {
     script: Script,
     calls: Arc<AtomicUsize>,
+    /// `GatedReply` takes one permit per turn.
+    gate: Arc<tokio::sync::Semaphore>,
+    /// The newest user message each agent turn was asked to answer.
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+fn last_user_text(messages: &[Message]) -> String {
+    messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .map(|m| match &m.content {
+            MessageContent::Text(text) => text.clone(),
+            MessageContent::Blocks(blocks) => blocks
+                .iter()
+                .filter_map(|b| match b {
+                    ContentBlock::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        })
+        .unwrap_or_default()
 }
 
 fn has_tool_result(messages: &[Message]) -> bool {
@@ -268,6 +294,21 @@ impl LlmProvider for ScriptedLlm {
                 }
                 Script::HighRiskTool => {
                     return Ok(tool_use("bash", json!({"command": "echo contract"})))
+                }
+                Script::GatedReply => {
+                    let turn = {
+                        let mut seen = self.seen.lock().unwrap();
+                        seen.push(last_user_text(&messages));
+                        seen.len()
+                    };
+                    self.gate.acquire().await.expect("gate stays open").forget();
+                    return Ok(MessagesResponse {
+                        content: vec![ResponseContentBlock::Text {
+                            text: format!("reply {turn}"),
+                        }],
+                        stop_reason: Some("end_turn".into()),
+                        usage: None,
+                    });
                 }
             }
         }
@@ -316,6 +357,8 @@ struct Harness {
     state: Arc<AppState>,
     adapter: Arc<RecordingAdapter>,
     llm_calls: Arc<AtomicUsize>,
+    gate: Arc<tokio::sync::Semaphore>,
+    seen: Arc<Mutex<Vec<String>>>,
     channel: String,
     _dir: tempfile::TempDir,
 }
@@ -360,9 +403,13 @@ impl Harness {
         let db = Arc::new(Database::new(&runtime_dir).unwrap());
         let memory_backend = Arc::new(crate::memory_backend::MemoryBackend::local_only(db.clone()));
         let llm_calls = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let seen = Arc::new(Mutex::new(Vec::new()));
         let llm: Box<dyn LlmProvider> = Box::new(ScriptedLlm {
             script,
             calls: llm_calls.clone(),
+            gate: gate.clone(),
+            seen: seen.clone(),
         });
         let state = Arc::new(AppState {
             config: cfg.clone(),
@@ -395,6 +442,8 @@ impl Harness {
             state,
             adapter,
             llm_calls,
+            gate,
+            seen,
             channel,
             _dir: dir,
         }
@@ -831,6 +880,80 @@ async fn failed_send_lands_in_the_outbox(case: &'static ChannelCase) {
     );
 }
 
+/// Poll until `done()` or fail with `what` after ten seconds.
+async fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..400 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("timed out waiting for: {what}");
+}
+
+/// A message that arrives while a turn is running is queued; once the turn
+/// ends it gets its own turn, and that turn's reply is delivered like any
+/// other (and falls back to the outbox when the send fails).
+async fn queued_message_gets_its_own_delivered_reply(case: &'static ChannelCase) {
+    for failing_platform in [false, true] {
+        let h = Harness::new(case, Script::GatedReply, |cfg, _| {
+            // With injection on, a message that arrives early enough is
+            // folded into the running turn instead; the rerun under test
+            // answers the ones that arrive after the last injection point.
+            cfg.enable_mid_turn_injection = false;
+        });
+        let base = h.base();
+        let first = h.private("first question").await;
+        let second = h.private("second question").await;
+        assert_eq!(first.external_chat_id, second.external_chat_id, "{base}");
+
+        let running = tokio::spawn(process_inbound(h.state.clone(), first.clone()));
+        eventually("the first turn to reach the model", || {
+            h.seen.lock().unwrap().len() == 1
+        })
+        .await;
+        assert_eq!(
+            h.run(second.clone()).await,
+            InboundOutcome::Queued,
+            "{base}"
+        );
+        assert!(h.replies().is_empty(), "{base}");
+
+        h.adapter
+            .fail_replies
+            .store(failing_platform, Ordering::SeqCst);
+        h.gate.add_permits(8);
+        let first_outcome = running.await.unwrap();
+
+        if failing_platform {
+            assert_eq!(first_outcome, InboundOutcome::ReplyQueuedToOutbox, "{base}");
+            eventually("both replies to be queued in the outbox", || {
+                h.state.db.count_outbox_pending().unwrap() == 2
+            })
+            .await;
+            assert!(h.replies().is_empty(), "{base}");
+        } else {
+            assert_eq!(first_outcome, InboundOutcome::Replied, "{base}");
+            eventually("the reply to the queued message", || h.replies().len() == 2).await;
+            assert_eq!(h.replies(), ["reply 1", "reply 2"], "{base}");
+            assert_eq!(h.state.db.count_outbox_pending().unwrap(), 0, "{base}");
+            let from_bot: Vec<String> = h
+                .stored(&second)
+                .into_iter()
+                .filter_map(|(content, from_bot)| from_bot.then_some(content))
+                .collect();
+            assert_eq!(from_bot, ["reply 1", "reply 2"], "{base}: stored replies");
+        }
+
+        // The second turn was asked the queued question, exactly once.
+        let seen = h.seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2, "{base}: {seen:?}");
+        assert!(seen[0].contains("first question"), "{base}: {seen:?}");
+        assert!(seen[1].contains("second question"), "{base}: {seen:?}");
+        assert!(!seen[1].contains("first question"), "{base}: {seen:?}");
+    }
+}
+
 async fn typing_indicator_follows_the_capability(case: &'static ChannelCase) {
     let h = Harness::new(case, Script::Reply, |_, _| {});
     let msg = h.private("hello").await;
@@ -903,6 +1026,11 @@ macro_rules! contract {
             #[tokio::test]
             async fn failed_send_lands_in_the_outbox() {
                 super::failed_send_lands_in_the_outbox(&CASE).await;
+            }
+
+            #[tokio::test]
+            async fn queued_message_gets_its_own_delivered_reply() {
+                super::queued_message_gets_its_own_delivered_reply(&CASE).await;
             }
 
             #[tokio::test]
