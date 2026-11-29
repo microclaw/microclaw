@@ -76,7 +76,7 @@ microclaw start
 
 Then open [http://127.0.0.1:10961](http://127.0.0.1:10961).
 
-The latest release is **v0.32.0**. It removes MicroClaw Code (`mccode`), its desktop app preview and the Server's `/api/code/*` endpoints: MicroClaw now ships two products, the Server and the Rust SDK, on one Agent Engine. The engine features built for coding hosts (workspace tools, checkpoints, the tool gate, the local OS sandbox, token-based compaction) stay in the SDK. See the [release notes](CHANGELOG.md) and [downloads](https://github.com/microclaw/microclaw/releases/tag/v0.32.0).
+The latest release is **v0.31.0** ([downloads](https://github.com/microclaw/microclaw/releases/tag/v0.31.0)); crates.io has the SDK crates at `0.31.0`. `main` is at v0.32.0, which is not released: it removes MicroClaw Code (`mccode`) and is heading straight to a breaking **1.0.0** for the Server and the Rust SDK. See the [1.0.0 plan](docs/roadmap/v1.0.0-plan-cn.md) and the [changelog](CHANGELOG.md).
 
 For Homebrew, Docker, source builds, Linux compatibility, upgrades, and service installation, see the [getting-started guide](docs/getting-started.md).
 

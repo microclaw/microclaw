@@ -76,7 +76,7 @@ microclaw start
 
 然后打开 [http://127.0.0.1:10961](http://127.0.0.1:10961)。
 
-最新版本为 **v0.32.0**：移除 MicroClaw Code（`mccode`）、桌面版预览以及 Server 的 `/api/code/*` 接口，MicroClaw 现在只有 Server 和 Rust SDK 两个产品，共享同一套 Agent Engine。为编码场景做的引擎能力（工作区工具集、检查点、tool gate、本地 OS 沙箱、按 token 压缩）保留在 SDK 中。详情见[更新日志](CHANGELOG.md)与[版本下载](https://github.com/microclaw/microclaw/releases/tag/v0.32.0)。
+最新发布版本为 **v0.31.0**（[版本下载](https://github.com/microclaw/microclaw/releases/tag/v0.31.0)），crates.io 上的 SDK crate 为 `0.31.0`。`main` 处于未发布的 v0.32.0：已移除 MicroClaw Code（`mccode`），并直接朝不兼容的 **1.0.0**（Server 与 Rust SDK）开发。详情见 [1.0.0 规划](docs/roadmap/v1.0.0-plan-cn.md)与[更新日志](CHANGELOG.md)。
 
 Homebrew、Docker、源码构建、Linux 兼容性、升级和常驻服务安装请查看[快速上手指南](docs/getting-started.md)。
 
