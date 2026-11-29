@@ -8,7 +8,6 @@ import {getHomeMessages} from '../home-i18n';
 
 const PATH_COMMANDS = {
   sdk: 'cargo add microclaw-sdk --features full',
-  code: 'curl -fsSL https://microclaw.org/install-mccode.sh | bash && mccode setup',
   server: {
     macos: 'curl -fsSL https://microclaw.org/install.sh | bash',
     linux: 'curl -fsSL https://microclaw.org/install.sh | bash',
@@ -81,13 +80,6 @@ function HomepageHeader() {
       command: PATH_COMMANDS.sdk,
       href: '/docs/sdk-quickstart',
       ...messages.paths.sdk,
-    },
-    {
-      id: 'code',
-      className: styles.pathCardWork,
-      command: PATH_COMMANDS.code,
-      href: '/docs/code',
-      ...messages.paths.code,
     },
     {
       id: 'server',
@@ -169,12 +161,8 @@ function ArchitectureMap({label}) {
           <span>01 · Embed</span>
           <strong>Rust SDK</strong>
         </div>
-        <div className={`${styles.archEntry} ${styles.archEntryWork}`}>
-          <span>02 · Code</span>
-          <strong>MicroClaw Code</strong>
-        </div>
         <div className={`${styles.archEntry} ${styles.archEntryServer}`}>
-          <span>03 · Service</span>
+          <span>02 · Service</span>
           <strong>MicroClaw Server</strong>
         </div>
       </div>

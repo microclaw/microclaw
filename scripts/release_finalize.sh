@@ -238,12 +238,7 @@ release_asset_sha256() {
 homebrew_macos_asset_name() {
   local version="$1"
   local arch="$2"
-  local variant="${3:-default}"
-  if [ "$variant" = "mccode" ]; then
-    echo "mccode-${version}-${arch}-apple-darwin.tar.gz"
-  else
-    echo "microclaw-${version}-${arch}-apple-darwin.tar.gz"
-  fi
+  echo "microclaw-${version}-${arch}-apple-darwin.tar.gz"
 }
 
 previous_release_tag() {
@@ -363,8 +358,6 @@ fi
 
 HOMEBREW_ARM64_TARBALL_NAME="$(homebrew_macos_asset_name "$NEW_VERSION" "aarch64")"
 HOMEBREW_X86_64_TARBALL_NAME="$(homebrew_macos_asset_name "$NEW_VERSION" "x86_64")"
-HOMEBREW_MCCODE_ARM64_TARBALL_NAME="$(homebrew_macos_asset_name "$NEW_VERSION" "aarch64" "mccode")"
-HOMEBREW_MCCODE_X86_64_TARBALL_NAME="$(homebrew_macos_asset_name "$NEW_VERSION" "x86_64" "mccode")"
 
 if ! wait_for_release_asset_ready "$GITHUB_REPO" "$TAG" "$HOMEBREW_ARM64_TARBALL_NAME"; then
   exit 1
@@ -374,21 +367,10 @@ if ! wait_for_release_asset_ready "$GITHUB_REPO" "$TAG" "$HOMEBREW_X86_64_TARBAL
   exit 1
 fi
 
-for mccode_asset in "$HOMEBREW_MCCODE_ARM64_TARBALL_NAME" "$HOMEBREW_MCCODE_X86_64_TARBALL_NAME"; do
-  if ! wait_for_release_asset_ready "$GITHUB_REPO" "$TAG" "$mccode_asset"; then
-    echo "Release asset is not ready: $mccode_asset" >&2
-    exit 1
-  fi
-done
-
 HOMEBREW_ARM64_SHA256="$(release_asset_sha256 "$GITHUB_REPO" "$TAG" "$HOMEBREW_ARM64_TARBALL_NAME")"
 HOMEBREW_X86_64_SHA256="$(release_asset_sha256 "$GITHUB_REPO" "$TAG" "$HOMEBREW_X86_64_TARBALL_NAME")"
 echo "Official Homebrew arm64 SHA256: $HOMEBREW_ARM64_SHA256"
 echo "Official Homebrew x86_64 SHA256: $HOMEBREW_X86_64_SHA256"
-HOMEBREW_MCCODE_ARM64_SHA256="$(release_asset_sha256 "$GITHUB_REPO" "$TAG" "$HOMEBREW_MCCODE_ARM64_TARBALL_NAME")"
-HOMEBREW_MCCODE_X86_64_SHA256="$(release_asset_sha256 "$GITHUB_REPO" "$TAG" "$HOMEBREW_MCCODE_X86_64_TARBALL_NAME")"
-echo "Official Homebrew mccode arm64 SHA256: $HOMEBREW_MCCODE_ARM64_SHA256"
-echo "Official Homebrew mccode x86_64 SHA256: $HOMEBREW_MCCODE_X86_64_SHA256"
 
 echo "Resetting tap workspace: $TAP_DIR"
 rm -rf "$TAP_DIR"
@@ -437,34 +419,14 @@ cat > formula_renames.json << 'JSON'
 }
 JSON
 
+# MicroClaw Code (mccode) was removed in 0.32.0. Retire its formula; it has
+# no successor, so there is no rename entry.
 FORMULA_MCCODE_PATH="$(dirname "$FORMULA_PATH")/mccode.rb"
-cat > "$FORMULA_MCCODE_PATH" << RUBY
-class Mccode < Formula
-  desc "MicroClaw Code: a terminal coding agent for your repository"
-  homepage "https://github.com/$GITHUB_REPO"
-  license "MIT"
+if [ -f "$FORMULA_MCCODE_PATH" ]; then
+  git rm -q -- "$FORMULA_MCCODE_PATH"
+fi
 
-  on_macos do
-    if Hardware::CPU.arm?
-      url "https://github.com/$GITHUB_REPO/releases/download/$TAG/$HOMEBREW_MCCODE_ARM64_TARBALL_NAME"
-      sha256 "$HOMEBREW_MCCODE_ARM64_SHA256"
-    else
-      url "https://github.com/$GITHUB_REPO/releases/download/$TAG/$HOMEBREW_MCCODE_X86_64_TARBALL_NAME"
-      sha256 "$HOMEBREW_MCCODE_X86_64_SHA256"
-    end
-  end
-
-  def install
-    bin.install "mccode"
-  end
-
-  test do
-    assert_match "mccode", shell_output("#{bin}/mccode --version")
-  end
-end
-RUBY
-
-git add -- "$FORMULA_PATH" "$FORMULA_MCCODE_PATH" formula_renames.json
+git add -- "$FORMULA_PATH" formula_renames.json
 # The tap publishes formulas only.
 if [ -d Casks ] && [ -n "$(ls -A Casks 2>/dev/null)" ]; then
   git rm -q -r -- Casks
@@ -478,5 +440,4 @@ echo ""
 echo "Users can install with:"
 echo "  brew tap microclaw/tap"
 echo "  brew install microclaw"
-echo "  brew install mccode"
 

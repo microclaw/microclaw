@@ -5,8 +5,8 @@
 //! resolves it. That suits chat channels, where the reply really is the next
 //! message.
 //!
-//! An embedding caller that can answer while the run is still going (the
-//! MicroClaw Code TUI, an SDK host with its own dialog) registers a broker
+//! An embedding caller that can answer while the run is still going (an
+//! SDK host with its own dialog) registers a broker
 //! for its `(channel, chat_id)` for the duration of the run. The tool executor
 //! then emits `ApprovalRequired` with a fresh `approval_id`, waits here for
 //! [`resolve`], and continues the same run: it retries the tool, records a

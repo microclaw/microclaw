@@ -218,12 +218,10 @@ jobs:
             TARGET_ARGS=(--target "${{ matrix.target.target_triple }}")
           fi
           cargo build --release "${TARGET_ARGS[@]}"
-          # MicroClaw Code ships as its own archive (mccode-<version>-<target>).
-          cargo build --release -p microclaw-code "${TARGET_ARGS[@]}"
           if [ "${{ matrix.target.cross }}" = "true" ]; then
             # Packaging reads target/release.
             mkdir -p target/release
-            for bin in microclaw mccode; do
+            for bin in microclaw; do
               if [ -f "target/${{ matrix.target.target_triple }}/release/$bin" ]; then
                 cp "target/${{ matrix.target.target_triple }}/release/$bin" target/release/
               fi
@@ -234,7 +232,7 @@ jobs:
         if: matrix.target.cross
         shell: bash
         run: |
-          for bin in target/release/microclaw target/release/mccode; do
+          for bin in target/release/microclaw; do
             [ -f "$bin" ] || continue
             archs="$(lipo -archs "$bin")"
             echo "$bin: $archs"
@@ -256,7 +254,7 @@ jobs:
         run: |
           # Release binaries must run on glibc 2.39 (Ubuntu 24.04, Debian 13).
           floor="2.39"
-          for bin in target/release/microclaw target/release/mccode; do
+          for bin in target/release/microclaw; do
             [ -f "$bin" ] || continue
             needed="$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n1)"
             echo "$bin needs glibc ${needed}"
@@ -274,9 +272,6 @@ jobs:
           ASSET_NAME="microclaw-${RELEASE_VERSION}-${{ matrix.target.asset_triple }}.tar.gz"
           tar -czf "$ASSET_NAME" -C target/release "${{ matrix.target.bin }}"
           echo "ASSET_NAME=$ASSET_NAME" >> "$GITHUB_ENV"
-          MCCODE_ASSET="mccode-${RELEASE_VERSION}-${{ matrix.target.asset_triple }}.tar.gz"
-          tar -czf "$MCCODE_ASSET" -C target/release mccode
-          echo "MCCODE_ASSET=$MCCODE_ASSET" >> "$GITHUB_ENV"
 
       - name: Package archive (Windows)
         if: matrix.target.archive_ext == 'zip'
@@ -286,22 +281,12 @@ jobs:
           $assetName = "microclaw-${releaseVersion}-${{ matrix.target.asset_triple }}.zip"
           Compress-Archive -Path "target/release/${{ matrix.target.bin }}" -DestinationPath $assetName -Force
           "ASSET_NAME=$assetName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          $mccodeAsset = "mccode-${releaseVersion}-${{ matrix.target.asset_triple }}.zip"
-          Compress-Archive -Path "target/release/mccode.exe" -DestinationPath $mccodeAsset -Force
-          "MCCODE_ASSET=$mccodeAsset" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target.label }}-${{ matrix.flavor }}
           path: ${{ env.ASSET_NAME }}
-          if-no-files-found: error
-
-      - name: Upload MicroClaw Code artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.target.label }}-mccode
-          path: ${{ env.MCCODE_ASSET }}
           if-no-files-found: error
 
   build-container:

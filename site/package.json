@@ -1,6 +1,6 @@
 {
   "name": "microclaw-site",
-  "version": "0.31.0",
+  "version": "0.32.0",
   "private": true,
   "scripts": {
     "docusaurus": "docusaurus",

@@ -164,7 +164,6 @@ pub async fn run(
                 runtime.1.channel_name.clone(),
                 runtime.0.clone(),
             ));
-            crate::remote_approvals::register_card_sender(&runtime.1.channel_name, adapter.clone());
             reg.register(adapter);
         },
         |runtime| {
@@ -186,7 +185,6 @@ pub async fn run(
                 runtime.channel_name.clone(),
                 runtime.bot_token.clone(),
             ));
-            crate::remote_approvals::register_card_sender(&runtime.channel_name, adapter.clone());
             reg.register(adapter);
         },
         |runtime| {
@@ -385,10 +383,6 @@ pub async fn run(
                     bot.clone(),
                     tg_cfg.clone(),
                 ));
-                crate::remote_approvals::register_card_sender(
-                    &runtime_ctx.channel_name,
-                    adapter.clone(),
-                );
                 registry.register(adapter);
                 telegram_runtimes.push((bot, runtime_ctx));
             }

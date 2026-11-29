@@ -1,7 +1,7 @@
 //! Embedder-supplied tool gate: a callback consulted before (and after)
 //! every tool call at the registry choke point.
 //!
-//! Embedders such as MicroClaw Code use it for permission rules
+//! SDK embedders such as coding hosts use it for permission rules
 //! (`allow` / `ask` / `deny` per tool, path or command) and for user hooks
 //! (`pre_tool_use` / `post_tool_use`). The gate runs after the operator
 //! `tool_policy` and egress checks, so it can only tighten them, and before

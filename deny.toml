@@ -34,6 +34,12 @@ yanked = "deny"
 #   serde_yaml 0.9 (itself archived upstream), which the config
 #   and engine still parse with. Moving to a maintained YAML crate is a
 #   separate migration; the advisory is informational (no vulnerability).
+#
+# RUSTSEC-2026-0543 / RUSTSEC-2026-0555: `chrono` and `chrono-tz` are
+#   unmaintained (no fixed version). Timestamps, cron schedules and time-zone
+#   handling use them across the Server and the engine, and `cron` and
+#   `teloxide` depend on chrono as well. Moving to `jiff` or `time` is a
+#   separate migration; both advisories are informational (no vulnerability).
 ignore = [
   "RUSTSEC-2026-0173",
   "RUSTSEC-2024-0320",
@@ -44,6 +50,8 @@ ignore = [
   "RUSTSEC-2026-0192",
   "RUSTSEC-2026-0206",
   "RUSTSEC-2024-0449",
+  "RUSTSEC-2026-0543",
+  "RUSTSEC-2026-0555",
 ]
 
 [bans]

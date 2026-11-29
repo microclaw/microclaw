@@ -25,7 +25,7 @@ pub struct BashTool {
     /// disables `run_in_background`.
     processes: Option<Arc<super::background_process::ProcessRegistry>>,
     /// Run foreground commands through `processes` so the user can move a
-    /// running one to the background (MicroClaw Code's Ctrl+B).
+    /// running one to the background (a coding host's detach key).
     detachable_foreground: bool,
 }
 
@@ -514,7 +514,7 @@ impl Tool for BashTool {
             .unwrap_or(self.default_timeout_secs);
         let base_dir =
             super::resolve_tool_working_dir(&self.working_dir, self.working_dir_isolation, &input);
-        // A direct workspace (a MicroClaw Code project folder) runs
+        // A direct workspace (an SDK coding host's project folder) runs
         // commands from the project root so build and test tools find their
         // manifests; isolated chat workspaces keep the scratch `tmp/` subdir.
         let working_dir = if self.working_dir_isolation == WorkingDirIsolation::Direct {

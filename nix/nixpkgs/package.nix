@@ -37,8 +37,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
   # this one hash.
   cargoHash = "sha256-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=";
 
-  # Only the Server binary is packaged; MicroClaw Code (mccode) ships as its
-  # own release archive and Homebrew formula.
+  # Only the Server binary is packaged.
   cargoBuildFlags = [
     "--package"
     "microclaw"
