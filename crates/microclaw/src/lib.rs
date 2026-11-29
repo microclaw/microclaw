@@ -58,7 +58,7 @@
 //! Individual features: `remote-worker` (WebSocket Worker client and host), `document-tools`
 //! (the `render_pdf` tool), `otel` (OTLP export), `acp` (sub-agents that run an external ACP
 //! agent), `sqlite-vec` (vector memory search), `journald` (Linux journal logging) and
-//! `test-support` ([`testing`]: a scripted model for tests).
+//! `test-support` (`microclaw::testing`: a scripted model for tests).
 //!
 //! `server-internals` and `cli` exist for the MicroClaw Server. They expose engine modules
 //! that are **not** part of this crate's API and are exempt from every promise below.
@@ -76,9 +76,14 @@
 //! (`<data dir>/runtime/microclaw.db`), Skills in `<data dir>/skills`, and checkpoints in a
 //! shadow git repository under the data directory. Choose the directory with
 //! [`MicroClawBuilder::data_dir`], or use [`MicroClawBuilder::temporary_storage`] for state
-//! that is deleted when the runtime is dropped. One data directory belongs to one process at
-//! a time. The schema is migrated forward automatically when a newer version of the crate
-//! opens an older directory; opening a directory written by a newer version is refused.
+//! that is deleted when the runtime is dropped. On first start the engine copies its built-in
+//! Skills into the Skills directory. Use one data directory from one process at a time. The
+//! schema is migrated forward automatically when a newer version of the crate opens an older
+//! directory; do not open a directory with a version older than the one that last wrote it.
+//!
+//! Run control and approvals are keyed by caller channel and session name. Two runtimes in
+//! one process (as in tests) should use different
+//! [caller channels](MicroClawBuilder::caller_channel).
 //!
 //! # Errors
 //!

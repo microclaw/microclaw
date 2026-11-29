@@ -62,7 +62,7 @@ enum Storage {
 /// | Storage | none: required | [`data_dir`](Self::data_dir) or [`temporary_storage`](Self::temporary_storage) |
 /// | Working directory | `<data dir>/working_dir` | [`working_dir`](Self::working_dir) |
 /// | Working directory layout | one sub-directory per session | [`working_dir_layout`](Self::working_dir_layout) |
-/// | Caller channel | `embedded` | [`caller_channel`](Self::caller_channel) |
+/// | Caller channel | `embedded-app` | [`caller_channel`](Self::caller_channel) |
 /// | Approvals | ask before high-risk tool calls | [`approvals`](Self::approvals) |
 /// | Sub-agents | full sub-agent tool set | [`subagents`](Self::subagents) |
 /// | Shell sandbox | off | [`shell_sandbox`](Self::shell_sandbox) |
@@ -175,7 +175,7 @@ impl MicroClawBuilder {
             context_budget_hint: None,
             detachable_commands: None,
             tool_result_limit: None,
-            caller_channel: "embedded".into(),
+            caller_channel: "embedded-app".into(),
             approvals: None,
             subagents: None,
             max_concurrent_runs: 4,
@@ -392,7 +392,7 @@ impl MicroClawBuilder {
     // ---- caller, approvals, sub-agents ----
 
     /// The logical channel this host's runs are recorded under. It scopes approvals,
-    /// sub-agent access, per-session model overrides and audit entries. `embedded` by
+    /// sub-agent access, per-session model overrides and audit entries. `embedded-app` by
     /// default. No name is special to the engine.
     pub fn caller_channel(mut self, channel: impl Into<String>) -> Self {
         self.caller_channel = channel.into();
@@ -557,11 +557,23 @@ impl MicroClawBuilder {
         self
     }
 
-    /// Answer model calls from a script instead of a provider (tests).
+    /// Answer model calls from a script instead of a provider (tests). The provider, model
+    /// and API key become optional: they default to `scripted`, `scripted-model` and a
+    /// placeholder.
     #[cfg(feature = "test-support")]
     pub fn scripted_model(mut self, model: crate::testing::ScriptedModel) -> Self {
         self.model_double = Some(model);
         self
+    }
+
+    /// `value` when a scripted model stands in for the provider.
+    fn scripted_default(&self, value: &str) -> Option<String> {
+        #[cfg(feature = "test-support")]
+        if self.model_double.is_some() {
+            return Some(value.to_string());
+        }
+        let _ = value;
+        None
     }
 
     /// Validate the configuration, open storage, connect MCP servers and return the runtime.
@@ -597,12 +609,20 @@ impl MicroClawBuilder {
             ConfigSource::Code => {
                 let mut config = Config::embedded_defaults().map_err(config_error)?;
                 config.embedder.ignore_env = true;
-                config.llm_provider = self.provider.clone().ok_or_else(|| {
-                    Error::configuration("no model provider: call `provider(…)` on the builder")
-                })?;
-                config.model = self.model.clone().ok_or_else(|| {
-                    Error::configuration("no model: call `model(…)` on the builder")
-                })?;
+                config.llm_provider = self
+                    .provider
+                    .clone()
+                    .or_else(|| self.scripted_default("scripted"))
+                    .ok_or_else(|| {
+                        Error::configuration("no model provider: call `provider(…)` on the builder")
+                    })?;
+                config.model = self
+                    .model
+                    .clone()
+                    .or_else(|| self.scripted_default("scripted-model"))
+                    .ok_or_else(|| {
+                        Error::configuration("no model: call `model(…)` on the builder")
+                    })?;
                 config
             }
             ConfigSource::File(path) => {
@@ -881,6 +901,10 @@ impl MicroClawBuilder {
         #[cfg(feature = "test-support")]
         if let Some(model) = &self.model_double {
             config.embedder.llm = Some(model.provider());
+            if config.api_key.is_empty() {
+                // No provider is contacted, so no key is needed; satisfy validation.
+                config.api_key = "scripted-model".into();
+            }
         }
 
         if in_code {

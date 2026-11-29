@@ -1,21 +1,4 @@
-//! A host callback consulted before and after every tool call.
-//!
-//! Use a [`ToolGate`] for permission rules (`allow` / `ask` / `deny` per tool, path or command)
-//! and for hooks that run around tool calls. Register it with
-//! [`MicroClawBuilder::tool_gate`](crate::MicroClawBuilder::tool_gate).
-//!
-//! The gate runs at the engine's single tool choke point, after the configured tool policy
-//! and egress checks (so it can only tighten them) and before the approval policy. It sees
-//! built-in tools, MCP tools and custom [`Tool`](crate::Tool)s, from the main agent and from
-//! sub-agents.
-//!
-//! - [`ToolGateDecision::Allow`]: continue. The normal approval rules still apply: a
-//!   high-risk tool still asks where approvals are required.
-//! - [`ToolGateDecision::Approve`]: continue without asking, even where the tool would
-//!   normally need an approval (an explicit allow rule).
-//! - [`ToolGateDecision::Ask`]: the call needs a person's approval, whatever the tool's risk.
-//!   It goes through the same approval flow as high-risk tools.
-//! - [`ToolGateDecision::Deny`]: the call is not executed; the reason is returned to the model.
+//! A host callback consulted before and after every tool call. See [`ToolGate`].
 
 use async_trait::async_trait;
 use serde_json::Value;
@@ -42,19 +25,22 @@ pub struct ToolGateCall<'a> {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum ToolGateDecision {
-    /// Let the call continue under the normal approval rules.
+    /// Let the call continue under the normal approval rules: a high-risk tool still asks
+    /// where approvals are required.
     Allow,
-    /// Let the call run without asking anyone.
+    /// Let the call run without asking anyone, even where the tool would normally need an
+    /// approval (an explicit allow rule).
     Approve {
         /// The rule that allowed it, for the log.
         rule: Option<String>,
     },
-    /// Require a person's approval for this call.
+    /// Require a person's approval for this call, whatever the tool's risk. It goes through
+    /// the same approval flow as high-risk tools.
     Ask {
         /// Why, shown with the approval request.
         reason: Option<String>,
     },
-    /// Refuse the call.
+    /// Refuse the call. It is not executed and the reason is returned to the model.
     Deny {
         /// Why, returned to the model.
         reason: String,
@@ -123,7 +109,30 @@ pub struct ToolGateResult<'a> {
     pub error_type: Option<&'a str>,
 }
 
-/// Host callback around every tool call. See the [module documentation](self).
+/// Host callback around every tool call: permission rules and hooks.
+///
+/// Register one with [`MicroClawBuilder::tool_gate`](crate::MicroClawBuilder::tool_gate). It
+/// runs at the engine's single tool choke point, after the configured tool policy and egress
+/// checks (so it can only tighten them) and before the approval policy, and it sees built-in
+/// tools, MCP tools and custom [`Tool`](crate::Tool)s from the main agent and from
+/// sub-agents. [`ToolGateDecision`] lists what a gate can decide.
+///
+/// ```
+/// use microclaw::{async_trait, ToolGate, ToolGateCall, ToolGateOutcome};
+///
+/// struct NoShell;
+///
+/// #[async_trait]
+/// impl ToolGate for NoShell {
+///     async fn before(&self, call: &ToolGateCall<'_>) -> ToolGateOutcome {
+///         match call.tool {
+///             "bash" => ToolGateOutcome::deny("shell access is switched off in this app"),
+///             "refund_payment" => ToolGateOutcome::ask("refunds need a supervisor"),
+///             _ => ToolGateOutcome::allow(),
+///         }
+///     }
+/// }
+/// ```
 #[async_trait]
 pub trait ToolGate: Send + Sync {
     /// Decide on a call before it runs.

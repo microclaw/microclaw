@@ -42,6 +42,7 @@ sdk_doc_snippets=(
   "site/docs/sdk-quickstart.md:1"
   "site/docs/sdk-features.md:3"
   "site/docs/sdk-workers.md:1"
+  "site/docs/sdk-tools.md:1"
   "docs/operations/rust-sdk-release.md:1"
 )
 

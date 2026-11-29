@@ -21,9 +21,6 @@ pub fn unique_channel() -> String {
 /// A builder configured purely in code, answering from `model`, with throw-away storage.
 pub fn builder(model: &ScriptedModel) -> MicroClawBuilder {
     MicroClaw::builder()
-        .provider("scripted")
-        .model("scripted-model")
-        .api_key("not-a-real-key")
         .scripted_model(model.clone())
         .temporary_storage()
         .caller_channel(unique_channel())

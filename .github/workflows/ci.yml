@@ -125,6 +125,85 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
 
+  # Windows is where most Server installs run, and the only platform without an OS
+  # sandbox: build and test it on every pull request.
+  rust-windows:
+    name: Rust (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.96.1
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      # `install.ps1` always downloads the latest GitHub release and edits the user PATH;
+      # it has no way to install a local artifact, so it cannot test this commit. Smoke
+      # the binary built above instead.
+      - name: Smoke the built microclaw.exe
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:GITHUB_WORKSPACE 'target\debug\microclaw.exe'
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { throw "microclaw.exe --version exited with $LASTEXITCODE" }
+          # `doctor` exits 2 when a check fails, which is expected on a runner without a
+          # configuration. The smoke test is that it runs and prints a well-formed report.
+          $report = & $exe doctor --json
+          if (($LASTEXITCODE -ne 0) -and ($LASTEXITCODE -ne 2)) {
+            throw "microclaw.exe doctor exited with $LASTEXITCODE"
+          }
+          ($report | Out-String | ConvertFrom-Json) | Out-Null
+
+  # The embeddable library (`crates/microclaw`) as an embedding host sees it: never with
+  # `server-internals` or `cli`. `check_runtime_boundaries.sh` and `check_sdk_consumers.sh`
+  # in the Ubuntu job cover the dependency bounds and the out-of-workspace consumer.
+  library:
+    name: Library API
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.96.1
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks
+      - name: Clippy (default features)
+        run: cargo clippy -p microclaw --all-targets -- -D warnings
+      - name: Clippy (minimal)
+        run: cargo clippy -p microclaw --all-targets --no-default-features --features minimal -- -D warnings
+      - name: Clippy (runtime)
+        run: cargo clippy -p microclaw --all-targets --no-default-features --features runtime -- -D warnings
+      - name: Clippy (full)
+        run: cargo clippy -p microclaw --all-targets --features full -- -D warnings
+      - name: Clippy (full, test-support)
+        run: cargo clippy -p microclaw --all-targets --features full,test-support -- -D warnings
+      # Unit tests, the public-API tests under crates/microclaw/tests, and doctests. They use
+      # the scripted model: no network, no API key.
+      - name: Tests
+        run: cargo test -p microclaw --features full,test-support
+      - name: Examples compile
+        run: cargo build -p microclaw --examples --features full
+      - name: Docs build without warnings
+        run: cargo doc -p microclaw --no-deps --features full,test-support
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - name: Public API matches docs/operations/sdk-public-api-1.0.md
+        run: |
+          scripts/sdk_public_api.sh > "$RUNNER_TEMP/sdk-public-api.md"
+          diff -u docs/operations/sdk-public-api-1.0.md "$RUNNER_TEMP/sdk-public-api.md"
+      - name: Semver check against the last release
+        run: scripts/ci/check_sdk_semver.sh
+
   web-e2e:
     name: Web UI Browser Smoke
     runs-on: ubuntu-latest

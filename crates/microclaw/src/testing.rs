@@ -25,8 +25,6 @@
 //!         Ok(ToolOutput::text(sum.to_string()))
 //!     });
 //! let microclaw = MicroClaw::builder()
-//!     .provider("scripted")
-//!     .model("scripted")
 //!     .scripted_model(model.clone())
 //!     .temporary_storage()
 //!     .tool(add)
