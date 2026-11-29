@@ -851,6 +851,16 @@ mod tests {
 
     #[cfg(feature = "engine")]
     #[test]
+    fn metadata_keys_match_the_engine() {
+        assert_eq!(
+            INTERACTIVE_APPROVALS,
+            crate::engine::headless::INTERACTIVE_APPROVALS_KEY
+        );
+        assert_eq!(IMAGE_METADATA, crate::engine::headless::IMAGE_KEY);
+    }
+
+    #[cfg(feature = "engine")]
+    #[test]
     fn engine_methods_report_a_missing_engine() {
         let sdk = test_sdk(Vec::new());
         assert_eq!(

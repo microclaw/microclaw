@@ -124,6 +124,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      # The library's shell sandbox on macOS is Seatbelt: run the public-API tests that
+      # exercise it here as well (the `Library API` job covers Linux).
+      - name: Library sandbox tests (Seatbelt)
+        run: cargo test -p microclaw --features test-support --test workspace --test sandbox_unavailable
 
   # Windows is where most Server installs run, and the only platform without an OS
   # sandbox: build and test it on every pull request.

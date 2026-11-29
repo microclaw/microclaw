@@ -275,6 +275,7 @@ impl MicroClawBuilder {
 
     /// Keep all state in a fresh directory under the system temp directory and delete it
     /// when the last clone of the [`MicroClaw`] is dropped. For tests, demos and one-shot jobs.
+    /// Keep a `MicroClaw` clone alive for as long as its agents run.
     pub fn temporary_storage(mut self) -> Self {
         self.storage = Some(Storage::Temporary);
         self
