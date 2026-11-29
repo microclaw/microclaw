@@ -17,6 +17,8 @@ use async_trait::async_trait;
 use tokio::sync::{mpsc, oneshot, Notify, Semaphore};
 
 mod remote;
+#[cfg(feature = "remote-worker")]
+pub(crate) mod websocket;
 
 pub use remote::{RemoteWorker, RemoteWorkerOptions, WorkerConnection, WorkerTransport};
 
@@ -35,22 +37,26 @@ pub struct ControlRequest {
 }
 
 impl ControlRequest {
+    /// The control the caller sent.
     pub fn control(&self) -> &RuntimeControl {
         &self.control
     }
 
+    /// Accept the request and return its control.
     pub fn into_control(self) -> RuntimeControl {
         let control = self.control.clone();
         self.accept();
         control
     }
 
+    /// Tell the caller the control was applied.
     pub fn accept(mut self) {
         if let Some(receipt) = self.receipt.take() {
             let _ = receipt.send(Ok(()));
         }
     }
 
+    /// Tell the caller the control could not be applied.
     pub fn reject(mut self, error: RuntimeError) {
         if let Some(receipt) = self.receipt.take() {
             let _ = receipt.send(Err(error));
@@ -70,14 +76,19 @@ impl Drop for ControlRequest {
     }
 }
 
+/// What an executor returns for a completed run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExecutionResult {
+    /// The session the run used.
     pub session_id: SessionId,
+    /// The agent's final answer.
     pub final_text: String,
+    /// Executor-specific details, copied into `RunResult::metadata`.
     pub metadata: BTreeMap<String, serde_json::Value>,
 }
 
 impl ExecutionResult {
+    /// A result with no metadata.
     pub fn new(session_id: impl Into<SessionId>, final_text: impl Into<String>) -> Self {
         Self {
             session_id: session_id.into(),
@@ -96,10 +107,12 @@ pub struct ExecutionContext {
 }
 
 impl ExecutionContext {
+    /// The run being executed.
     pub fn run_id(&self) -> &RunId {
         &self.run_id
     }
 
+    /// Send an event to the run's consumer. Fails once the consumer is gone.
     pub fn emit(&self, event: RuntimeEvent) -> Result<(), RuntimeError> {
         let sequence = self.next_sequence.fetch_add(1, Ordering::Relaxed);
         self.event_tx
@@ -115,17 +128,20 @@ impl ExecutionContext {
             })
     }
 
+    /// The next pending control, accepted on receipt, without waiting.
     pub fn try_next_control(&mut self) -> Option<RuntimeControl> {
         self.try_next_control_request()
             .map(ControlRequest::into_control)
     }
 
+    /// Wait for the next control and accept it. `None` once every controller is dropped.
     pub async fn next_control(&mut self) -> Option<RuntimeControl> {
         self.next_control_request()
             .await
             .map(ControlRequest::into_control)
     }
 
+    /// The next pending control as a request to accept or reject, without waiting.
     pub fn try_next_control_request(&mut self) -> Option<ControlRequest> {
         self.control_rx
             .try_recv()
@@ -136,6 +152,7 @@ impl ExecutionContext {
             })
     }
 
+    /// Wait for the next control as a request to accept or reject. `None` once every controller is dropped.
     pub async fn next_control_request(&mut self) -> Option<ControlRequest> {
         self.control_rx.recv().await.map(|pending| ControlRequest {
             control: pending.control,
@@ -150,6 +167,9 @@ impl ExecutionContext {
 /// provide another implementation without depending on Server or UI code.
 #[async_trait]
 pub trait RunExecutor: Send + Sync + 'static {
+    /// Execute one run to completion: emit events through `context`, react to its controls,
+    /// and return the final answer or a [`RuntimeError`] (`Cancelled` and `TimedOut` codes set
+    /// the corresponding run status).
     async fn execute(
         &self,
         profile: AgentProfile,
@@ -157,14 +177,18 @@ pub trait RunExecutor: Send + Sync + 'static {
         context: ExecutionContext,
     ) -> Result<ExecutionResult, RuntimeError>;
 
+    /// What this executor supports. Nothing by default.
     fn capabilities(&self) -> RuntimeCapabilities {
         RuntimeCapabilities::default()
     }
 }
 
+/// Why a [`RuntimeBuilder`] could not build a [`Runtime`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeBuildError {
+    /// No executor was set.
     MissingExecutor,
+    /// `max_concurrent_runs` was 0.
     InvalidConcurrency,
 }
 
@@ -179,6 +203,7 @@ impl std::fmt::Display for RuntimeBuildError {
 
 impl std::error::Error for RuntimeBuildError {}
 
+/// Builds a [`Runtime`] around a [`RunExecutor`].
 pub struct RuntimeBuilder {
     executor: Option<Arc<dyn RunExecutor>>,
     max_concurrent_runs: usize,
@@ -194,21 +219,25 @@ impl Default for RuntimeBuilder {
 }
 
 impl RuntimeBuilder {
+    /// The executor that performs runs.
     pub fn executor(mut self, executor: impl RunExecutor) -> Self {
         self.executor = Some(Arc::new(executor));
         self
     }
 
+    /// An executor shared with other runtimes.
     pub fn shared_executor(mut self, executor: Arc<dyn RunExecutor>) -> Self {
         self.executor = Some(executor);
         self
     }
 
+    /// How many runs execute at once; further runs queue. 4 by default.
     pub fn max_concurrent_runs(mut self, max: usize) -> Self {
         self.max_concurrent_runs = max;
         self
     }
 
+    /// Build the runtime.
     pub fn build(self) -> Result<Runtime, RuntimeBuildError> {
         if self.max_concurrent_runs == 0 {
             return Err(RuntimeBuildError::InvalidConcurrency);
@@ -236,24 +265,33 @@ struct RuntimeInner {
     idle: Notify,
 }
 
+/// A point-in-time view of a [`Runtime`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuntimeStats {
+    /// Runs executing now.
     pub active_runs: usize,
+    /// Runs waiting for a slot.
     pub queued_runs: usize,
+    /// The concurrency limit.
     pub max_concurrent_runs: usize,
+    /// Whether shutdown has begun.
     pub shutting_down: bool,
 }
 
+/// MicroClaw's run lifecycle around a [`RunExecutor`]: run slots and queueing, ordered
+/// events, control routing and one terminal result per run. Cheap to clone.
 #[derive(Clone)]
 pub struct Runtime {
     inner: Arc<RuntimeInner>,
 }
 
 impl Runtime {
+    /// Start building a runtime.
     pub fn builder() -> RuntimeBuilder {
         RuntimeBuilder::default()
     }
 
+    /// A handle that starts runs as the given agent.
     pub fn agent(&self, profile: AgentProfile) -> AgentHandle {
         AgentHandle {
             runtime: self.clone(),
@@ -261,22 +299,27 @@ impl Runtime {
         }
     }
 
+    /// What the runtime's executor supports.
     pub fn capabilities(&self) -> RuntimeCapabilities {
         self.inner.executor.capabilities()
     }
 
+    /// The concurrency limit.
     pub fn max_concurrent_runs(&self) -> usize {
         self.inner.max_concurrent_runs
     }
 
+    /// Runs executing now.
     pub fn active_runs(&self) -> usize {
         self.inner.active_runs.load(Ordering::Acquire)
     }
 
+    /// Runs waiting for a slot.
     pub fn queued_runs(&self) -> usize {
         self.inner.queued_runs.load(Ordering::Acquire)
     }
 
+    /// Counts and shutdown state in one value.
     pub fn stats(&self) -> RuntimeStats {
         RuntimeStats {
             active_runs: self.active_runs(),
@@ -297,6 +340,7 @@ impl Runtime {
         self.inner.permits.is_closed()
     }
 
+    /// Wait until no run is active or queued.
     pub async fn wait_for_idle(&self) {
         loop {
             let notified = self.inner.idle.notified();
@@ -308,6 +352,7 @@ impl Runtime {
     }
 }
 
+/// Starts runs as one agent on a [`Runtime`]. Cheap to clone.
 #[derive(Clone)]
 pub struct AgentHandle {
     runtime: Runtime,
@@ -315,10 +360,13 @@ pub struct AgentHandle {
 }
 
 impl AgentHandle {
+    /// The agent's profile.
     pub fn profile(&self) -> &AgentProfile {
         &self.profile
     }
 
+    /// Start a run. It is queued when all run slots are busy. Must be called inside a Tokio
+    /// runtime.
     pub fn run(&self, request: RunRequest) -> RunHandle {
         let run_id = request
             .run_id
@@ -465,6 +513,9 @@ fn emit_terminal_event(
     ));
 }
 
+/// One run in progress: its event stream, its controls and its terminal result.
+///
+/// Dropping the handle does not stop the run.
 pub struct RunHandle {
     run_id: RunId,
     events: mpsc::UnboundedReceiver<RuntimeEventEnvelope>,
@@ -473,22 +524,27 @@ pub struct RunHandle {
 }
 
 impl RunHandle {
+    /// The run's id.
     pub fn id(&self) -> &RunId {
         &self.run_id
     }
 
+    /// Wait for the next event. `None` once the run has ended and every event was read.
     pub async fn next_event(&mut self) -> Option<RuntimeEventEnvelope> {
         self.events.recv().await
     }
 
+    /// The next event if one is ready.
     pub fn try_next_event(&mut self) -> Option<RuntimeEventEnvelope> {
         self.events.try_recv().ok()
     }
 
+    /// Ask the run to stop, without waiting for the executor to confirm.
     pub fn cancel(&self) -> Result<(), RuntimeError> {
         self.controller().cancel()
     }
 
+    /// A cloneable handle to the run's controls.
     pub fn controller(&self) -> RunController {
         RunController {
             run_id: self.run_id.clone(),
@@ -496,18 +552,23 @@ impl RunHandle {
         }
     }
 
+    /// Ask the run to stop and wait until the executor accepted or rejected the request.
     pub async fn cancel_confirmed(&self) -> Result<(), RuntimeError> {
         self.controller().cancel_confirmed().await
     }
 
+    /// Give the agent a user update at its next breakpoint, without waiting for confirmation.
     pub fn steer(&self, message: impl Into<String>) -> Result<(), RuntimeError> {
         self.controller().steer(message)
     }
 
+    /// Give the agent a user update and wait until it was queued or rejected.
     pub async fn steer_confirmed(&self, message: impl Into<String>) -> Result<(), RuntimeError> {
         self.controller().steer_confirmed(message).await
     }
 
+    /// Answer an `ApprovalRequired` event, without waiting for confirmation. See
+    /// [`RunController::resolve_approval_confirmed`].
     pub fn resolve_approval(
         &self,
         approval_id: impl Into<String>,
@@ -516,6 +577,8 @@ impl RunHandle {
         self.controller().resolve_approval(approval_id, decision)
     }
 
+    /// Answer an `ApprovalRequired` event and wait until the answer was applied. See
+    /// [`RunController::resolve_approval_confirmed`].
     pub async fn resolve_approval_confirmed(
         &self,
         approval_id: impl Into<String>,
@@ -526,6 +589,9 @@ impl RunHandle {
             .await
     }
 
+    /// Wait for the run to end and return its terminal result. A failed, cancelled or
+    /// timed-out run is still `Ok`: look at [`RunResult::status`] and [`RunResult::error`].
+    /// `Err` only means the runtime lost the run.
     pub async fn result(self) -> Result<RunResult, RuntimeError> {
         self.result_rx.await.map_err(|_| RuntimeError {
             code: RuntimeErrorCode::Internal,
@@ -546,16 +612,19 @@ pub struct RunController {
 }
 
 impl RunController {
+    /// The run's id.
     pub fn id(&self) -> &RunId {
         &self.run_id
     }
 
+    /// Ask the run to stop, without waiting for the executor to confirm.
     pub fn cancel(&self) -> Result<(), RuntimeError> {
         self.send_control(RuntimeControl::Cancel {
             run_id: self.run_id.clone(),
         })
     }
 
+    /// Give the agent a user update at its next breakpoint, without waiting for confirmation.
     pub fn steer(&self, message: impl Into<String>) -> Result<(), RuntimeError> {
         self.send_control(RuntimeControl::Steer {
             run_id: self.run_id.clone(),
@@ -563,6 +632,7 @@ impl RunController {
         })
     }
 
+    /// Answer an `ApprovalRequired` event, without waiting for confirmation.
     pub fn resolve_approval(
         &self,
         approval_id: impl Into<String>,
@@ -588,6 +658,8 @@ impl RunController {
             })
     }
 
+    /// Ask the run to stop and wait until the executor accepted the request. An error with
+    /// code `Unavailable` means the run had already finished.
     pub async fn cancel_confirmed(&self) -> Result<(), RuntimeError> {
         self.send_control_confirmed(RuntimeControl::Cancel {
             run_id: self.run_id.clone(),
@@ -595,6 +667,8 @@ impl RunController {
         .await
     }
 
+    /// Give the agent a user update and wait until it was queued. An error with code
+    /// `Unavailable` means the run ended first.
     pub async fn steer_confirmed(&self, message: impl Into<String>) -> Result<(), RuntimeError> {
         self.send_control_confirmed(RuntimeControl::Steer {
             run_id: self.run_id.clone(),
@@ -603,6 +677,9 @@ impl RunController {
         .await
     }
 
+    /// Answer the `ApprovalRequired` event with the given `approval_id` and wait until the
+    /// answer was applied. `decision` is the `value` of one of the event's options: `"1"`
+    /// approve once, `"2"` always allow this tool in the session, `"3"` deny.
     pub async fn resolve_approval_confirmed(
         &self,
         approval_id: impl Into<String>,
@@ -636,10 +713,15 @@ impl RunController {
     }
 }
 
+/// Something that accepts runs: a [`LocalWorker`] in this process or a [`RemoteWorker`]
+/// in another.
 #[async_trait]
 pub trait Worker: Send + Sync {
+    /// The Worker's identity and capabilities.
     fn descriptor(&self) -> WorkerDescriptor;
+    /// Whether the Worker takes runs right now.
     fn health(&self) -> WorkerHealth;
+    /// Start a run on the Worker.
     async fn submit(
         &self,
         profile: AgentProfile,
@@ -651,6 +733,7 @@ const WORKER_READY: u8 = 0;
 const WORKER_DRAINING: u8 = 1;
 const WORKER_UNAVAILABLE: u8 = 2;
 
+/// A [`Worker`] that runs on a [`Runtime`] in this process, with drain and resume controls.
 #[derive(Clone)]
 pub struct LocalWorker {
     descriptor: WorkerDescriptor,
@@ -659,6 +742,7 @@ pub struct LocalWorker {
 }
 
 impl LocalWorker {
+    /// Wrap a runtime as a Worker.
     pub fn new(runtime: Runtime, id: impl Into<WorkerId>, name: impl Into<String>) -> Self {
         let max_concurrent_runs = runtime.max_concurrent_runs();
         Self {
@@ -674,23 +758,28 @@ impl LocalWorker {
         }
     }
 
+    /// Add a routing label to the descriptor.
     pub fn with_label(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.descriptor.labels.insert(key.into(), value.into());
         self
     }
 
+    /// Stop accepting runs; active runs continue.
     pub fn begin_drain(&self) {
         self.state.store(WORKER_DRAINING, Ordering::Release);
     }
 
+    /// Report the Worker as unavailable and refuse runs.
     pub fn mark_unavailable(&self) {
         self.state.store(WORKER_UNAVAILABLE, Ordering::Release);
     }
 
+    /// Accept runs again.
     pub fn resume(&self) {
         self.state.store(WORKER_READY, Ordering::Release);
     }
 
+    /// Wait until no run is active or queued.
     pub async fn wait_for_idle(&self) {
         self.runtime.wait_for_idle().await;
     }

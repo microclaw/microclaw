@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use crate::engine::internal::storage::db::{call_blocking, Database};
 use anyhow::{anyhow, Result};
-use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
@@ -632,85 +631,95 @@ fn parse_hook_md(hook_md_path: &Path, dir: &Path) -> Option<HookDef> {
     })
 }
 
-pub async fn handle_hooks_cli(args: &[String]) -> Result<()> {
-    let cli = match HooksCli::try_parse_from(
-        std::iter::once("hooks").chain(args.iter().map(std::string::String::as_str)),
-    ) {
-        Ok(cli) => cli,
-        Err(err)
-            if matches!(
-                err.kind(),
-                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
-            ) =>
-        {
-            err.print()?;
-            return Ok(());
-        }
-        Err(err) => return Err(anyhow!(err.to_string())),
-    };
-    let cmd = cli.command.unwrap_or(HooksCommand::List);
-    let config = Config::load()?;
-    let mgr = HookManager::from_config(&config);
-    match cmd {
-        HooksCommand::List => {
-            let hooks = mgr.list().await;
-            if hooks.is_empty() {
-                println!("No hooks discovered.");
+/// `microclaw hooks …` command-line handling (Server only).
+#[cfg(feature = "cli")]
+mod cli {
+    use clap::{Parser, Subcommand};
+
+    use super::*;
+
+    pub async fn handle_hooks_cli(args: &[String]) -> Result<()> {
+        let cli = match HooksCli::try_parse_from(
+            std::iter::once("hooks").chain(args.iter().map(std::string::String::as_str)),
+        ) {
+            Ok(cli) => cli,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+                ) =>
+            {
+                err.print()?;
                 return Ok(());
             }
-            for h in hooks {
-                println!(
-                    "{}\tenabled={}\tevents={}\tcommand={}",
-                    h.name,
-                    h.enabled,
-                    h.events.join(","),
-                    h.command
-                );
+            Err(err) => return Err(anyhow!(err.to_string())),
+        };
+        let cmd = cli.command.unwrap_or(HooksCommand::List);
+        let config = Config::load()?;
+        let mgr = HookManager::from_config(&config);
+        match cmd {
+            HooksCommand::List => {
+                let hooks = mgr.list().await;
+                if hooks.is_empty() {
+                    println!("No hooks discovered.");
+                    return Ok(());
+                }
+                for h in hooks {
+                    println!(
+                        "{}\tenabled={}\tevents={}\tcommand={}",
+                        h.name,
+                        h.enabled,
+                        h.events.join(","),
+                        h.command
+                    );
+                }
+                Ok(())
             }
-            Ok(())
-        }
-        HooksCommand::Info { name } => {
-            let Some(info) = mgr.info(&name).await else {
-                return Err(anyhow!("hook not found: {name}"));
-            };
-            println!("{}", serde_json::to_string_pretty(&info)?);
-            Ok(())
-        }
-        HooksCommand::Enable { name } => {
-            mgr.set_enabled(&name, true).await?;
-            println!("enabled: {name}");
-            Ok(())
-        }
-        HooksCommand::Disable { name } => {
-            mgr.set_enabled(&name, false).await?;
-            println!("disabled: {name}");
-            Ok(())
+            HooksCommand::Info { name } => {
+                let Some(info) = mgr.info(&name).await else {
+                    return Err(anyhow!("hook not found: {name}"));
+                };
+                println!("{}", serde_json::to_string_pretty(&info)?);
+                Ok(())
+            }
+            HooksCommand::Enable { name } => {
+                mgr.set_enabled(&name, true).await?;
+                println!("enabled: {name}");
+                Ok(())
+            }
+            HooksCommand::Disable { name } => {
+                mgr.set_enabled(&name, false).await?;
+                println!("disabled: {name}");
+                Ok(())
+            }
         }
     }
-}
 
-#[derive(Debug, Parser)]
-#[command(
-    name = "microclaw hooks",
-    about = "Manage runtime hooks",
-    disable_help_subcommand = true
-)]
-struct HooksCli {
-    #[command(subcommand)]
-    command: Option<HooksCommand>,
-}
+    #[derive(Debug, Parser)]
+    #[command(
+        name = "microclaw hooks",
+        about = "Manage runtime hooks",
+        disable_help_subcommand = true
+    )]
+    struct HooksCli {
+        #[command(subcommand)]
+        command: Option<HooksCommand>,
+    }
 
-#[derive(Debug, Subcommand)]
-enum HooksCommand {
-    /// List discovered hooks
-    List,
-    /// Show hook detail by name
-    Info { name: String },
-    /// Enable a hook by name
-    Enable { name: String },
-    /// Disable a hook by name
-    Disable { name: String },
+    #[derive(Debug, Subcommand)]
+    enum HooksCommand {
+        /// List discovered hooks
+        List,
+        /// Show hook detail by name
+        Info { name: String },
+        /// Enable a hook by name
+        Enable { name: String },
+        /// Disable a hook by name
+        Disable { name: String },
+    }
 }
+#[cfg(feature = "cli")]
+pub use cli::handle_hooks_cli;
 
 #[cfg(test)]
 mod tests {

@@ -1,14 +1,19 @@
+#[cfg(feature = "otel")]
 use crate::engine::internal::observability::logs::OtlpLogExporter;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
+#[cfg(feature = "otel")]
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
+#[cfg(feature = "otel")]
 use opentelemetry_sdk::logs::{SdkLogger, SdkLoggerProvider};
 use serde_yaml::Value;
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(feature = "otel")]
+use std::sync::OnceLock;
+use std::sync::{Arc, Mutex};
 use tracing_subscriber::fmt::writer::MakeWriter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -16,6 +21,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 pub const LOG_FILE_PREFIX: &str = "microclaw-";
 pub const LOG_FILE_SUFFIX: &str = ".log";
 pub const LOG_RETENTION_DAYS: i64 = 30;
+#[cfg(feature = "otel")]
 static OTEL_LOG_EXPORTER: OnceLock<Arc<OtlpLogExporter>> = OnceLock::new();
 
 pub fn init_logging(runtime_data_dir: &str, observability: Option<&Value>) -> Result<()> {
@@ -91,6 +97,15 @@ pub fn init_console_logging(observability: Option<&Value>) {
     }
 }
 
+/// Without the `otel` feature there is no OTLP log bridge.
+#[cfg(not(feature = "otel"))]
+fn build_otel_log_layer(
+    _observability: Option<&Value>,
+) -> Option<tracing_subscriber::layer::Identity> {
+    None
+}
+
+#[cfg(feature = "otel")]
 fn build_otel_log_layer(
     observability: Option<&Value>,
 ) -> Option<OpenTelemetryTracingBridge<SdkLoggerProvider, SdkLogger>> {

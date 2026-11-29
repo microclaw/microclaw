@@ -8,20 +8,23 @@ use crate::protocol::run_protocol::{
 };
 use async_trait::async_trait;
 
-use crate::engine::internal::runtime::{
+use crate::runtime::{
     ControlRequest, ExecutionContext, ExecutionResult, RunExecutor, RunHandle, Runtime, Worker,
 };
 
 /// One ordered, bidirectional connection to a remote Worker endpoint.
 #[async_trait]
 pub trait WorkerConnection: Send {
+    /// Send one command.
     async fn send(&mut self, command: WorkerCommand) -> Result<(), RuntimeError>;
+    /// Wait for the next frame. `None` when the peer closed the connection.
     async fn receive(&mut self) -> Result<Option<WorkerFrame>, RuntimeError>;
 }
 
 /// Creates independent remote Worker connections for discovery, health, and runs.
 #[async_trait]
 pub trait WorkerTransport: Send + Sync + 'static {
+    /// Open a new connection.
     async fn connect(&self) -> Result<Box<dyn WorkerConnection>, RuntimeError>;
 }
 
@@ -34,7 +37,9 @@ struct RemoteExecutor {
 /// Reconnection policy for remote Worker runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RemoteWorkerOptions {
+    /// How often a dropped connection is re-established during one run. 3 by default.
     pub max_reconnect_attempts: u8,
+    /// Pause before each reconnect attempt. 250 ms by default.
     pub reconnect_backoff: Duration,
 }
 
@@ -48,11 +53,13 @@ impl Default for RemoteWorkerOptions {
 }
 
 impl RemoteWorkerOptions {
+    /// Set how often a dropped connection is re-established during one run.
     pub fn max_reconnect_attempts(mut self, attempts: u8) -> Self {
         self.max_reconnect_attempts = attempts;
         self
     }
 
+    /// Set the pause before each reconnect attempt.
     pub fn reconnect_backoff(mut self, backoff: Duration) -> Self {
         self.reconnect_backoff = backoff;
         self
@@ -224,10 +231,13 @@ pub struct RemoteWorker {
 }
 
 impl RemoteWorker {
+    /// Connect, read the Worker's descriptor and health, and return a handle that submits
+    /// runs to it.
     pub async fn connect(transport: impl WorkerTransport) -> Result<Self, RuntimeError> {
         Self::connect_with_options(transport, RemoteWorkerOptions::default()).await
     }
 
+    /// [`Self::connect`] with a reconnection policy.
     pub async fn connect_with_options(
         transport: impl WorkerTransport,
         reconnect: RemoteWorkerOptions,
@@ -277,6 +287,7 @@ impl RemoteWorker {
         })
     }
 
+    /// Ask the Worker for its current health and remember it for [`Worker::health`].
     pub async fn refresh_health(&self) -> Result<WorkerHealth, RuntimeError> {
         let mut connection = self.transport.connect().await?;
         connection

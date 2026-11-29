@@ -30,11 +30,16 @@ pub mod tool_runtime {
     pub use crate::engine::internal::tool_runtime::*;
 }
 
+#[cfg(feature = "remote-worker")]
 pub mod worker {
-    pub use crate::engine::internal::worker::*;
+    pub use crate::runtime::websocket::*;
 }
 
 pub mod a2a;
+#[cfg(feature = "acp")]
+pub mod acp_subagent;
+#[cfg(not(feature = "acp"))]
+#[path = "acp_subagent_stub.rs"]
 pub mod acp_subagent;
 pub mod agent_engine;
 pub mod alerts;
@@ -49,6 +54,7 @@ pub mod config;
 pub mod config_persistence;
 pub mod context_references;
 pub mod context_window;
+pub mod embedder;
 pub mod embedding;
 pub mod headless;
 pub mod hooks;
@@ -85,18 +91,23 @@ pub mod voice;
 pub mod channels;
 pub mod runtime;
 
-pub use crate::protocol::error;
-pub use crate::protocol::llm_types;
-pub use internal::app::builtin_skills;
-pub use internal::app::logging;
-pub use internal::app::transcribe;
-pub use internal::runtime::{
+pub mod error {
+    pub use crate::protocol::error::*;
+}
+pub mod llm_types {
+    pub use crate::protocol::llm_types::*;
+}
+#[cfg(feature = "remote-worker")]
+pub use crate::runtime::websocket::{WebSocketWorkerTransport, WorkerHost};
+pub use crate::runtime::{
     AgentHandle, ControlRequest, ExecutionContext, ExecutionResult, LocalWorker, RemoteWorker,
     RemoteWorkerOptions, RunController, RunExecutor, RunHandle, Runtime, RuntimeBuildError,
     RuntimeBuilder, RuntimeStats, Worker, WorkerConnection, WorkerTransport,
 };
+pub use internal::app::builtin_skills;
+pub use internal::app::logging;
+pub use internal::app::transcribe;
 pub use internal::storage::memory;
-pub use internal::worker::{WebSocketWorkerTransport, WorkerHost};
 
 #[cfg(test)]
 pub mod test_support {

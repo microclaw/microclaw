@@ -3,10 +3,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use crate::engine::internal::runtime::{RunController, Worker, WorkerConnection, WorkerTransport};
 use crate::protocol::run_protocol::{
     RuntimeError, RuntimeErrorCode, WorkerCommand, WorkerFrame, WORKER_PROTOCOL_VERSION,
 };
+use crate::runtime::{RunController, Worker, WorkerConnection, WorkerTransport};
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use http::header::AUTHORIZATION;
@@ -25,6 +25,7 @@ pub struct WebSocketWorkerTransport {
 }
 
 impl WebSocketWorkerTransport {
+    /// A transport that connects to a `ws://` or `wss://` Worker host URL.
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             url: url.into(),
@@ -32,6 +33,7 @@ impl WebSocketWorkerTransport {
         }
     }
 
+    /// Send this bearer token in the `Authorization` header of every connection.
     pub fn bearer_token(mut self, token: impl Into<String>) -> Self {
         self.bearer_token = Some(token.into());
         self
@@ -127,6 +129,7 @@ struct HostedRunState {
 }
 
 impl WorkerHost {
+    /// Host a Worker.
     pub fn new(worker: impl Worker + 'static) -> Self {
         Self {
             worker: Arc::new(worker),
@@ -137,6 +140,7 @@ impl WorkerHost {
         }
     }
 
+    /// Host a Worker shared with other code.
     pub fn shared(worker: Arc<dyn Worker>) -> Self {
         Self {
             worker,
@@ -147,11 +151,15 @@ impl WorkerHost {
         }
     }
 
+    /// Require this bearer token from clients. Without one the host accepts any client:
+    /// only do that on a trusted network.
     pub fn bearer_token(mut self, token: impl Into<String>) -> Self {
         self.bearer_token = Some(token.into());
         self
     }
 
+    /// How many finished runs and how many events per run are kept for clients that
+    /// reconnect. 256 runs and 4,096 events by default.
     pub fn replay_limits(mut self, retained_runs: usize, events_per_run: usize) -> Self {
         self.max_retained_runs = retained_runs.max(1);
         self.max_events_per_run = events_per_run.max(1);
@@ -327,7 +335,7 @@ async fn serve_connection(
 }
 
 async fn pump_run(
-    mut run: crate::engine::internal::runtime::RunHandle,
+    mut run: crate::runtime::RunHandle,
     hosted: Arc<HostedRun>,
     registry: Arc<tokio::sync::Mutex<HostedRunRegistry>>,
     max_retained_runs: usize,
@@ -520,13 +528,13 @@ fn connection_error(error: impl std::fmt::Display) -> RuntimeError {
 
 #[cfg(test)]
 mod tests {
-    use crate::engine::internal::runtime::{
-        ExecutionContext, ExecutionResult, LocalWorker, RemoteWorker, RunExecutor, Runtime,
-    };
     use crate::protocol::run_protocol::{
         AgentProfile, RunRequest, RuntimeCapabilities, SessionId, WorkerHealthStatus,
     };
     use crate::protocol::runtime_event::RuntimeEvent;
+    use crate::runtime::{
+        ExecutionContext, ExecutionResult, LocalWorker, RemoteWorker, RunExecutor, Runtime,
+    };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
