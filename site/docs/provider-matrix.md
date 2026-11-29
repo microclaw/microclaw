@@ -90,6 +90,8 @@ Each cell holds one of four values:
 | `unsupported` | The capability is not offered for this row, so nothing was sent. The detail column gives the reason. |
 | `not run` | Nothing was sent: the row has no key (`not run (no key)` in the status column), or the case was left out with `--cases`. |
 
+The JSON report (`--json`) carries the same data, with the cell values spelled `pass`, `fail`, `unsupported` and `not_run`.
+
 The per-row tables add, for each case, the wall-clock latency of the whole case, the number of model requests, the input, output and cached tokens the provider reported for those requests, and, for the two cache cases, the hit ratio of the measured request.
 
 Three points help when reading the numbers:

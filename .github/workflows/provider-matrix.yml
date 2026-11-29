@@ -44,7 +44,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 240
     env:
-      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
+      # The tag input on a manual run, the pushed tag on a tag push, otherwise
+      # empty (a manual run on a branch tests that ref and attaches nothing).
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || (github.ref_type == 'tag' && github.ref_name || '') }}
       MATRIX_ROWS: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.rows || '' }}
     steps:
       - name: Checkout
