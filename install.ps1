@@ -8,7 +8,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $BinName = 'microclaw.exe'
-$ApiUrl = "https://api.github.com/repos/$Repo/releases/latest"
+# $env:MICROCLAW_VERSION = '0.31.0' installs that release instead of the latest one.
+$ApiUrl = if ($env:MICROCLAW_VERSION) { "https://api.github.com/repos/$Repo/releases/tags/v$($env:MICROCLAW_VERSION.TrimStart('v'))" } else { "https://api.github.com/repos/$Repo/releases/latest" }
 $skipRunFromEnv = $false
 if ($env:MICROCLAW_INSTALL_SKIP_RUN) {
   $skipRunFromEnv = @('1', 'true', 'yes') -contains $env:MICROCLAW_INSTALL_SKIP_RUN.Trim().ToLowerInvariant()

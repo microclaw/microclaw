@@ -74,6 +74,24 @@ pub(crate) use self::metrics_sink::*;
 pub(crate) use self::server::*;
 pub(crate) use self::state::*;
 
+/// Hash an operator password the way the login endpoint verifies it.
+pub fn hash_operator_password(password: &str) -> String {
+    middleware::make_password_hash(password)
+}
+
+/// Whether the stored operator password hash is still the default password.
+pub fn is_default_password_hash(hash: &str) -> bool {
+    middleware::verify_password_hash(hash, DEFAULT_WEB_PASSWORD)
+}
+
+/// Whether `web_host` binds only loopback interfaces.
+pub fn bind_host_is_loopback(host: &str) -> bool {
+    auth::bind_host_is_loopback(host)
+}
+
+/// Environment variable that sets the operator password at startup.
+pub const WEB_PASSWORD_ENV_VAR: &str = WEB_PASSWORD_ENV;
+
 #[cfg(test)]
 mod tests {
     use super::*;

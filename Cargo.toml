@@ -93,7 +93,7 @@ rmcp = { version = "3.9", features = [
 ] }
 shellexpand = "3.1.2"
 qrcode = "0.14"
-yaml-edit = "0.2.0"
+
 pulldown-cmark = { version = "0.12", default-features = false }
 # Typst typesetting backend for render_pdf: handles layout, CJK, and font
 # subsetting (so CJK PDFs stay small instead of embedding a whole ~23MB font).

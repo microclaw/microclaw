@@ -75,7 +75,7 @@ engine = [
     "dep:prost",
     "dep:rmcp",
     "dep:shellexpand",
-    "dep:yaml-edit",
+    "dep:serde_ignored",
     "dep:pulldown-cmark",
     "dep:qrcode",
     "dep:clap",
@@ -133,7 +133,7 @@ opentelemetry-semantic-conventions = { version = "0.30", features = ["semconv_ex
 prost = { version = "0.13", optional = true }
 rmcp = { version = "3.9", features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"], optional = true }
 shellexpand = { version = "3.1.2", optional = true }
-yaml-edit = { version = "0.2.0", optional = true }
+serde_ignored = { version = "0.1", optional = true }
 pulldown-cmark = { version = "0.12", default-features = false, optional = true }
 qrcode = { version = "0.14", optional = true }
 clap = { version = "4.6", features = ["derive"], optional = true }

@@ -353,6 +353,13 @@ impl SetupApp {
             }
         }
 
+        let web_password = self.field_value(web_password_key());
+        if !web_password.trim().is_empty() && web_password.trim().len() < 8 {
+            return Err(MicroClawError::Config(
+                "Web operator password must be at least 8 characters".into(),
+            ));
+        }
+
         let hooks_allow_raw = self.field_value(web_hooks_allow_request_session_key_key());
         if !hooks_allow_raw.trim().is_empty() {
             let _ = parse_boolish(&hooks_allow_raw, false).map_err(|_| {

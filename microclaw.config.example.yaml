@@ -1,5 +1,9 @@
 # MicroClaw configuration
 # Copy this file to microclaw.config.yaml and fill in the required values.
+
+# Config format version (1 = MicroClaw 1.x). Unknown keys are an error.
+version: 1
+
 # LLM provider (anthropic, openai-codex, ollama, openai, openrouter, deepseek, google, etc.)
 llm_provider: "anthropic"
 # API key for LLM provider (optional for ollama; openai-codex supports OAuth or api_key)
@@ -80,7 +84,7 @@ working_dir: "./tmp"
 high_risk_tool_user_confirmation_required: true
 working_dir_isolation: "chat"
 # IANA timezone for scheduling (e.g. "US/Eastern", "Europe/London")
-timezone: "UTC"
+# override_timezone: "UTC"   # default: the system timezone
 
 # Web-search backend used by the `web_search` and `deep_research` tools.
 # Defaults to DuckDuckGo (no API key). A backend selected without its

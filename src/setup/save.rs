@@ -65,6 +65,32 @@ pub(crate) fn create_config_backup(path: &Path) -> Result<Option<String>, MicroC
     Ok(Some(backup_path.display().to_string()))
 }
 
+/// Store the wizard's Web operator password, if one was entered: hashed, in
+/// the database of the data directory the saved config points at. Existing
+/// Web sessions are revoked. Returns whether a password was written.
+pub(crate) fn apply_web_password(
+    config_path: &Path,
+    values: &HashMap<String, String>,
+) -> Result<bool, MicroClawError> {
+    let password = values
+        .get(web_password_key())
+        .map(|v| v.trim())
+        .unwrap_or_default();
+    if password.is_empty() {
+        return Ok(false);
+    }
+    if password.len() < 8 {
+        return Err(MicroClawError::Config(
+            "Web operator password must be at least 8 characters".into(),
+        ));
+    }
+    let config = crate::config::Config::load_from_path_for_headless(config_path)?;
+    let db = crate::db::Database::new(&config.runtime_data_dir())?;
+    db.upsert_auth_password_hash(&crate::web::hash_operator_password(password))?;
+    db.revoke_all_auth_sessions()?;
+    Ok(true)
+}
+
 pub(crate) fn save_config_yaml(
     path: &Path,
     values: &HashMap<String, String>,
@@ -483,6 +509,7 @@ pub(crate) fn save_config_yaml(
 
     let mut yaml = String::new();
     yaml.push_str("# MicroClaw configuration\n\n");
+    yaml.push_str("# Config format version (1 = MicroClaw 1.x).\nversion: 1\n\n");
     yaml.push_str(
         "# Channel settings (set `enabled: false` to keep credentials without activating the channel)\n",
     );
@@ -1121,7 +1148,9 @@ pub(crate) fn try_save(
         &format!("Saving (3/3): writing {}", display_path),
         move || {
             let p = &save_path;
-            save_config_yaml(p, &values)
+            let backup = save_config_yaml(p, &values)?;
+            apply_web_password(p, &values)?;
+            Ok(backup)
         },
     ) {
         Ok(v) => v,
@@ -1158,7 +1187,9 @@ pub(crate) fn try_save_skip_online(
         &format!("Saving (2/2): writing {}", display_path),
         move || {
             let p = &save_path;
-            save_config_yaml(p, &values)
+            let backup = save_config_yaml(p, &values)?;
+            apply_web_password(p, &values)?;
+            Ok(backup)
         },
     ) {
         Ok(v) => v,
