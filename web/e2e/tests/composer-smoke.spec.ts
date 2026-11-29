@@ -9,7 +9,7 @@ import type { Page } from '@playwright/test'
 // browser. The LLM credentials are placeholders: assert on the UI, not on a
 // model reply.
 
-const SEND_STREAM = apiPath('/send_stream')
+const SEND_STREAM = apiPath('/chat/stream')
 
 // The active session key is the chat heading; the ?session= URL parameter is
 // written when a session opens.
@@ -21,7 +21,7 @@ async function currentSessionKey(page: Page): Promise<string> {
 
 // User messages the server has stored for a session (same cookie jar as the page).
 async function storedUserMessages(page: Page, sessionKey: string): Promise<string[]> {
-  const res = await page.request.get(apiPath(`/history?session_key=${encodeURIComponent(sessionKey)}&limit=200`))
+  const res = await page.request.get(apiPath(`/sessions/history?session_key=${encodeURIComponent(sessionKey)}&limit=200`))
   if (!res.ok()) return []
   const body = (await res.json()) as { messages?: { is_from_bot?: boolean; content?: string }[] }
   return (body.messages ?? []).filter((m) => !m.is_from_bot).map((m) => m.content ?? '')

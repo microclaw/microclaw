@@ -17,14 +17,14 @@ async function stubRuns(page: Page, runs: RunEvent[][]) {
   const sent: string[] = []
   const cancelled: string[] = []
   const pending = new Map<string, RunEvent[]>()
-  await page.route(`**${apiPath('/send_stream')}`, (route: Route) => {
+  await page.route(`**${apiPath('/chat/stream')}`, (route: Route) => {
     sent.push(route.request().postDataJSON().message)
     const runId = `run-${sent.length}`
     pending.set(runId, runs[sent.length - 1] ?? [['done', { response: '' }]])
     return route.fulfill({ json: { ok: true, run_id: runId } })
   })
-  await page.route(`**${apiPath('/stream')}?*`, (route: Route) => {
-    const runId = new URL(route.request().url()).searchParams.get('run_id') || ''
+  await page.route(new RegExp(`${apiPath('/runs/')}[^/]+/events`), (route: Route) => {
+    const runId = new URL(route.request().url()).pathname.split('/').slice(-2)[0]
     return route.fulfill({ contentType: 'text/event-stream', body: sse(pending.get(runId) ?? []) })
   })
   await page.route(new RegExp(`${apiPath('/runs/')}[^/]+/cancel$`), (route: Route) => {
@@ -136,12 +136,12 @@ test('shows the approval card and answers it', async ({ page, errors }) => {
 test('stops a running turn through the cancel route', async ({ page }) => {
   const sent: string[] = []
   const cancelled: string[] = []
-  await page.route(`**${apiPath('/send_stream')}`, (route) => {
+  await page.route(`**${apiPath('/chat/stream')}`, (route) => {
     sent.push(route.request().postDataJSON().message)
     return route.fulfill({ json: { ok: true, run_id: 'run-slow' } })
   })
   // A stream that never finishes: the turn stays running until it is stopped.
-  await page.route(`**${apiPath('/stream')}?*`, () => new Promise(() => {}))
+  await page.route(new RegExp(`${apiPath('/runs/')}[^/]+/events`), () => new Promise(() => {}))
   await page.route(`**${apiPath('/runs/run-slow/cancel')}`, (route) => {
     cancelled.push(route.request().method())
     return route.fulfill({ json: { ok: true, run_id: 'run-slow', aborted: true } })

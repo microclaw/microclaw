@@ -2,9 +2,8 @@
 import { expect, type Page } from '@playwright/test'
 import { DEFAULT_PASSWORD } from './microclaw-server'
 
-// Mirrors API_PREFIX in web/src/api/paths.ts. When the Server routes move
-// under /api/v1, change it here and there.
-export const API_PREFIX = '/api'
+// Mirrors API_PREFIX in web/src/api/paths.ts.
+export const API_PREFIX = '/api/v1'
 export const apiPath = (path: string) => `${API_PREFIX}${path}`
 
 export const COMPOSER_PLACEHOLDER = 'Message MicroClaw...'
