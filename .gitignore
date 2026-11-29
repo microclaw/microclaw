@@ -13,3 +13,6 @@ web/dist/
 result
 .claude/
 microclaw_*.snap
+
+# The 0.31 upgrade fixture is a config file on purpose.
+!tests/fixtures/upgrade-0.31/microclaw.config.yaml
