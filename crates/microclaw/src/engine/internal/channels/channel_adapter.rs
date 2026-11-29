@@ -6,10 +6,84 @@ use async_trait::async_trait;
 
 use crate::engine::internal::channels::channel::ConversationKind;
 
+/// What a channel can do. The inbound pipeline drives progress updates,
+/// approval prompts and diff messages from this declaration instead of
+/// per-channel code, and the published capability matrix is generated from
+/// the same values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ChannelCapabilities {
+    /// A sent message can be edited in place (`edit_text`).
+    pub edit_message: bool,
+    /// Interactive buttons or cards (`send_buttons` / `answer_button`).
+    pub buttons: bool,
+    /// File attachments (`send_attachment`).
+    pub send_file: bool,
+    /// Threads or topics: a reply can be routed into the inbound thread.
+    pub threads: bool,
+    /// The quoted message of an inbound reply is forwarded to the agent.
+    pub reply_quote: bool,
+    /// A "typing…" indicator (`send_typing`).
+    pub typing_indicator: bool,
+    /// A message can be pinned and unpinned (`pin` / `unpin`).
+    pub pin: bool,
+    /// `send_text_chunk` passes the idempotency key to the platform, so a
+    /// retried chunk is not delivered twice.
+    pub idempotent_send: bool,
+    /// Longest text accepted in one native message, as the platform counts
+    /// it. `None` = no practical limit.
+    pub max_text_len: Option<usize>,
+}
+
+/// Where an outbound action belongs inside a chat: the thread/topic the
+/// inbound message arrived in and the message it answers. Both are the
+/// platform's own identifiers, opaque to the pipeline.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OutboundContext {
+    pub thread: Option<String>,
+    pub reply_to_message_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonStyle {
+    Primary,
+    Success,
+    Danger,
+}
+
+/// One button of an interactive prompt. `id` comes back verbatim in the
+/// platform's button callback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelButton {
+    pub id: String,
+    pub label: String,
+    pub style: ButtonStyle,
+}
+
+/// The platform handle of a button tap, used to acknowledge it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ButtonTapHandle {
+    pub external_chat_id: String,
+    /// The message that carried the buttons, when the platform reports it.
+    pub message_id: Option<String>,
+    /// Platform callback token (Telegram callback query id, Discord
+    /// `interaction_id:token`, Slack `response_url`, …).
+    pub callback_token: Option<String>,
+}
+
+fn unsupported(adapter: &str, action: &str) -> String {
+    format!("{action} is not supported for {adapter}")
+}
+
 #[async_trait]
 pub trait ChannelAdapter: Send + Sync {
     /// Unique name: "telegram", "discord", "slack", "web"
     fn name(&self) -> &str;
+
+    /// What this channel can do. An optional action below is only called
+    /// when the matching capability is declared.
+    fn capabilities(&self) -> ChannelCapabilities {
+        ChannelCapabilities::default()
+    }
 
     /// DB chat_type strings this adapter handles + whether each is private/group.
     fn chat_type_routes(&self) -> Vec<(&str, ConversationKind)>;
@@ -57,6 +131,111 @@ pub trait ChannelAdapter: Send + Sync {
         _caption: Option<&str>,
     ) -> Result<String, String> {
         Err(format!("attachments not supported for {}", self.name()))
+    }
+
+    /// Deliver a finished agent reply into the conversation the inbound
+    /// message came from (thread, reply-to, platform formatting, splitting).
+    /// `Err` means at least one part did not reach the platform; the caller
+    /// queues the reply in the delivery outbox.
+    async fn send_reply(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        _ctx: &OutboundContext,
+    ) -> Result<(), String> {
+        self.send_text(external_chat_id, text).await
+    }
+
+    /// Send one short plain message (command reply, progress line, notice)
+    /// and return the platform message id when the channel can edit it later.
+    async fn send_notice(
+        &self,
+        external_chat_id: &str,
+        text: &str,
+        _ctx: &OutboundContext,
+    ) -> Result<Option<String>, String> {
+        self.send_text(external_chat_id, text).await.map(|_| None)
+    }
+
+    /// Replace the text of a message sent by `send_notice` / `send_buttons`.
+    /// Capability: `edit_message`.
+    async fn edit_text(
+        &self,
+        _external_chat_id: &str,
+        _message_id: &str,
+        _text: &str,
+    ) -> Result<(), String> {
+        Err(unsupported(self.name(), "edit_text"))
+    }
+
+    /// How many times the platform lets one message be edited, when it
+    /// limits that. The pipeline keeps the last edit for the final state.
+    fn max_edits_per_message(&self) -> Option<u32> {
+        None
+    }
+
+    /// Send `text` with one row of buttons. Capability: `buttons`.
+    async fn send_buttons(
+        &self,
+        _external_chat_id: &str,
+        _text: &str,
+        _buttons: &[ChannelButton],
+        _ctx: &OutboundContext,
+    ) -> Result<Option<String>, String> {
+        Err(unsupported(self.name(), "send_buttons"))
+    }
+
+    /// Acknowledge a button tap: stop the platform's spinner and replace the
+    /// button message with `ack_text` so it cannot be tapped twice.
+    /// Capability: `buttons`.
+    async fn answer_button(&self, _tap: &ButtonTapHandle, _ack_text: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Show the typing indicator once; the pipeline repeats the call while a
+    /// turn runs. Capability: `typing_indicator`.
+    async fn send_typing(
+        &self,
+        _external_chat_id: &str,
+        _ctx: &OutboundContext,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Pin a message without notifying. Capability: `pin`.
+    async fn pin(&self, _external_chat_id: &str, _message_id: &str) -> Result<(), String> {
+        Err(unsupported(self.name(), "pin"))
+    }
+
+    /// Unpin a message pinned by `pin`. Capability: `pin`.
+    async fn unpin(&self, _external_chat_id: &str, _message_id: &str) -> Result<(), String> {
+        Err(unsupported(self.name(), "unpin"))
+    }
+
+    /// Send a synthesized voice reply (voice round-trip). Default: a plain
+    /// file attachment.
+    async fn send_voice(
+        &self,
+        external_chat_id: &str,
+        audio_path: &Path,
+        _ctx: &OutboundContext,
+    ) -> Result<(), String> {
+        self.send_attachment(external_chat_id, audio_path, None)
+            .await
+            .map(|_| ())
+    }
+
+    /// Deliver the final reply as a platform-native streamed message while
+    /// draining the turn's replayed events. `None` = this channel does not
+    /// stream, and the pipeline calls `send_reply`.
+    async fn send_reply_streaming(
+        &self,
+        _external_chat_id: &str,
+        _text: &str,
+        _ctx: &OutboundContext,
+        _events: &mut tokio::sync::mpsc::UnboundedReceiver<crate::engine::agent_engine::AgentEvent>,
+    ) -> Option<Result<(), String>> {
+        None
     }
 }
 

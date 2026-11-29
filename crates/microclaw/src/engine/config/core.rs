@@ -1335,6 +1335,8 @@ impl Config {
             ),
             ("slack", self.channels.contains_key("slack")),
             ("feishu", self.channels.contains_key("feishu")),
+            ("weixin", self.channels.contains_key("weixin")),
+            ("webhook", self.channels.contains_key("webhook")),
             ("irc", self.channels.contains_key("irc")),
             ("web", self.web_enabled || self.channels.contains_key("web")),
         ];
@@ -1454,6 +1456,11 @@ impl Config {
 
     /// Apply post-deserialization normalization and validation.
     pub fn post_deserialize(&mut self) -> Result<(), MicroClawError> {
+        // A removed channel's section is an error, never silently ignored.
+        crate::engine::internal::channels::removed::check_removed_channels(
+            self.channels.keys().map(String::as_str),
+        )
+        .map_err(MicroClawError::Config)?;
         self.llm_provider = self.llm_provider.trim().to_lowercase();
 
         self.model = resolve_model_name_with_fallback(&self.llm_provider, Some(&self.model), None);

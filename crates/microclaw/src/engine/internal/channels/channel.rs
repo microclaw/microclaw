@@ -59,26 +59,8 @@ fn infer_channel_from_chat_type(chat_type: &str) -> Option<&'static str> {
     if chat_type.starts_with("feishu_") {
         return Some("feishu");
     }
-    if chat_type.starts_with("whatsapp_") {
-        return Some("whatsapp");
-    }
-    if chat_type.starts_with("imessage_") {
-        return Some("imessage");
-    }
-    if chat_type.starts_with("email_") {
-        return Some("email");
-    }
-    if chat_type.starts_with("nostr_") {
-        return Some("nostr");
-    }
-    if chat_type.starts_with("signal_") {
-        return Some("signal");
-    }
-    if chat_type.starts_with("dingtalk_") {
-        return Some("dingtalk");
-    }
-    if chat_type.starts_with("qq_") {
-        return Some("qq");
+    if chat_type.starts_with("webhook_") {
+        return Some("webhook");
     }
     if chat_type.starts_with("weixin_") {
         return Some("weixin");
