@@ -307,7 +307,8 @@ channels:
     # Live progress heartbeat during long agent turns (off by default).
     # First trigger sends a "⏳ Working…" message, later updates edit it in
     # place, and it flips to "✅ Done" when the turn finishes. Supported on
-    # telegram / discord / slack (same block shape under each channel).
+    # every channel that can edit a message: telegram, discord, slack, feishu
+    # (same block shape under each channel).
     # progress_updates:
     #   enabled: true
     #   groups: false                # also emit in group chats (default: private only)
@@ -338,16 +339,44 @@ channels:
   #   # webhook_path: "/feishu/events"
   #   # verification_token: ""
   #   # encrypt_key: ""
-  # whatsapp:
-  #   enabled: false
-  #   access_token: "EAA..."
-  #   phone_number_id: "1234567890"
-  #   webhook_verify_token: ""
-  #   webhook_path: "/whatsapp/webhook"
-  #   # Optional sender allowlist
-  #   # allowed_user_ids: ["15551234567"]
-  #   # Optional Graph API version override
-  #   # api_version: "v21.0"
+  #   topic_mode: false              # reply inside the thread of the inbound message
+  #   ack_reaction: false            # react to each inbound message as a read receipt
+  #   progress_updates:              # same shape as channels.telegram.progress_updates
+  #     enabled: true
+  # weixin:
+  #   enabled: false                 # log in with `microclaw weixin login`; see docs
+  #   # No message edit or buttons in the Weixin API: no progress heartbeat,
+  #   # approval prompts are plain text.
+  #
+  # Generic webhook channel: any other platform through a bridge you run.
+  # Inbound:  POST /api/v1/channels/webhook/<account>/messages  (Bearer token)
+  # Outbound: POST to outbound_url, or run outbound_command.
+  # Needs channels.web (the route is served by the web server).
+  # Protocol: https://microclaw.ai/docs/channel-setup-webhook
+  # webhook:
+  #   accounts:
+  #     dingtalk:
+  #       token: "a-long-random-secret"              # required
+  #       outbound_url: "http://127.0.0.1:9000/out"
+  #       # outbound_token: ""                       # Bearer token on outbound POSTs
+  #       # allowed_senders: []
+  #       # max_text_len: 2000
+  #     signal:
+  #       token: "another-secret"
+  #       # A list runs without a shell; the message arrives in
+  #       # MICROCLAW_WEBHOOK_TEXT / MICROCLAW_WEBHOOK_CHAT_ID and as JSON on stdin.
+  #       outbound_command: ["/usr/local/bin/send-signal"]
+  #
+  # IRC is experimental: it must be opted into and may change in a minor release.
+  # irc:
+  #   experimental: true
+  #   server: "irc.libera.chat"
+  #   nick: "microclaw"
+  #   channels: "#my-channel"
+  #
+  # Removed in 1.0.0: dingtalk, qq, whatsapp, signal, nostr, email, imessage.
+  # A section with one of those names fails at load; move it to
+  # channels.webhook.accounts.<name>.
 
 # Agent-to-agent HTTP integration (optional)
 # Exposes:

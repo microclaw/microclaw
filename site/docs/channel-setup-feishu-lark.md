@@ -77,3 +77,52 @@ Notes:
 1. `microclaw start`
 2. DM each bot `/skills`
 3. Confirm replies in intended chats.
+
+## Progress updates, approval buttons and diffs
+
+Feishu has the same interactive features as Telegram (see the
+[capability matrix](./generated-channel-capabilities)).
+
+```yaml
+channels:
+  feishu:
+    progress_updates:
+      enabled: true
+      groups: false                # also in group chats (default: private only)
+      min_turn_seconds: 30
+      update_interval_seconds: 20
+      pin: false                   # pin the progress message while the turn runs
+```
+
+- **Progress heartbeat.** During a long turn the bot sends one "Working…"
+  message and edits it in place (message update API), ending with "Done".
+  Feishu allows 20 edits per message; the last one is kept for the final
+  state. The older `show_progress: true` switch turns the same heartbeat on.
+- **Approval buttons.** When a turn pauses on a high-risk tool, the text
+  prompt is followed by an interactive card with *Approve once*, *Always
+  allow* and *Deny*. A tap arrives through the card-action callback, the card
+  is replaced by the chosen option, and the turn continues as if `1`, `2` or
+  `3` had been typed. Typing the number still works.
+- **File diffs.** With `file_diffs_in_chat: true`, each file edit is sent as a
+  `diff` message.
+- **Reply quotes.** When a user replies to an earlier message, that message
+  is fetched and passed to the agent as quoted context.
+- **Idempotent sends.** Outbox retries carry a `uuid`, so Feishu does not
+  deliver a retried part twice.
+
+Setup in the Feishu developer console:
+
+- Subscribe to the **card action** callback (`card.action.trigger`) in
+  addition to `im.message.receive_v1`. In webhook mode it uses the same
+  request URL; in long-connection mode it arrives on the same connection.
+- Grant the permissions to update messages, send interactive cards, read a
+  message by id (for reply quotes) and, if you set `pin: true`, pin messages.
+- In webhook mode set `verification_token`: every event and callback must
+  then carry it, and a request without it gets `401`. Encrypted event bodies
+  (`encrypt_key`) are not supported.
+
+Status: the request bodies, the callback parser and the adapter's HTTP calls
+are covered by unit tests against a local stand-in for the Open API. They
+have not been run against a live Feishu tenant. If a card tap does nothing,
+check that the callback is subscribed and look for `Feishu update_card error`
+in the log.

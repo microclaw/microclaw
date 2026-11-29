@@ -30,8 +30,64 @@ Engine: the Server and the Rust SDK.
   `microclaw`. Build scripts that pass `-p microclaw` / `--package microclaw`
   for the Server must use `microclaw-server`.
 
+- **One inbound pipeline for every channel.** Receiving a message used to be
+  written out once per adapter. It is now `channels::inbound::process_inbound`:
+  duplicate and pre-start drops, slash commands, storage, group mention
+  gating, the turn queue, the typing indicator, the agent run, the progress
+  heartbeat, file-diff messages, approval buttons, reply delivery with the
+  outbox fallback and the queued-message rerun happen once, for all channels.
+  Adapters only translate platform events and implement outbound actions.
+  Behaviour changes that follow from sharing one path:
+  - slash commands are no longer answered in a Telegram group that is not in
+    `allowed_groups`, and command replies go to the topic they were sent in;
+  - Feishu, Weixin and IRC gain the turn queue, sub-agent focus routing and
+    the delivery outbox; a failed Feishu or IRC send is retried instead of
+    being recorded as delivered;
+  - Feishu and Weixin no longer store slash commands in chat history;
+  - Feishu's `show_progress` tool log is replaced by the shared heartbeat.
+- **Channel capabilities are declared.** Each channel declares what it can do
+  (edit message, buttons, files, threads, reply quote, typing, pin,
+  idempotent send, text limit). Progress updates, approval buttons and diff
+  messages are driven by those declarations, and the published
+  [capability matrix](docs/generated/channel-capabilities.md) is generated
+  from them.
+- **Feishu matches Telegram.** Feishu gains the progress heartbeat (message
+  update), approval buttons (interactive card and the `card.action.trigger`
+  callback), file-diff messages, reply quotes, pinning and idempotent sends.
+  In webhook mode a configured `verification_token` is now checked on every
+  event, not only on the URL challenge. Subscribe the app to the card action
+  callback to use the buttons.
+- **Weixin** declares what its API lacks: no message edit (no heartbeat) and
+  no buttons (approval prompts stay text). Diff messages work.
+- **Channel tiers.** Supported: Telegram, Discord, Slack, Feishu, Weixin, Web
+  and the generic webhook channel. IRC is experimental and must be opted into
+  with `channels.irc.experimental: true`; without it the Server refuses to
+  start.
+- **A cargo feature per channel** on the Server package (`channel-telegram`,
+  `channel-discord`, `channel-slack`, `channel-feishu`, `channel-weixin`,
+  `channel-webhook`, `channel-irc`), all on by default. `teloxide` and
+  `serenity` are only compiled with their channel. A config that enables a
+  channel the build lacks fails at startup.
+
+### Added
+
+- **Generic webhook channel** (`channels.webhook.accounts.<name>`): a
+  documented protocol for a custom bridge. Inbound
+  `POST /api/v1/channels/webhook/<name>/messages` with a required token;
+  outbound `POST` to a URL or a command that receives the message in its
+  environment and on stdin. See `site/docs/channel-setup-webhook.md`.
+- **Inbound contract tests**: one harness runs every channel's translation
+  through the pipeline against a recording adapter.
+
 ### Removed
 
+- **DingTalk, QQ, WhatsApp, Signal, Nostr, Email and iMessage channels.** Six
+  were copies of one template (inbound webhook, outbound URL or shell
+  command) that never talked to the platform; move them to the generic
+  webhook channel. iMessage (outbound-only `osascript`) has no replacement. A
+  config that still has one of these sections (or `channels.matrix`, removed
+  in 0.28.0) fails at load with a message naming the `webhook` channel.
+  Migration: `site/docs/channel-setup-webhook.md`.
 - **MicroClaw Code (`mccode`).** The terminal coding agent
   (`apps/microclaw-code`, `crates/microclaw-code-core`), the macOS desktop
   app preview (`apps/microclaw-code-desktop`), the `mccode` release
