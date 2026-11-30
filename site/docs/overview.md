@@ -19,7 +19,7 @@ Both share the Agent Engine, provider abstraction, tool registry,
 policy and approval path, memory, skills, MCP integration, checkpoints, and
 runtime event protocol.
 
-The latest release is **v1.1.1**. Coming from 0.31, read the [upgrade guide](./upgrade-1.0). Use the `stable` branch for conservative
+The latest release is **v1.1.2**. Coming from 0.31, read the [upgrade guide](./upgrade-1.0). Use the `stable` branch for conservative
 production deployments; `main` is the active development branch.
 
 ## What makes it different

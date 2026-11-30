@@ -4,6 +4,28 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## 1.1.2 - 2026-11-30
+
+The persona layer: the bot sounds like one particular person instead of the
+average assistant. No extra model calls, no schema migration; config only
+gains keys; the SDK API and `/api/v1` are unchanged. See
+`site/docs/persona.md`.
+
+### Added
+
+- `SOUL.md` may start with `persona:` YAML frontmatter: Big Five traits, humour style and frequency, verbal tics, phrases to avoid, emoji tendency and a mood baseline. The body is still the identity text; a SOUL without frontmatter behaves as before, and frontmatter that does not parse is ignored with a warning.
+- Expression variation (`persona.expression_variation`, default on): each interactive chat turn gets a style line in `<turn_context>` (length, how to open, whether a joke is welcome, emoji, a verbal tic) drawn from the persona, the user's mood, how long the chat has run and the bot's own mood, seeded by the chat and message so replays reproduce it. The openers of the last replies are named so the next one opens differently. Jokes are never invited when the user sounds frustrated, sad, confused or in a hurry.
+- The bot's own mood (`persona.affect.enabled`, default off): pleasure / arousal / dominance per chat in runtime meta, moved a little by thanks, complaints, failed tools or a finished longer task and drifting back to the SOUL baseline (`half_life_hours`, 6). Only a clear change reaches the model, as a tone hint; it never changes what the bot does.
+- Running jokes (`persona.rapport_memory`, default on): the reflector keeps jokes and nicknames that the chat shares as `RAPPORT` memories (sender-scoped like other memories) and one or two come back on turns where humour fits. Every such recall is logged. `RAPPORT` is accepted by `structured_memory_update`, `/api/v1/memory` and the web memory filter, and is left out of the normal layered recall.
+- `/persona` shows the SOUL in use, traits, humour, which parts of the layer are on, the current mood and the last style line; `/persona reset` puts the mood back to its baseline (operators only where an operator list exists). Telegram's command menu lists it.
+- `persona.disabled_channels` / `persona.extra_channels` choose where the layer applies (by default the chat channels: Telegram, Discord, Slack, Feishu, web, webhook; never scheduled runs, ACP, headless or SDK embedding).
+- `microclaw eval replay`: steps can check the model request itself (`prompt_contains_all`, `prompt_excludes`), and two persona cases run offline.
+
+### Changed
+
+- The system prompt's humour section defers to the per-turn style line and prefers a joke that shows understanding (or a running joke) over a clever new one. This changes the cached prompt prefix once after the upgrade.
+- The bundled `SOUL.md` and `examples/soul/group-concise.md` carry persona frontmatter.
+
 ## 1.1.1 - 2026-11-30
 
 A patch from live testing on Telegram, Discord, Slack, Web, the webhook

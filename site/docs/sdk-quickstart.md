@@ -14,7 +14,7 @@ needed. It requires Rust 1.93 or newer and a multi-threaded Tokio runtime.
 
 ```toml title="Cargo.toml"
 [dependencies]
-microclaw = { version = "1.1.1" }
+microclaw = { version = "1.1.2" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 serde_json = "1"
 ```
