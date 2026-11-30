@@ -26,6 +26,10 @@ gains keys; the SDK API and `/api/v1` are unchanged. See
 - The system prompt's humour section defers to the per-turn style line and prefers a joke that shows understanding (or a running joke) over a clever new one. This changes the cached prompt prefix once after the upgrade.
 - The bundled `SOUL.md` and `examples/soul/group-concise.md` carry persona frontmatter.
 
+### Fixed
+
+- Web console: a message sent right after sign-in, before the session list had loaded, could land in a session the page then switched away from (the page made a second fresh session key a second later), so its reply never appeared.
+
 ## 1.1.1 - 2026-11-30
 
 A patch from live testing on Telegram, Discord, Slack, Web, the webhook

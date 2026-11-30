@@ -151,12 +151,21 @@ export function useChat(authenticated: boolean, onUnauthorized: (message?: strin
       try {
         const loaded = await loadSessions()
         if (cancelled) return
+        // A message sent before the list arrived already went to the session
+        // on screen; switching now would hide its reply.
+        if (jobsRef.current.length > 0) return
         const preferred = readSessionFromUrl()
+        const web = loaded.filter((item) => item.chat_type === 'web')
         // Open the newest Web session: sessions from other channels are
         // read-only here, so landing in one leaves nothing to type into.
+        // With none stored, keep the fresh key already on screen: a second
+        // `makeSessionKey()` can fall in the next second and name another
+        // session.
         const initial = preferred && loaded.some((item) => item.session_key === preferred)
           ? preferred
-          : pickLatestSessionKey(loaded.filter((item) => item.chat_type === 'web'))
+          : web.length > 0
+            ? pickLatestSessionKey(web)
+            : sessionKeyRef.current
         await openSession(initial, loaded.some((item) => item.session_key === initial))
       } catch (err) {
         if (!cancelled && !guard(err)) setError(errorText(err))
