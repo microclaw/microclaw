@@ -1451,22 +1451,6 @@ impl Config {
         Ok(config)
     }
 
-    /// Build and validate a channel-free configuration for an embedded caller.
-    pub fn for_embedded(
-        provider: impl Into<String>,
-        model: impl Into<String>,
-        api_key: impl Into<String>,
-        base_url: Option<String>,
-    ) -> Result<Self, MicroClawError> {
-        let mut config = Self::embedded_defaults()?;
-        config.llm_provider = provider.into();
-        config.model = model.into();
-        config.api_key = api_key.into();
-        config.llm_base_url = base_url;
-        config.validate_embedded()?;
-        Ok(config)
-    }
-
     /// Normalize and validate a configuration for an embedding host. The same
     /// provider, tool, path and security checks as the Server run; a delivery
     /// channel is not required, because the host delivers results itself.
@@ -2248,7 +2232,6 @@ Use operator password + API keys for Web auth."
     }
 
     /// Save config as YAML to the given path.
-    #[allow(dead_code)]
     pub fn save_yaml(&self, path: &str) -> Result<(), MicroClawError> {
         let content = serde_yaml::to_string(self)
             .map_err(|e| MicroClawError::Config(format!("Failed to serialize config: {e}")))?;
@@ -2619,7 +2602,6 @@ pub(crate) fn levenshtein(a: &str, b: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[allow(unused_imports)]
     use crate::engine::config::test_prelude::*;
 
     #[test]
@@ -2724,7 +2706,6 @@ mod tests {
         #[derive(Debug, serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Mini {
-            #[allow(dead_code)]
             discord: bool,
         }
         let err = serde_yaml::from_str::<Mini>("discrod: true\n").unwrap_err();
@@ -2801,7 +2782,6 @@ mod tests {
     fn aux_models_title_vision_parse_from_yaml() {
         let yaml = "telegram_bot_token: tok\nbot_username: bot\napi_key: key\naux_models:\n  title: claude-haiku-4-5\n  vision: claude-haiku-4-5\n";
         let config: Config = serde_yaml::from_str(yaml).unwrap();
-        assert_eq!(config.aux_models.title_model(), Some("claude-haiku-4-5"));
         assert_eq!(config.aux_models.vision_model(), Some("claude-haiku-4-5"));
     }
 

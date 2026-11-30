@@ -149,8 +149,6 @@ impl Default for A2AConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[allow(unused_imports)]
-    use crate::engine::config::test_prelude::*;
 
     #[test]
     fn test_post_deserialize_normalizes_a2a_config() {

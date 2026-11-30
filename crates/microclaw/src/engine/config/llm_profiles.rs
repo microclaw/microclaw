@@ -123,15 +123,6 @@ impl AuxModels {
         }
     }
 
-    /// Optional model override for session-title generation. Returns `None` (use
-    /// the provider's default model) when unset or empty, preserving prior behavior.
-    pub fn title_model(&self) -> Option<&str> {
-        match self.title.as_deref() {
-            Some(m) if !m.trim().is_empty() => Some(m),
-            _ => None,
-        }
-    }
-
     /// Optional model override for image description. Returns `None` (use
     /// `media.vision.model`) when unset or empty, preserving prior behavior.
     pub fn vision_model(&self) -> Option<&str> {
@@ -145,8 +136,6 @@ impl AuxModels {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[allow(unused_imports)]
-    use crate::engine::config::test_prelude::*;
 
     #[test]
     fn aux_models_default_falls_back_to_main_model() {
@@ -190,7 +179,6 @@ mod tests {
     #[test]
     fn aux_models_title_and_vision_default_none() {
         let aux = AuxModels::default();
-        assert_eq!(aux.title_model(), None);
         assert_eq!(aux.vision_model(), None);
     }
 
@@ -201,7 +189,6 @@ mod tests {
             vision: Some("vision-model".to_string()),
             ..Default::default()
         };
-        assert_eq!(aux.title_model(), Some("title-model"));
         assert_eq!(aux.vision_model(), Some("vision-model"));
     }
 
@@ -212,7 +199,6 @@ mod tests {
             vision: Some(String::new()),
             ..Default::default()
         };
-        assert_eq!(aux.title_model(), None);
         assert_eq!(aux.vision_model(), None);
     }
 

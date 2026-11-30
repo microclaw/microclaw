@@ -297,8 +297,6 @@ impl LlmProvider for ResilientProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[allow(unused_imports)]
-    use crate::engine::llm::test_prelude::*;
 
     #[test]
     pub(crate) fn test_circuit_breaker_opens_and_recovers() {

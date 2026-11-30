@@ -3,7 +3,7 @@ use crate::engine::internal::clawhub::gate::check_requirements;
 use crate::engine::internal::clawhub::lockfile::{
     is_clawhub_managed, read_lockfile, write_lockfile,
 };
-use crate::engine::internal::clawhub::types::{LockEntry, LockFile};
+use crate::engine::internal::clawhub::types::LockEntry;
 use crate::protocol::error::MicroClawError;
 use crate::protocol::injection_scan::scan_for_injection;
 use sha2::{Digest, Sha256};
@@ -225,16 +225,6 @@ pub async fn install_skill(
     })
 }
 
-/// Check if update is needed
-pub fn check_update_available(
-    _lock: &LockFile,
-    current_version: &str,
-    latest_version: &str,
-) -> bool {
-    // Simple version comparison - could use semver for more accuracy
-    current_version != latest_version
-}
-
 /// Extract the archive into `dest`, enforcing entry-count and size bounds on
 /// the ACTUAL decompressed bytes — zip metadata can lie about uncompressed
 /// sizes, so `entry.size()` alone is not a defense. Per-file and total caps
@@ -398,29 +388,6 @@ pub fn verify_tree(entry: &LockEntry, skills_dir: &Path) -> TreeVerification {
 
 #[cfg(test)]
 mod tests {
-    use crate::engine::internal::clawhub::types::LockFile;
-    use std::collections::HashMap;
-
-    use super::check_update_available;
-
-    #[test]
-    fn test_check_update_available_true_when_version_changes() {
-        let lock = LockFile {
-            version: 1,
-            skills: HashMap::new(),
-        };
-        assert!(check_update_available(&lock, "1.0.0", "1.1.0"));
-    }
-
-    #[test]
-    fn test_check_update_available_false_when_version_unchanged() {
-        let lock = LockFile {
-            version: 1,
-            skills: HashMap::new(),
-        };
-        assert!(!check_update_available(&lock, "1.0.0", "1.0.0"));
-    }
-
     use super::{
         compute_tree_hash, extract_bounded, scan_extracted_skill, verify_tree, LockEntry,
         TreeVerification, MAX_FILE_BYTES,

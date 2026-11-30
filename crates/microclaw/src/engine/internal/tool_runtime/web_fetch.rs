@@ -547,10 +547,6 @@ pub async fn fetch_url_with_timeout_and_validation(
     }
 }
 
-pub async fn fetch_url(url: &str) -> Result<String, String> {
-    fetch_url_with_timeout(url, 15).await
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};

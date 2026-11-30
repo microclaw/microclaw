@@ -6,13 +6,12 @@ use crate::engine::internal::tool_runtime::sandbox::{
     SandboxExecOptions, SandboxExecResult, SandboxMode, SandboxRouter,
 };
 use crate::protocol::llm_types::ToolDefinition;
-use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tracing::warn;
 
 use crate::engine::config::{Config, WorkingDirIsolation};
-use crate::engine::tools::{auth_context_from_input, schema_object, Tool, ToolResult};
+use crate::engine::tools::{auth_context_from_input, schema_object, ToolResult};
 
 fn default_plugin_enabled() -> bool {
     true
@@ -175,12 +174,6 @@ pub struct PluginContextInjection {
     pub provider_name: String,
     pub kind: PluginContextKind,
     pub content: String,
-}
-
-#[derive(Clone)]
-pub struct LoadedPluginTool {
-    pub plugin_name: String,
-    pub spec: PluginToolSpec,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -446,27 +439,6 @@ fn validate_manifest(manifest: &PluginManifest, path: &Path, errors: &mut Vec<St
             }
         }
     }
-}
-
-pub fn load_plugin_tools(config: &Config) -> Vec<LoadedPluginTool> {
-    let mut out = Vec::new();
-    let report = load_plugin_report(config);
-    for err in &report.errors {
-        warn!(error = err.as_str(), "plugin manifest validation issue");
-    }
-    for manifest in report.manifests {
-        let plugin_name = manifest.name;
-        for spec in manifest.tools {
-            if spec.name.is_empty() || spec.run.command.trim().is_empty() {
-                continue;
-            }
-            out.push(LoadedPluginTool {
-                plugin_name: plugin_name.clone(),
-                spec,
-            });
-        }
-    }
-    out
 }
 
 pub fn dynamic_plugin_tool_definitions(config: &Config) -> Vec<ToolDefinition> {
@@ -1064,7 +1036,7 @@ async fn execute_plugin_tool_spec(
         &rendered,
         spec.run.timeout_secs,
         working_dir,
-        PluginTool::resolve_policy(spec),
+        plugin_execution_policy(spec),
     )
     .await;
 
@@ -1084,64 +1056,11 @@ async fn execute_plugin_tool_spec(
     }
 }
 
-pub struct PluginTool {
-    plugin_name: String,
-    config: Config,
-    spec: PluginToolSpec,
-}
-
-impl PluginTool {
-    pub fn new(config: &Config, plugin_name: String, spec: PluginToolSpec) -> Self {
-        Self {
-            plugin_name,
-            config: config.clone(),
-            spec,
-        }
-    }
-
-    fn resolve_runtime_spec(&self) -> PluginToolSpec {
-        let manifests = load_plugin_manifests(&self.config);
-        manifests
-            .into_iter()
-            .find(|m| m.name == self.plugin_name)
-            .and_then(|m| {
-                m.tools
-                    .into_iter()
-                    .find(|t| t.name.eq_ignore_ascii_case(&self.spec.name))
-            })
-            .unwrap_or_else(|| self.spec.clone())
-    }
-
-    fn resolve_policy(spec: &PluginToolSpec) -> PluginExecutionPolicy {
-        spec.permissions
-            .execution_policy
-            .or(spec.run.execution_policy)
-            .unwrap_or(PluginExecutionPolicy::HostOnly)
-    }
-}
-
-#[async_trait]
-impl Tool for PluginTool {
-    fn name(&self) -> &str {
-        &self.spec.name
-    }
-
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: self.spec.name.clone(),
-            description: format!("[plugin:{}] {}", self.plugin_name, self.spec.description),
-            input_schema: if self.spec.input_schema.is_object() {
-                self.spec.input_schema.clone()
-            } else {
-                default_plugin_tool_schema()
-            },
-        }
-    }
-
-    async fn execute(&self, input: serde_json::Value) -> ToolResult {
-        let runtime_spec = self.resolve_runtime_spec();
-        execute_plugin_tool_spec(&self.config, &self.plugin_name, &runtime_spec, input).await
-    }
+fn plugin_execution_policy(spec: &PluginToolSpec) -> PluginExecutionPolicy {
+    spec.permissions
+        .execution_policy
+        .or(spec.run.execution_policy)
+        .unwrap_or(PluginExecutionPolicy::HostOnly)
 }
 
 #[cfg(test)]

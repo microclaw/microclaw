@@ -1034,6 +1034,7 @@ fn render_graph_section(triples: &[KgTriple], already_injected: &str) -> String 
 ///   multi-hop context the flat memory layers miss. Bounded and query-gated.
 /// - **L3 (Deep Search)**: Not injected here — available via `structured_memory_search` tool
 ///   for on-demand deep retrieval when the agent needs more context.
+#[cfg(test)]
 #[expect(clippy::too_many_arguments)]
 pub(crate) async fn build_db_memory_context(
     memory_backend: &Arc<MemoryBackend>,
@@ -1426,22 +1427,6 @@ pub(crate) fn split_db_memory_context(rendered: &str) -> (String, String) {
         ),
         None => (rendered.to_string(), String::new()),
     }
-}
-
-pub async fn apply_reflector_extractions(
-    state: &Arc<AppState>,
-    chat_id: i64,
-    existing: &[Memory],
-    extracted: &[serde_json::Value],
-) -> ReflectorApplyOutcome {
-    apply_reflector_extractions_attributed(
-        state,
-        chat_id,
-        existing,
-        extracted,
-        &ReflectorAttribution::default(),
-    )
-    .await
 }
 
 /// Apply reflector output with each fact attributed to the person it is

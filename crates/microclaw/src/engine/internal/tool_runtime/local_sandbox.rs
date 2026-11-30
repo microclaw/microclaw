@@ -41,11 +41,6 @@ impl LocalSandboxKind {
             Self::Landlock => "landlock",
         }
     }
-
-    /// Whether this mechanism hides the credential directories.
-    pub fn hides_credentials(self) -> bool {
-        !matches!(self, Self::Landlock)
-    }
 }
 
 const SEATBELT: &str = "/usr/bin/sandbox-exec";

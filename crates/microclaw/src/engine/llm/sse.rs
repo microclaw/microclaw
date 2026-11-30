@@ -90,8 +90,6 @@ impl SseEventParser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[allow(unused_imports)]
-    use crate::engine::llm::test_prelude::*;
 
     #[test]
     pub(crate) fn test_sse_event_parser_multiline_data() {

@@ -268,8 +268,6 @@ pub(crate) use self::stream::*;
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[allow(unused_imports)]
-    use crate::engine::llm::test_prelude::*;
 
     #[test]
     fn test_is_retryable_status_classification() {

@@ -999,26 +999,6 @@ pub async fn build_status_response(
     )
 }
 
-pub async fn build_model_response(
-    config: &Config,
-    llm_provider_overrides: Arc<tokio::sync::RwLock<std::collections::HashMap<String, String>>>,
-    llm_model_overrides: Arc<tokio::sync::RwLock<std::collections::HashMap<String, String>>>,
-    caller_channel: &str,
-    _chat_id: i64,
-    command_text: &str,
-) -> String {
-    build_model_response_with_persistence(
-        config,
-        llm_provider_overrides,
-        llm_model_overrides,
-        caller_channel,
-        _chat_id,
-        command_text,
-        false,
-    )
-    .await
-}
-
 /// Override-map key for a per-chat model/provider override
 /// (`/model here …`). `#` cannot appear in channel names, so chat-scoped
 /// keys never collide with channel-wide ones.
@@ -1188,25 +1168,6 @@ pub async fn build_providers_response(
         active_profile.alias, active_model
     ));
     lines.join("\n")
-}
-
-pub async fn build_provider_response(
-    config: &Config,
-    llm_provider_overrides: Arc<tokio::sync::RwLock<std::collections::HashMap<String, String>>>,
-    llm_model_overrides: Arc<tokio::sync::RwLock<std::collections::HashMap<String, String>>>,
-    caller_channel: &str,
-    command_text: &str,
-) -> String {
-    build_provider_response_with_persistence(
-        config,
-        llm_provider_overrides,
-        llm_model_overrides,
-        caller_channel,
-        0,
-        command_text,
-        false,
-    )
-    .await
 }
 
 async fn build_provider_response_with_persistence(
@@ -1669,11 +1630,10 @@ pub async fn maybe_handle_plugin_command(
 #[cfg(test)]
 mod tests {
     use super::{
-        build_model_response, build_model_response_with_persistence, build_models_response,
-        build_provider_response, build_provider_response_with_persistence,
-        is_placeholder_model_list, parse_anthropic_models_json_ids, parse_models_command_args,
-        parse_openai_models_json_ids, resolve_effective_provider_and_model,
-        resolve_openai_models_url,
+        build_model_response_with_persistence, build_models_response,
+        build_provider_response_with_persistence, is_placeholder_model_list,
+        parse_anthropic_models_json_ids, parse_models_command_args, parse_openai_models_json_ids,
+        resolve_effective_provider_and_model, resolve_openai_models_url,
     };
     use crate::engine::config::{Config, LlmProviderProfile, ResolvedLlmProviderProfile};
     use chrono::Utc;
@@ -1685,6 +1645,47 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
     use tokio::sync::RwLock;
+
+    type Overrides = Arc<RwLock<HashMap<String, String>>>;
+
+    async fn build_model_response(
+        config: &Config,
+        provider_overrides: Overrides,
+        model_overrides: Overrides,
+        caller_channel: &str,
+        chat_id: i64,
+        command_text: &str,
+    ) -> String {
+        build_model_response_with_persistence(
+            config,
+            provider_overrides,
+            model_overrides,
+            caller_channel,
+            chat_id,
+            command_text,
+            false,
+        )
+        .await
+    }
+
+    async fn build_provider_response(
+        config: &Config,
+        provider_overrides: Overrides,
+        model_overrides: Overrides,
+        caller_channel: &str,
+        command_text: &str,
+    ) -> String {
+        build_provider_response_with_persistence(
+            config,
+            provider_overrides,
+            model_overrides,
+            caller_channel,
+            0,
+            command_text,
+            false,
+        )
+        .await
+    }
 
     fn env_lock() -> std::sync::MutexGuard<'static, ()> {
         crate::engine::test_support::env_lock()

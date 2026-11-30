@@ -1,7 +1,6 @@
 use thiserror::Error;
 
 #[derive(Error, Debug)]
-#[allow(dead_code)]
 pub enum MicroClawError {
     #[error("LLM API error: {0}")]
     LlmApi(String),

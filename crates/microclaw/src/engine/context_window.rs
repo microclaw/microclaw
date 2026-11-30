@@ -2,7 +2,7 @@
 //! tool-output pruning and the pieces of a structured compaction.
 //!
 //! Everything here is pure (no I/O, no provider calls) so it can be tested
-//! directly; `agent_engine::compact_messages` drives it.
+//! directly; `agent_engine::compact_conversation` drives it.
 
 use std::collections::{HashMap, HashSet};
 

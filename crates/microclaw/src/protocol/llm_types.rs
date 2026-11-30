@@ -65,7 +65,6 @@ pub struct MessagesRequest {
 }
 
 #[derive(Debug, Deserialize)]
-#[allow(dead_code)]
 pub struct MessagesResponse {
     pub content: Vec<ResponseContentBlock>,
     pub stop_reason: Option<String>,
@@ -91,7 +90,6 @@ pub enum ResponseContentBlock {
 }
 
 #[derive(Debug, Deserialize, Default, Clone, Copy)]
-#[allow(dead_code)]
 pub struct Usage {
     pub input_tokens: u32,
     pub output_tokens: u32,

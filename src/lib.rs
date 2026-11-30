@@ -19,8 +19,8 @@ pub use microclaw::engine::{
     codex_auth, completion_contract, config, config_persistence, context_references, embedding,
     headless, hooks, http_client, learning_foundry, llm, mcp, memory_backend, memory_service,
     messages, mood, plugins, prompt_cache, relationship, run_control, schedule_lifecycle,
-    setup_def, skill_audit, skill_review, skills, subdirectory_hints, supervision, title_generator,
-    tool_executor, tool_guardrails, tools, trust_report, turn_recovery, voice,
+    setup_def, skill_audit, skill_review, skills, subdirectory_hints, supervision, tool_executor,
+    tool_guardrails, tools, trust_report, turn_recovery, voice,
 };
 
 /// Whether this build embeds the React operator console. Server builds enable

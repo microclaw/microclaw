@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::engine::internal::tool_runtime::runtime::{tool_risk, ToolRisk};
+use crate::engine::internal::tool_runtime::runtime::ToolRisk;
 use crate::engine::tools::IDEMPOTENT_TOOLS;
 
 /// Pre-tool-call policy mode. `Off` preserves historical behavior (no policy
@@ -121,15 +121,10 @@ pub enum PolicyDecision {
     Block(String),
 }
 
-/// Evaluate `tool_name` against the configured policy. Pure — callers handle
-/// audit logging and short-circuiting.
-pub fn evaluate_tool_policy(cfg: &ToolPolicyConfig, tool_name: &str) -> PolicyDecision {
-    evaluate_tool_policy_with_risk(cfg, tool_name, tool_risk(tool_name))
-}
-
-/// Like [`evaluate_tool_policy`] but with the tool's effective risk supplied
-/// by the caller — used when a registration-time override (e.g. an MCP
-/// server trust tier) replaces the name-derived risk.
+/// Evaluate `tool_name` against the configured policy with the tool's effective
+/// risk supplied by the caller. Pure — callers handle audit logging and
+/// short-circuiting. The caller passes the risk because a registration-time
+/// override (e.g. an MCP server trust tier) can replace the name-derived one.
 pub fn evaluate_tool_policy_with_risk(
     cfg: &ToolPolicyConfig,
     tool_name: &str,
@@ -180,18 +175,9 @@ pub fn global_policy_has_no_rules(cfg: &ToolPolicyConfig) -> bool {
 }
 
 /// Evaluate the global policy and the caller's least-privilege capability
-/// grants. A grant never weakens a global block.
-pub fn evaluate_tool_policy_for_auth(
-    cfg: &ToolPolicyConfig,
-    tool_name: &str,
-    auth: &crate::engine::internal::tool_runtime::runtime::ToolAuthContext,
-) -> PolicyDecision {
-    evaluate_tool_policy_for_auth_with_risk(cfg, tool_name, auth, tool_risk(tool_name))
-}
-
-/// Like [`evaluate_tool_policy_for_auth`] but with the tool's effective risk
-/// supplied by the caller (registration-time overrides such as MCP server
-/// trust tiers).
+/// grants with the tool's effective risk supplied by the caller
+/// (registration-time overrides such as MCP server trust tiers). A grant never
+/// weakens a global block.
 pub fn evaluate_tool_policy_for_auth_with_risk(
     cfg: &ToolPolicyConfig,
     tool_name: &str,
@@ -295,11 +281,6 @@ impl GuardrailController {
         Self::default()
     }
 
-    pub fn reset_for_turn(&mut self) {
-        self.no_progress.clear();
-        self.same_tool_failures.clear();
-    }
-
     /// Record a tool result and return an optional guidance suffix to append
     /// to the tool's result content.
     pub fn after_call(
@@ -374,6 +355,19 @@ fn hash_str(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::internal::tool_runtime::runtime::tool_risk;
+
+    fn evaluate_tool_policy(cfg: &ToolPolicyConfig, tool_name: &str) -> PolicyDecision {
+        evaluate_tool_policy_with_risk(cfg, tool_name, tool_risk(tool_name))
+    }
+
+    fn evaluate_tool_policy_for_auth(
+        cfg: &ToolPolicyConfig,
+        tool_name: &str,
+        auth: &crate::engine::internal::tool_runtime::runtime::ToolAuthContext,
+    ) -> PolicyDecision {
+        evaluate_tool_policy_for_auth_with_risk(cfg, tool_name, auth, tool_risk(tool_name))
+    }
 
     fn cfg(mode: ToolPolicyMode) -> ToolPolicyConfig {
         ToolPolicyConfig {
@@ -689,16 +683,6 @@ mod tests {
         c.after_call("read_file", "h1", "err", true);
         let warn = c.after_call("read_file", "h1", "ok", false);
         // Failure cleared the no-progress counter, so we're at count=1 again.
-        assert!(warn.is_none());
-    }
-
-    #[test]
-    fn reset_for_turn_clears_state() {
-        let mut c = GuardrailController::new();
-        c.after_call("read_file", "h1", "v1", false);
-        c.after_call("read_file", "h1", "v1", false);
-        c.reset_for_turn();
-        let warn = c.after_call("read_file", "h1", "v1", false);
         assert!(warn.is_none());
     }
 }

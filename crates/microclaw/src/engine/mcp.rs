@@ -642,10 +642,6 @@ pub struct McpManager {
 }
 
 impl McpManager {
-    pub async fn from_config_file(path: &str, default_request_timeout_secs: u64) -> Self {
-        Self::from_config_paths(&[PathBuf::from(path)], default_request_timeout_secs).await
-    }
-
     pub async fn from_config_paths(paths: &[PathBuf], default_request_timeout_secs: u64) -> Self {
         Self::from_sources(paths, &[], default_request_timeout_secs).await
     }
@@ -716,11 +712,6 @@ impl McpManager {
         }
 
         McpManager { servers }
-    }
-
-    #[allow(dead_code)]
-    pub fn servers(&self) -> &[Arc<McpServer>] {
-        &self.servers
     }
 
     pub fn all_tools(&self) -> Vec<(Arc<McpServer>, McpToolInfo)> {

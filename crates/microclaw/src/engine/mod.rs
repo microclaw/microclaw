@@ -84,7 +84,6 @@ pub mod skill_review;
 pub mod skills;
 pub mod subdirectory_hints;
 pub mod supervision;
-pub mod title_generator;
 pub mod tool_executor;
 pub mod tool_gate;
 pub mod tool_guardrails;
