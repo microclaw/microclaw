@@ -248,6 +248,22 @@ pub(crate) fn default_tool_timeout_secs() -> u64 {
     30
 }
 
+pub(crate) fn default_max_bash_timeout_secs() -> u64 {
+    600
+}
+
+pub(crate) fn default_llm_connect_timeout_secs() -> u64 {
+    30
+}
+
+pub(crate) fn default_llm_stream_idle_timeout_secs() -> u64 {
+    180
+}
+
+pub(crate) fn default_llm_request_timeout_secs() -> u64 {
+    600
+}
+
 pub(crate) fn default_mcp_request_timeout_secs() -> u64 {
     120
 }

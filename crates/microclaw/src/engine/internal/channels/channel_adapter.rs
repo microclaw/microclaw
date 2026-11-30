@@ -321,9 +321,39 @@ pub trait ChannelAdapter: Send + Sync {
     }
 }
 
+/// A message the runtime itself puts in front of a chat's main agent, for
+/// example the result of a background sub-agent run. The host answers it
+/// through the same turn queue a user message takes (folded into a running
+/// turn, or its own turn whose reply is delivered normally).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatFollowUp {
+    /// Channel name the chat lives on (`ToolAuthContext::caller_channel`).
+    pub channel: String,
+    pub chat_id: i64,
+    /// Sender label stored with the message. Never a person's name: the
+    /// message is not attributed to a member (no sender record).
+    pub sender_name: String,
+    /// What the main agent is asked to look at.
+    pub content: String,
+    /// The person the follow-up answers (the requester of the work), if
+    /// known. The turn acts for them.
+    pub sender_id: Option<String>,
+    /// The requester was not an operator: operator-only tools stay refused.
+    pub restricted: bool,
+}
+
+/// `ChatFollowUp::sender_name` of a finished sub-agent run's report.
+pub const SUBAGENT_REPORT_SENDER: &str = "sub-agent report";
+
+/// Host callback that answers a [`ChatFollowUp`]. It must not block: spawn
+/// the work.
+pub type FollowUpHandler = Arc<dyn Fn(ChatFollowUp) + Send + Sync>;
+
 #[derive(Default)]
 pub struct ChannelRegistry {
     adapters: HashMap<String, Arc<dyn ChannelAdapter>>,
+    /// Set once by the host that can run follow-up turns (the Server).
+    follow_up: std::sync::OnceLock<FollowUpHandler>,
     /// "slack_dm" -> "slack", "telegram_private" -> "telegram", etc.
     type_to_channel: HashMap<String, String>,
     /// "slack_dm" -> Private, "group" -> Group, etc.
@@ -383,5 +413,23 @@ impl ChannelRegistry {
 
     pub fn has_any(&self) -> bool {
         !self.adapters.is_empty()
+    }
+
+    /// Install the host's follow-up handler. Only the first call wins;
+    /// returns whether this one did.
+    pub fn set_follow_up_handler(&self, handler: FollowUpHandler) -> bool {
+        self.follow_up.set(handler).is_ok()
+    }
+
+    /// Hand a follow-up to the host. Returns `false` when no host handler is
+    /// installed (an embedded runtime without chat channels).
+    pub fn dispatch_follow_up(&self, follow_up: ChatFollowUp) -> bool {
+        match self.follow_up.get() {
+            Some(handler) => {
+                handler(follow_up);
+                true
+            }
+            None => false,
+        }
     }
 }

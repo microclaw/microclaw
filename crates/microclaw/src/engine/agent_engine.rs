@@ -2989,11 +2989,7 @@ async fn process_with_agent_logic(
                         iteration = iteration + 1,
                         "Mid-turn: injecting pending messages at end_turn, continuing loop"
                     );
-                    if let Some(tx) = event_tx {
-                        let _ = tx.send(AgentEvent::MidTurnInjection {
-                            count: pending.len(),
-                        });
-                    }
+                    notify_mid_turn_injection(event_tx, &pending);
                     messages.push(Message {
                         role: "assistant".into(),
                         content: MessageContent::Text(text.clone()),
@@ -3555,11 +3551,7 @@ async fn process_with_agent_logic(
                         iteration = iteration + 1,
                         "Mid-turn: injecting pending user messages after tool execution"
                     );
-                    if let Some(tx) = event_tx {
-                        let _ = tx.send(AgentEvent::MidTurnInjection {
-                            count: pending.len(),
-                        });
-                    }
+                    notify_mid_turn_injection(event_tx, &pending);
                     tool_results.push(ContentBlock::Text {
                         text: format_mid_turn_injection(&pending),
                     });
@@ -4142,7 +4134,7 @@ You have access to the following capabilities:
 - Schedule tasks (`schedule_task`, `list_scheduled_tasks`, `pause/resume/cancel_scheduled_task`, `get_task_history`)
 - Export chat history to markdown (`export_chat`)
 - Understand images sent by users (they appear as image content blocks)
-- Spawn and manage asynchronous sub-agent runs (`sessions_spawn`, `subagents_list`, `subagents_info`, `subagents_kill`). You can run several at once, and route each to a focused `specialist` (e.g. mathematician, illustrator, researcher, coder, writer, analyst) — delegate hard sub-problems to the right expert while you keep chatting, then report results back briefly. When you run more than one, give each a short `label` so you (and the user) can tell them apart; check progress with `subagents_list`. Sub-agents push their own `📊` progress updates and a completion message, so you don't need to poll — just answer "what are you working on?" from `subagents_list`.
+- Spawn and manage asynchronous sub-agent runs (`sessions_spawn`, `subagents_list`, `subagents_info`, `subagents_kill`). You can run several at once, and route each to a focused `specialist` (e.g. mathematician, illustrator, researcher, coder, writer, analyst) — delegate hard sub-problems to the right expert while you keep chatting, then report results back briefly. When you run more than one, give each a short `label` so you (and the user) can tell them apart; check progress with `subagents_list`. When a run ends, its result comes back to you as a message starting `[sub-agent <label> finished: <status>]` (it is an automatic report, not the user speaking): tell the user what matters from it in your own words. So you don't need to poll or wait — just answer "what are you working on?" from `subagents_list`.
 - Run depth-2 orchestration template with structured merge (`subagents_orchestrate`)
 - Activate agent skills (`activate_skill`) for specialized tasks
 - Install skills from repos (`sync_skills`, `clawhub_install`, `clawhub_search`) — use these instead of manually writing SKILL.md files. Skills go in ~/.microclaw/skills/ (or configured skills dir).
@@ -4377,12 +4369,34 @@ pub fn history_to_claude_messages(history: &[StoredMessage], _bot_username: &str
     messages
 }
 
+/// Whether a queued message is a runtime report (a finished sub-agent run)
+/// rather than something a person wrote.
+fn is_runtime_report(msg: &PendingMessage) -> bool {
+    msg.sender_name == crate::engine::internal::channels::channel_adapter::SUBAGENT_REPORT_SENDER
+}
+
+/// Tell the event consumer (the chat's "folding it in" echo) how many
+/// people's messages were folded in. Runtime reports are not echoed: the
+/// user never sent them.
+fn notify_mid_turn_injection(
+    event_tx: Option<&UnboundedSender<AgentEvent>>,
+    pending: &[PendingMessage],
+) {
+    let count = pending.iter().filter(|m| !is_runtime_report(m)).count();
+    if let (Some(tx), true) = (event_tx, count > 0) {
+        let _ = tx.send(AgentEvent::MidTurnInjection { count });
+    }
+}
+
 /// Format pending messages for mid-turn injection into the agent loop.
 fn format_mid_turn_injection(pending: &[PendingMessage]) -> String {
-    let mut text = String::from(
-        "<system_notice type=\"mid_turn_user_message\">\n\
-         The user sent follow-up messages while you were working:\n\n",
-    );
+    let header = if pending.iter().any(is_runtime_report) {
+        "New messages arrived while you were working (`sub-agent report` lines are \
+         automatic results of background runs you started, not the user):\n\n"
+    } else {
+        "The user sent follow-up messages while you were working:\n\n"
+    };
+    let mut text = format!("<system_notice type=\"mid_turn_user_message\">\n{header}");
     for msg in pending {
         text.push_str(&format!(
             "[{}] {}: {}\n",
@@ -6282,6 +6296,35 @@ mod tests {
         let pos_a = out.find("check X").unwrap();
         let pos_b = out.find("skip X").unwrap();
         assert!(pos_a < pos_b);
+    }
+
+    #[test]
+    fn sub_agent_reports_are_folded_in_but_not_echoed_as_user_messages() {
+        let report = PendingMessage {
+            sender_name: crate::engine::internal::channels::channel_adapter::SUBAGENT_REPORT_SENDER
+                .to_string(),
+            content: "[sub-agent research (r1) finished: completed]\n42".to_string(),
+            message_id: "r1".to_string(),
+            timestamp: "2026-04-19T12:00:00Z".to_string(),
+        };
+        let user = PendingMessage {
+            sender_name: "Alice".to_string(),
+            content: "and?".to_string(),
+            message_id: "m1".to_string(),
+            timestamp: "2026-04-19T12:00:01Z".to_string(),
+        };
+        let out = format_mid_turn_injection(std::slice::from_ref(&report));
+        assert!(out.contains("not the user"), "{out}");
+        assert!(out.contains("finished: completed"));
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        super::notify_mid_turn_injection(Some(&tx), std::slice::from_ref(&report));
+        assert!(rx.try_recv().is_err(), "a report alone is not echoed");
+        super::notify_mid_turn_injection(Some(&tx), &[report, user]);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(super::AgentEvent::MidTurnInjection { count: 1 })
+        ));
     }
 
     #[tokio::test]

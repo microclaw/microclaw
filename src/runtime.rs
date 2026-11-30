@@ -105,6 +105,9 @@ pub async fn run(
         log_exporter,
     });
 
+    // Sub-agent results go back through the chat's main agent.
+    crate::channels::inbound::install_follow_up_handler(&state);
+
     if let Err(err) = state.memory_backend.run_startup_health_check().await {
         warn!(
             "Memory backend startup health check failed; SQLite fallback remains enabled. err={}",

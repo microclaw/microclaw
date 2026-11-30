@@ -43,6 +43,64 @@ pub(crate) fn is_retryable_transport_error(err: &reqwest::Error) -> bool {
     err.is_timeout() || err.is_connect() || err.is_request()
 }
 
+/// Time limits of the model HTTP calls (`llm_connect_timeout_secs`,
+/// `llm_stream_idle_timeout_secs`, `llm_request_timeout_secs`), so a hung
+/// provider ends the call with a retryable error instead of hanging the chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LlmTimeouts {
+    pub connect: Option<Duration>,
+    /// Longest gap without data on a streaming call (also the wait for the
+    /// response headers of a streaming call).
+    pub stream_idle: Option<Duration>,
+    /// Wall-clock limit of a non-streaming call.
+    pub request: Option<Duration>,
+}
+
+impl LlmTimeouts {
+    pub(crate) fn from_config(config: &Config) -> Self {
+        let secs = |s: u64| (s > 0).then(|| Duration::from_secs(s));
+        Self {
+            connect: secs(config.llm_connect_timeout_secs),
+            stream_idle: secs(config.llm_stream_idle_timeout_secs),
+            request: secs(config.llm_request_timeout_secs),
+        }
+    }
+
+    /// A client builder with the connect timeout applied.
+    pub(crate) fn client_builder(&self) -> reqwest::ClientBuilder {
+        let builder = reqwest::Client::builder();
+        match self.connect {
+            Some(t) => builder.connect_timeout(t),
+            None => builder,
+        }
+    }
+
+    /// Bound a non-streaming request by the request timeout.
+    pub(crate) fn bound_request(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match self.request {
+            Some(t) => req.timeout(t),
+            None => req,
+        }
+    }
+
+    /// Await one step of a streaming call (the response headers, or the
+    /// next chunk), ending it with a retryable error after the idle timeout.
+    pub(crate) async fn stream_step<F: std::future::Future>(
+        &self,
+        step: F,
+    ) -> Result<F::Output, MicroClawError> {
+        match self.stream_idle {
+            Some(idle) => tokio::time::timeout(idle, step).await.map_err(|_| {
+                MicroClawError::LlmApi(format!(
+                    "model stream stalled: no data for {} s (timeout, llm_stream_idle_timeout_secs); the call was ended and can be retried",
+                    idle.as_secs()
+                ))
+            }),
+            None => Ok(step.await),
+        }
+    }
+}
+
 /// Provider-agnostic detection of a "request exceeds the model context
 /// window" error. The agent loop compacts the session and retries once when
 /// it sees one of these instead of failing the turn.

@@ -22,6 +22,11 @@ use crate::protocol::llm_types::{
 
 const MAX_SUB_AGENT_ITERATIONS: usize = 16;
 
+/// Internal `sessions_spawn` input key: the caller (`subagents_orchestrate
+/// wait=true`) collects the run's result itself, so it is not reported to the
+/// main agent unless the caller stops waiting first.
+const QUIET_UNTIL_COLLECTED_KEY: &str = "__quiet_until_collected";
+
 #[derive(Debug, Clone, Copy)]
 enum SubagentExecutionRuntime {
     Native,
@@ -266,6 +271,10 @@ pub(crate) fn normalize_subagent_artifact_payload(raw_text: &str) -> (String, St
 struct SubagentRuntime {
     semaphore: Semaphore,
     cancel_flags: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// Runs whose result must not be reported to the parent chat's main
+    /// agent: a `subagents_orchestrate wait=true` call is collecting them
+    /// itself, or `/stop` cancelled them.
+    quiet: Mutex<BTreeSet<String>>,
 }
 
 impl SubagentRuntime {
@@ -273,7 +282,26 @@ impl SubagentRuntime {
         Self {
             semaphore: Semaphore::new(max_concurrent.max(1)),
             cancel_flags: Mutex::new(HashMap::new()),
+            quiet: Mutex::new(BTreeSet::new()),
         }
+    }
+
+    fn set_quiet(&self, run_id: &str, quiet: bool) {
+        let mut guard = self.quiet.lock().unwrap_or_else(|e| e.into_inner());
+        if quiet {
+            guard.insert(run_id.to_string());
+        } else {
+            guard.remove(run_id);
+        }
+    }
+
+    /// Whether a finished run reports to its parent chat; forgets the run.
+    fn take_report_allowed(&self, run_id: &str) -> bool {
+        !self
+            .quiet
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(run_id)
     }
 
     fn register_run(&self, run_id: &str) -> Arc<AtomicBool> {
@@ -295,6 +323,21 @@ impl SubagentRuntime {
     fn remove_run(&self, run_id: &str) {
         if let Ok(mut guard) = self.cancel_flags.lock() {
             guard.remove(run_id);
+        }
+    }
+}
+
+/// Runs an orchestrate call is collecting itself; dropping it lets the ones
+/// that are still running report to the main agent again.
+struct QuietRuns {
+    runtime: Arc<SubagentRuntime>,
+    ids: Vec<String>,
+}
+
+impl Drop for QuietRuns {
+    fn drop(&mut self) {
+        for id in &self.ids {
+            self.runtime.set_quiet(id, false);
         }
     }
 }
@@ -1130,6 +1173,125 @@ async fn build_announce_payload(
     Ok(text)
 }
 
+/// Characters of a run's result passed back to the main agent.
+const PARENT_REPORT_MAX_CHARS: usize = 3_000;
+
+/// The follow-up message the main agent gets when one of its runs ends:
+/// a labelled header, then the (clipped) result or error.
+pub(crate) fn parent_report_text(
+    run: &crate::engine::internal::storage::db::SubagentRunRecord,
+) -> String {
+    let name = run
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| format!("{l} ({})", run.run_id))
+        .unwrap_or_else(|| run.run_id.clone());
+    let mut text = format!("[sub-agent {name} finished: {}]", run.status);
+    let body = run
+        .result_text
+        .as_deref()
+        .map(crate::engine::agent_engine::sanitize_user_visible_text)
+        .filter(|t| !t.trim().is_empty())
+        .or_else(|| run.error_text.clone());
+    match body {
+        Some(body) => {
+            let body = body.trim();
+            let clipped: String = body.chars().take(PARENT_REPORT_MAX_CHARS).collect();
+            text.push('\n');
+            text.push_str(&clipped);
+            if clipped.len() < body.len() {
+                text.push_str(&format!(
+                    "\n… (clipped; full result: subagents_info run_id={})",
+                    run.run_id
+                ));
+            }
+        }
+        None => text.push_str("\n(no result text)"),
+    }
+    text.push_str(
+        "\n(Automatic report of a background task you started, not a message from the user. \
+         Tell the user what matters from it.)",
+    );
+    text
+}
+
+/// Hand a finished top-level run's result to the parent chat's main agent
+/// (`subagents.report_to_parent`). The host decides how: the Server folds it
+/// into a running turn or runs a turn for it like a queued message.
+async fn report_to_parent(
+    db: Arc<Database>,
+    channel_registry: &ChannelRegistry,
+    auth: &ToolAuthContext,
+    chat_id: i64,
+    run_id: &str,
+) -> bool {
+    let rid = run_id.to_string();
+    let run = match call_blocking(db, move |db| db.get_subagent_run(&rid, chat_id)).await {
+        Ok(Some(run)) => run,
+        Ok(None) => return false,
+        Err(e) => {
+            warn!("subagent report: failed loading run {run_id}: {e}");
+            return false;
+        }
+    };
+    channel_registry.dispatch_follow_up(
+        crate::engine::internal::channels::channel_adapter::ChatFollowUp {
+            channel: auth.caller_channel.clone(),
+            chat_id,
+            sender_name: crate::engine::internal::channels::channel_adapter::SUBAGENT_REPORT_SENDER
+                .to_string(),
+            content: parent_report_text(&run),
+            sender_id: auth.sender_id.clone(),
+            restricted: auth.restricted,
+        },
+    )
+}
+
+/// Cancel every active sub-agent run of a chat (`/stop`, `subagents_kill
+/// run_id=all`). `quiet` also drops their reports to the main agent (the
+/// user stopped them on purpose). Returns how many were cancelled.
+pub async fn cancel_chat_subagents(
+    config: &Config,
+    db: Arc<Database>,
+    chat_id: i64,
+    reason: &str,
+    quiet: bool,
+) -> Result<usize, String> {
+    let rows = call_blocking(db.clone(), move |db| db.list_subagent_runs(chat_id, 200))
+        .await
+        .map_err(|e| format!("Failed listing subagent runs: {e}"))?;
+    let runtime = subagent_runtime(config);
+    let mut cancelled = 0usize;
+    for row in rows {
+        if !matches!(row.status.as_str(), "accepted" | "queued" | "running") {
+            continue;
+        }
+        let rid = row.run_id.clone();
+        let requested = call_blocking(db.clone(), move |db| {
+            db.request_subagent_cancel(&rid, chat_id)
+        })
+        .await
+        .unwrap_or(false);
+        if requested {
+            if quiet {
+                runtime.set_quiet(&row.run_id, true);
+            }
+            runtime.cancel_run(&row.run_id);
+            log_subagent_event(
+                db.clone(),
+                &row.run_id,
+                "cancel_requested",
+                Some(reason.to_string()),
+            )
+            .await;
+            cancelled += 1;
+        }
+    }
+    Ok(cancelled)
+}
+
 pub async fn flush_pending_announces_once(
     config: &Config,
     channel_registry: Arc<ChannelRegistry>,
@@ -1224,7 +1386,7 @@ impl Tool for SessionsSpawnTool {
         let mut definition = ToolDefinition {
             name: "sessions_spawn".into(),
             description: format!(
-                "Spawn an asynchronous sub-agent run for long tasks. Returns immediately with a run id. Use subagents_list/subagents_info/subagents_kill to manage runs. Pick a `specialist` to route the work to a focused expert. Available specialists: {}.",
+                "Spawn an asynchronous sub-agent run for long tasks. Returns immediately with a run id; when the run ends, its result comes back to you as a `[sub-agent … finished: <status>]` report message and you tell the user what matters. Use subagents_list/subagents_info/subagents_kill to manage runs. Pick a `specialist` to route the work to a focused expert. Available specialists: {}.",
                 crate::engine::tools::specialists::specialist_catalog()
             ),
             input_schema: schema_object(
@@ -1561,6 +1723,14 @@ impl Tool for SessionsSpawnTool {
 
         let runtime = subagent_runtime(&self.config);
         let local_cancel = runtime.register_run(&run_id);
+        if input
+            .get(QUIET_UNTIL_COLLECTED_KEY)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            runtime.set_quiet(&run_id, true);
+        }
+        let report_channel_registry = self.channel_registry.clone();
         let db = self.db.clone();
         let mut cfg = self.config.clone();
         if matches!(execution_runtime, SubagentExecutionRuntime::Native) {
@@ -1747,6 +1917,22 @@ impl Tool for SessionsSpawnTool {
             }
 
             runtime.remove_run(&run_id_async);
+
+            // The main agent writes the user-facing reply about the result.
+            // A nested run reports to its parent run instead, and a run that
+            // an orchestrate call collects itself (or `/stop` cancelled)
+            // stays quiet.
+            let report_allowed = runtime.take_report_allowed(&run_id_async);
+            if cfg.subagents.report_to_parent && parent_run_id_async.is_none() && report_allowed {
+                report_to_parent(
+                    db.clone(),
+                    &report_channel_registry,
+                    &auth,
+                    chat_id,
+                    &run_id_async,
+                )
+                .await;
+            }
 
             let user_chat_announces_enabled = cfg.subagents.announce_to_chat
                 && auth.caller_channel != "weixin"
@@ -2073,36 +2259,18 @@ impl Tool for SubagentsKillTool {
         let runtime = subagent_runtime(&self.config);
 
         if run_ref.eq_ignore_ascii_case("all") {
-            let rows = match call_blocking(self.db.clone(), move |db| {
-                db.list_subagent_runs(chat_id, 200)
-            })
+            let cancelled = match cancel_chat_subagents(
+                &self.config,
+                self.db.clone(),
+                chat_id,
+                "kill_all",
+                false,
+            )
             .await
             {
-                Ok(v) => v,
-                Err(e) => return ToolResult::error(format!("Failed listing subagent runs: {e}")),
+                Ok(n) => n,
+                Err(e) => return ToolResult::error(e),
             };
-            let mut cancelled = 0usize;
-            for row in rows {
-                if matches!(row.status.as_str(), "accepted" | "queued" | "running") {
-                    let rid = row.run_id.clone();
-                    let requested = call_blocking(self.db.clone(), move |db| {
-                        db.request_subagent_cancel(&rid, chat_id)
-                    })
-                    .await
-                    .unwrap_or(false);
-                    if requested {
-                        runtime.cancel_run(&row.run_id);
-                        log_subagent_event(
-                            self.db.clone(),
-                            &row.run_id,
-                            "cancel_requested",
-                            Some("kill_all".to_string()),
-                        )
-                        .await;
-                        cancelled += 1;
-                    }
-                }
-            }
             return ToolResult::success(
                 json!({"status": "ok", "cancelled": cancelled, "chat_id": chat_id}).to_string(),
             );
@@ -2508,13 +2676,13 @@ impl Tool for SubagentsOrchestrateTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "subagents_orchestrate".into(),
-            description: "Depth=2 orchestration template: spawn multiple worker runs and optionally wait+merge structured artifacts.".into(),
+            description: "Depth=2 orchestration template: spawn multiple worker runs in the background. By default (wait=false) it returns at once and each worker's result comes back to you as a `[sub-agent … finished]` report message, so keep talking to the user meanwhile. wait=true blocks this turn (up to wait_timeout_secs) to merge the structured artifacts; use it only for short jobs.".into(),
             input_schema: schema_object(
                 json!({
                     "goal": {"type":"string"},
                     "work_packages": {"type":"array", "items":{}, "description":"Work packages: plain strings, or objects {task, exit_criteria?} where exit_criteria is a completion contract (same shape as sessions_spawn) verified when the worker finishes. With wait=true, a worker whose contract FAILED is re-spawned once with the failure evidence (contract-aware fan-in retry)."},
                     "chat_id": {"type":"integer"},
-                    "wait": {"type":"boolean"},
+                    "wait": {"type":"boolean", "default": false, "description": "Block until the workers finish (default false: results arrive later as report messages)"},
                     "wait_timeout_secs": {"type":"integer", "minimum":1, "maximum":1200},
                     "token_budget_total": {"type":"integer", "minimum":2000}
                 }),
@@ -2635,6 +2803,12 @@ impl Tool for SubagentsOrchestrateTool {
 
         let spawn_tool =
             SessionsSpawnTool::new(&self.config, self.db.clone(), self.channel_registry.clone());
+        // While this call waits, it collects the workers' results itself;
+        // whatever is still running when it returns reports as usual.
+        let mut quiet = QuietRuns {
+            runtime: subagent_runtime(&self.config),
+            ids: Vec::new(),
+        };
         let mut spawned = Vec::new();
         for (idx, pkg) in packages.iter().enumerate() {
             let mut spawn_input = json!({
@@ -2649,7 +2823,10 @@ impl Tool for SubagentsOrchestrateTool {
                     "caller_chat_id": chat_id,
                     "control_chat_ids": auth.control_chat_ids.clone(),
                     "env_files": auth.env_files.clone(),
-                }
+                    "sender_id": auth.sender_id.clone(),
+                    "restricted": auth.restricted,
+                },
+                (QUIET_UNTIL_COLLECTED_KEY): wait,
             });
             if !pkg.exit_criteria.is_empty() {
                 if let Some(obj) = spawn_input.as_object_mut() {
@@ -2692,6 +2869,9 @@ impl Tool for SubagentsOrchestrateTool {
                 Some(v) => v.to_string(),
                 None => return ToolResult::error("sessions_spawn did not return run_id".into()),
             };
+            if wait {
+                quiet.ids.push(run_id.clone());
+            }
             spawned.push(run_id);
         }
 
@@ -2786,7 +2966,10 @@ impl Tool for SubagentsOrchestrateTool {
                         "caller_chat_id": chat_id,
                         "control_chat_ids": auth.control_chat_ids.clone(),
                         "env_files": auth.env_files.clone(),
-                    }
+                        "sender_id": auth.sender_id.clone(),
+                        "restricted": auth.restricted,
+                    },
+                    (QUIET_UNTIL_COLLECTED_KEY): true,
                 });
                 if let (Some(meta), Some(parent_run_id)) =
                     (parent_meta.as_ref(), parent_run_id.as_deref())
@@ -2813,6 +2996,7 @@ impl Tool for SubagentsOrchestrateTool {
                     .ok()
                     .and_then(|v| v.get("run_id").and_then(|r| r.as_str()).map(str::to_string));
                 if let Some(new_run_id) = new_run_id {
+                    quiet.ids.push(new_run_id.clone());
                     retried.push(json!({
                         "package": pkg_idx + 1,
                         "failed_run_id": run.run_id.clone(),
@@ -2859,6 +3043,31 @@ impl Tool for SubagentsOrchestrateTool {
                         break;
                     }
                     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                }
+            }
+        }
+
+        // Stop collecting: runs still going report to the main agent when
+        // they end. Read their status once more after that, so a run that
+        // ended in between is not lost (at worst it is reported twice).
+        drop(quiet);
+        if wait_timed_out {
+            let ids: Vec<String> = runs.iter().map(|r| r.run_id.clone()).collect();
+            if let Ok(rows) = call_blocking(self.db.clone(), move |db| {
+                let mut out = Vec::new();
+                for run_id in ids {
+                    if let Some(row) = db.get_subagent_run(&run_id, chat_id)? {
+                        out.push(row);
+                    }
+                }
+                Ok::<_, crate::protocol::error::MicroClawError>(out)
+            })
+            .await
+            {
+                for row in rows {
+                    if let Some(slot) = runs.iter_mut().find(|r| r.run_id == row.run_id) {
+                        *slot = row;
+                    }
                 }
             }
         }
@@ -3233,6 +3442,171 @@ mod tests {
         assert_eq!(model_of(&as_agent), "agent-model");
         let parsed: serde_json::Value = serde_json::from_str(&as_agent.content).unwrap();
         assert_eq!(parsed["label"], json!("reviewer"));
+    }
+
+    fn reporting_registry() -> (
+        Arc<ChannelRegistry>,
+        tokio::sync::mpsc::UnboundedReceiver<
+            crate::engine::internal::channels::channel_adapter::ChatFollowUp,
+        >,
+    ) {
+        let registry = Arc::new(ChannelRegistry::new());
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        assert!(registry.set_follow_up_handler(Arc::new(move |f| {
+            let _ = tx.send(f);
+        })));
+        (registry, rx)
+    }
+
+    /// A run that fails at once: the ACP worker command does not exist.
+    fn failing_acp_config() -> Config {
+        let mut cfg = test_config();
+        cfg.subagents.acp.default_target.enabled = true;
+        cfg.subagents.acp.default_target.command =
+            "microclaw-test-missing-acp-worker-binary".into();
+        cfg
+    }
+
+    #[tokio::test]
+    async fn finished_run_is_reported_to_the_parent_chat_main_agent() {
+        let (registry, mut rx) = reporting_registry();
+        let tool = SessionsSpawnTool::new(&failing_acp_config(), test_db(), registry);
+        let result = tool
+            .execute(json!({
+                "task": "look",
+                "runtime": "acp",
+                "label": "research",
+                "__microclaw_auth": {
+                    "caller_channel": "telegram",
+                    "caller_chat_id": 7,
+                    "sender_id": "alice",
+                    "restricted": false
+                }
+            }))
+            .await;
+        assert!(!result.is_error, "{}", result.content);
+        let run_id = serde_json::from_str::<serde_json::Value>(&result.content).unwrap()["run_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let follow_up = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+            .await
+            .expect("report within 30 s")
+            .expect("report");
+        assert_eq!(follow_up.channel, "telegram");
+        assert_eq!(follow_up.chat_id, 7);
+        assert_eq!(
+            follow_up.sender_name,
+            crate::engine::internal::channels::channel_adapter::SUBAGENT_REPORT_SENDER
+        );
+        assert_eq!(follow_up.sender_id.as_deref(), Some("alice"));
+        assert!(!follow_up.restricted);
+        assert!(
+            follow_up
+                .content
+                .starts_with(&format!("[sub-agent research ({run_id}) finished: failed]")),
+            "{}",
+            follow_up.content
+        );
+    }
+
+    #[tokio::test]
+    async fn run_collected_by_its_caller_is_not_reported() {
+        let (registry, mut rx) = reporting_registry();
+        let db = test_db();
+        let tool = SessionsSpawnTool::new(&failing_acp_config(), db.clone(), registry);
+        let result = tool
+            .execute(json!({
+                "task": "look",
+                "runtime": "acp",
+                (QUIET_UNTIL_COLLECTED_KEY): true,
+                "__microclaw_auth": {"caller_channel": "telegram", "caller_chat_id": 8}
+            }))
+            .await;
+        assert!(!result.is_error, "{}", result.content);
+        let run_id = serde_json::from_str::<serde_json::Value>(&result.content).unwrap()["run_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        for _ in 0..300 {
+            let status = db.get_subagent_run(&run_id, 8).unwrap().unwrap().status;
+            if !matches!(status.as_str(), "accepted" | "queued" | "running") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(rx.try_recv().is_err(), "a collected run stays quiet");
+    }
+
+    #[test]
+    fn parent_report_is_labelled_and_clipped() {
+        let run = crate::engine::internal::storage::db::SubagentRunRecord {
+            run_id: "run-9".into(),
+            parent_run_id: None,
+            depth: 1,
+            chat_id: 1,
+            caller_channel: "telegram".into(),
+            task: "t".into(),
+            context: String::new(),
+            status: "completed".into(),
+            created_at: String::new(),
+            started_at: None,
+            finished_at: None,
+            cancel_requested: false,
+            error_text: None,
+            result_text: Some("x".repeat(PARENT_REPORT_MAX_CHARS + 50)),
+            input_tokens: 0,
+            output_tokens: 0,
+            total_tokens: 0,
+            provider: String::new(),
+            model: String::new(),
+            token_budget: 0,
+            artifact_json: None,
+            label: Some("research".into()),
+            progress_text: None,
+            last_progress_at: None,
+        };
+        let text = parent_report_text(&run);
+        assert!(text.starts_with("[sub-agent research (run-9) finished: completed]\n"));
+        assert!(text.contains("clipped; full result: subagents_info run_id=run-9"));
+        assert!(text.contains("not a message from the user"));
+        assert!(text.len() < PARENT_REPORT_MAX_CHARS + 400);
+    }
+
+    #[tokio::test]
+    async fn stop_cancels_the_chats_active_runs_quietly() {
+        let cfg = test_config();
+        let db = test_db();
+        for (run_id, chat_id) in [("stop-a", 11), ("stop-b", 11), ("stop-other", 12)] {
+            db.create_subagent_run(CreateSubagentRunParams {
+                run_id,
+                parent_run_id: None,
+                depth: 1,
+                token_budget: 1000,
+                chat_id,
+                caller_channel: "telegram",
+                task: "t",
+                context: "",
+                provider: "p",
+                model: "m",
+                label: None,
+            })
+            .unwrap();
+        }
+        let cancelled = cancel_chat_subagents(&cfg, db.clone(), 11, "stop_command", true)
+            .await
+            .unwrap();
+        assert_eq!(cancelled, 2);
+        assert!(db.is_subagent_cancel_requested("stop-a").unwrap());
+        assert!(!db.is_subagent_cancel_requested("stop-other").unwrap());
+        let runtime = subagent_runtime(&cfg);
+        assert!(
+            !runtime.take_report_allowed("stop-a"),
+            "stopped runs stay quiet"
+        );
+        assert!(runtime.take_report_allowed("stop-other"));
     }
 
     #[tokio::test]

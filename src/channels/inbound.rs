@@ -38,8 +38,8 @@ use crate::runtime::AppState;
 use crate::tools::ToolAuthContext;
 use microclaw::engine::channel::ConversationKind;
 use microclaw::engine::channel_adapter::{
-    ButtonStyle, ButtonTapHandle, ChannelAdapter, ChannelButton, ChannelCapabilities,
-    OutboundContext,
+    ButtonStyle, ButtonTapHandle, ChannelAdapter, ChannelButton, ChannelCapabilities, ChatFollowUp,
+    OutboundContext, SUBAGENT_REPORT_SENDER,
 };
 use microclaw::engine::storage::db::{call_blocking, StoredMessage};
 use microclaw::engine::turn_scope::{TurnActor, TurnScope};
@@ -554,13 +554,21 @@ fn tap_options(
     state: &AppState,
     out: &Outbound,
     caps: ChannelCapabilities,
+    chat_id: i64,
     is_private: bool,
 ) -> TapOptions {
     let on_inject: Option<InjectionAck> = if state.config.mid_turn_injection_echo {
         let out = out.clone();
+        let queue = state.chat_turn_queue.clone();
         Some(Box::new(move |count| {
             let out = out.clone();
+            let queue = queue.clone();
             Box::pin(async move {
+                // The queued notice already told the user their message
+                // will be handled with this turn.
+                if queue.queued_ack_sent(&out.channel, chat_id).await {
+                    return;
+                }
                 out.notice(&mid_turn_injection_ack_text(count), &out.in_thread())
                     .await;
             })
@@ -870,6 +878,17 @@ pub async fn process_inbound(state: Arc<AppState>, mut msg: InboundMessage) -> I
                 msg.channel, msg.message_id
             );
             note_queued_sender(&msg.channel, chat_id, &actor);
+            // Tell the sender at once that the message was seen; once per
+            // turn, so a burst of messages gets a single notice.
+            if state.config.queued_message_ack
+                && state
+                    .chat_turn_queue
+                    .claim_queued_ack(&msg.channel, chat_id)
+                    .await
+            {
+                let chinese = crate::task_notify::chat_speaks_chinese(&state, chat_id).await;
+                out.notice(queued_ack_text(chinese), &reply_ctx).await;
+            }
             return InboundOutcome::Queued;
         }
     };
@@ -970,6 +989,7 @@ async fn run_turn_and_deliver(
             state,
             out,
             caps,
+            chat_id,
             turn.chat_kind == ConversationKind::Private,
         ),
     );
@@ -1130,48 +1150,326 @@ fn spawn_rerun_for_pending(
     caps: ChannelCapabilities,
     first: TurnRequest,
 ) {
-    tokio::spawn(async move {
-        let chat_id = first.chat_id;
-        loop {
-            let pending = state
-                .chat_turn_queue
-                .drain_pending(&out.channel, chat_id)
-                .await;
-            let Some(last) = pending.last() else {
-                return;
-            };
-            info!(
-                "{}: answering {} message(s) queued during the last turn: chat_id={chat_id}",
-                out.channel,
-                pending.len()
-            );
-            // The queued messages were stored while the previous turn ran,
-            // so they are older than the session it saved. Move them after
-            // it, or the resumed session would not see them as new.
-            let ids: Vec<String> = pending.iter().map(|m| m.message_id.clone()).collect();
-            if let Err(e) = call_blocking(state.db.clone(), move |db| {
-                db.restamp_messages_as_new(chat_id, &ids)
-            })
+    tokio::spawn(
+        async move { while answer_pending_once(&state, &out, caps, &first, None).await {} },
+    );
+}
+
+/// Messages the runtime queued itself (sub-agent reports, steering) have no
+/// platform message id to quote.
+fn is_runtime_message(msg: &PendingMessage) -> bool {
+    msg.sender_name == SUBAGENT_REPORT_SENDER || msg.sender_name == "runtime"
+}
+
+/// Drain what is queued for the chat and answer it in one turn. `false`
+/// when nothing was queued.
+async fn answer_pending_once(
+    state: &Arc<AppState>,
+    out: &Outbound,
+    caps: ChannelCapabilities,
+    first: &TurnRequest,
+    turn_guard: Option<crate::chat_turn_queue::TurnGuard>,
+) -> bool {
+    let chat_id = first.chat_id;
+    let pending = state
+        .chat_turn_queue
+        .drain_pending(&out.channel, chat_id)
+        .await;
+    if pending.is_empty() {
+        return false;
+    }
+    info!(
+        "{}: answering {} message(s) queued during the last turn: chat_id={chat_id}",
+        out.channel,
+        pending.len()
+    );
+    // The queued messages were stored while the previous turn ran, so they
+    // are older than the session it saved. Move them after it, or the
+    // resumed session would not see them as new.
+    let ids: Vec<String> = pending.iter().map(|m| m.message_id.clone()).collect();
+    if let Err(e) = call_blocking(state.db.clone(), move |db| {
+        db.restamp_messages_as_new(chat_id, &ids)
+    })
+    .await
+    {
+        warn!(
+            "{}: could not mark queued messages as new for chat {chat_id}: {e}",
+            out.channel
+        );
+    }
+    // Quote the newest message a person sent, if any.
+    let reply_ctx = match pending.iter().rev().find(|m| !is_runtime_message(m)) {
+        Some(last) => out.answering(first.chat_kind, Some(&last.message_id)),
+        None => out.in_thread(),
+    };
+    let turn = TurnRequest {
+        chat_id,
+        chat_kind: first.chat_kind,
+        bot_username: first.bot_username.clone(),
+        reply_ctx,
+        image: None,
+        voice: false,
+        actor: take_queued_actor(&out.channel, chat_id).unwrap_or_else(|| first.actor.clone()),
+    };
+    run_turn_and_deliver(state, out, caps, &turn, turn_guard).await;
+    true
+}
+
+/// Notice sent once per turn when a message has to wait behind it
+/// (`queued_message_ack`).
+pub fn queued_ack_text(chinese: bool) -> &'static str {
+    if chinese {
+        "收到，正在处理上一条，稍后一并回复。"
+    } else {
+        "Got it — still working on the previous message; I'll answer this one along with it."
+    }
+}
+
+/// Route runtime follow-ups (a finished sub-agent run's report) from the
+/// engine to [`process_follow_up`]. Called once at boot, after the state
+/// exists; the handler holds the state weakly.
+pub fn install_follow_up_handler(state: &Arc<AppState>) {
+    let weak = Arc::downgrade(state);
+    let handle = tokio::runtime::Handle::current();
+    state
+        .channel_registry
+        .set_follow_up_handler(Arc::new(move |follow_up: ChatFollowUp| {
+            if let Some(state) = weak.upgrade() {
+                handle.spawn(async move {
+                    process_follow_up(state, follow_up).await;
+                });
+            }
+        }));
+}
+
+/// Put a runtime follow-up in front of the chat's main agent, the way a
+/// queued user message is: folded into the running turn at its next tool
+/// boundary, or answered by a turn of its own whose reply goes through the
+/// normal delivery (usage footer, outbox). The message is stored without a
+/// sender record (no member owns it), and the turn acts for the person the
+/// follow-up answers, as a non-operator unless they are one.
+pub async fn process_follow_up(state: Arc<AppState>, follow_up: ChatFollowUp) -> InboundOutcome {
+    let Some(adapter) = state.channel_registry.get(&follow_up.channel).cloned() else {
+        warn!(
+            "follow-up for unregistered channel '{}' (chat {}) dropped",
+            follow_up.channel, follow_up.chat_id
+        );
+        return InboundOutcome::Unroutable;
+    };
+    let chat_id = follow_up.chat_id;
+    let channel = follow_up.channel.clone();
+    let stored = StoredMessage {
+        id: uuid::Uuid::new_v4().to_string(),
+        chat_id,
+        sender_name: follow_up.sender_name.clone(),
+        content: follow_up.content.clone(),
+        is_from_bot: false,
+        timestamp: chrono::Utc::now().to_rfc3339(),
+    };
+    let pending = PendingMessage {
+        sender_name: stored.sender_name.clone(),
+        content: stored.content.clone(),
+        message_id: stored.id.clone(),
+        timestamp: stored.timestamp.clone(),
+    };
+    if let Err(e) = call_blocking(state.db.clone(), move |db| db.store_message(&stored)).await {
+        error!("{channel}: could not store a follow-up for chat {chat_id}: {e}");
+        return InboundOutcome::Failed;
+    }
+    let actor = TurnActor {
+        sender_id: follow_up.sender_id.clone(),
+        operator: !follow_up.restricted
+            && state
+                .config
+                .is_operator(&channel, follow_up.sender_id.as_deref()),
+    };
+
+    let turn_guard = match state
+        .chat_turn_queue
+        .try_start_or_enqueue(&channel, chat_id, pending)
+        .await
+    {
+        Some(guard) => guard,
+        None => {
+            // A turn is running: it folds the follow-up in at its next tool
+            // boundary; if it ends first, a turn runs for it afterwards.
+            note_queued_sender(&channel, chat_id, &actor);
+            info!("{channel}: follow-up queued (chat busy): chat_id={chat_id}");
+            let state = state.clone();
+            tokio::spawn(async move {
+                let Some(guard) = wait_for_turn(&state, &channel, chat_id).await else {
+                    return;
+                };
+                if adapter.is_local_only() {
+                    let pending = state.chat_turn_queue.drain_pending(&channel, chat_id).await;
+                    if pending.is_empty() {
+                        return;
+                    }
+                    let ids: Vec<String> = pending.iter().map(|m| m.message_id.clone()).collect();
+                    let _ = call_blocking(state.db.clone(), move |db| {
+                        db.restamp_messages_as_new(chat_id, &ids)
+                    })
+                    .await;
+                    let actor = take_queued_actor(&channel, chat_id).unwrap_or(actor);
+                    run_local_follow_up_turn(&state, &channel, chat_id, actor, guard).await;
+                } else if let Some((out, turn)) =
+                    follow_up_turn_request(&state, adapter, &channel, chat_id, actor).await
+                {
+                    let caps = out.adapter.capabilities();
+                    if answer_pending_once(&state, &out, caps, &turn, Some(guard)).await {
+                        spawn_rerun_for_pending(state, out, caps, turn);
+                    }
+                }
+            });
+            return InboundOutcome::Queued;
+        }
+    };
+
+    if adapter.is_local_only() {
+        return run_local_follow_up_turn(&state, &channel, chat_id, actor, turn_guard).await;
+    }
+    let Some((out, turn)) = follow_up_turn_request(&state, adapter, &channel, chat_id, actor).await
+    else {
+        return InboundOutcome::Unroutable;
+    };
+    let caps = out.adapter.capabilities();
+    let outcome = run_turn_and_deliver(&state, &out, caps, &turn, Some(turn_guard)).await;
+    spawn_rerun_for_pending(state, out, caps, turn);
+    outcome
+}
+
+/// Wait until no turn runs in the chat and take its turn lock. Gives up
+/// after an hour (the queued follow-up then waits for the next message).
+async fn wait_for_turn(
+    state: &Arc<AppState>,
+    channel: &str,
+    chat_id: i64,
+) -> Option<crate::chat_turn_queue::TurnGuard> {
+    // `acquire` gives up after 60 s without the lock.
+    for _ in 0..60 {
+        if let Some(guard) = state.chat_turn_queue.acquire(channel, chat_id).await {
+            return Some(guard);
+        }
+    }
+    warn!("{channel}: chat {chat_id} stayed busy for an hour; a queued follow-up waits for the next turn");
+    None
+}
+
+/// Where and as whom a follow-up turn on a chat channel answers.
+async fn follow_up_turn_request(
+    state: &Arc<AppState>,
+    adapter: Arc<dyn ChannelAdapter>,
+    channel: &str,
+    chat_id: i64,
+    actor: TurnActor,
+) -> Option<(Outbound, TurnRequest)> {
+    let routing = match microclaw::engine::channel::get_required_chat_routing(
+        &state.channel_registry,
+        state.db.clone(),
+        chat_id,
+    )
+    .await
+    {
+        Ok(routing) => routing,
+        Err(e) => {
+            warn!("{channel}: follow-up for chat {chat_id} has no route: {e}");
+            return None;
+        }
+    };
+    let external_chat_id =
+        call_blocking(state.db.clone(), move |db| db.get_chat_external_id(chat_id))
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| chat_id.to_string());
+    let out = Outbound {
+        adapter,
+        channel: channel.to_string(),
+        external_chat_id,
+        thread: None,
+    };
+    let turn = TurnRequest {
+        chat_id,
+        chat_kind: routing.conversation,
+        bot_username: state.config.bot_username_for_channel(channel),
+        reply_ctx: out.in_thread(),
+        image: None,
+        voice: false,
+        actor,
+    };
+    Some((out, turn))
+}
+
+/// A follow-up turn on a local-only channel (the web console): run the agent
+/// and store the reply, which the console shows with the chat history.
+async fn run_local_follow_up_turn(
+    state: &Arc<AppState>,
+    channel: &str,
+    chat_id: i64,
+    actor: TurnActor,
+    turn_guard: crate::chat_turn_queue::TurnGuard,
+) -> InboundOutcome {
+    let chat_type = match microclaw::engine::channel::get_required_chat_routing(
+        &state.channel_registry,
+        state.db.clone(),
+        chat_id,
+    )
+    .await
+    {
+        Ok(routing) => routing.conversation.as_agent_chat_type(),
+        Err(e) => {
+            warn!("{channel}: follow-up for chat {chat_id} has no route: {e}");
+            return InboundOutcome::Unroutable;
+        }
+    };
+    let usage_watermark = microclaw::engine::budget::usage_watermark(state.db.clone()).await;
+    let _scope = microclaw::engine::turn_scope::enter(
+        channel,
+        chat_id,
+        TurnScope {
+            actor,
+            usage_watermark,
+            ..Default::default()
+        },
+    );
+    let result = process_with_agent_with_events_guarded(
+        state,
+        AgentRequestContext {
+            caller_channel: channel,
+            chat_id,
+            chat_type,
+        },
+        None,
+        None,
+        None,
+        Some(turn_guard),
+    )
+    .await;
+    match result {
+        Ok(response) if response.trim().is_empty() => InboundOutcome::Replied,
+        Ok(response) => {
+            let bot_username = state.config.bot_username_for_channel(channel);
+            match microclaw::engine::channel::deliver_and_store_bot_message(
+                &state.channel_registry,
+                state.db.clone(),
+                &bot_username,
+                chat_id,
+                &response,
+            )
             .await
             {
-                warn!(
-                    "{}: could not mark queued messages as new for chat {chat_id}: {e}",
-                    out.channel
-                );
+                Ok(()) => InboundOutcome::Replied,
+                Err(e) => {
+                    warn!("{channel}: follow-up reply for chat {chat_id} not stored: {e}");
+                    InboundOutcome::Failed
+                }
             }
-            let turn = TurnRequest {
-                chat_id,
-                chat_kind: first.chat_kind,
-                bot_username: first.bot_username.clone(),
-                reply_ctx: out.answering(first.chat_kind, Some(&last.message_id)),
-                image: None,
-                voice: false,
-                actor: take_queued_actor(&out.channel, chat_id)
-                    .unwrap_or_else(|| first.actor.clone()),
-            };
-            run_turn_and_deliver(&state, &out, caps, &turn, None).await;
         }
-    });
+        Err(e) => {
+            error!("{channel}: follow-up turn failed for chat {chat_id}: {e}");
+            InboundOutcome::Failed
+        }
+    }
 }
 
 /// A tap on an interactive button, translated by the adapter.
@@ -1330,6 +1628,44 @@ pub async fn process_button_tap(state: Arc<AppState>, tap: ButtonTap) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On the web console (a local-only channel) a sub-agent report runs a
+    /// turn and the main agent's reply is stored in the chat history.
+    #[tokio::test]
+    async fn web_follow_up_runs_a_turn_and_stores_the_reply() {
+        use crate::web::test_prelude::{test_state, DummyLlm};
+        let state = test_state(Box::new(DummyLlm));
+        let chat_id = state
+            .db
+            .resolve_or_create_chat_id("web", "follow-up-web", Some("follow-up-web"), "web")
+            .unwrap();
+        let outcome = process_follow_up(
+            state.clone(),
+            ChatFollowUp {
+                channel: "web".into(),
+                chat_id,
+                sender_name: SUBAGENT_REPORT_SENDER.into(),
+                content: "[sub-agent x finished: completed]\nall done".into(),
+                sender_id: None,
+                restricted: false,
+            },
+        )
+        .await;
+        assert_eq!(outcome, InboundOutcome::Replied);
+        let messages = state.db.get_all_messages(chat_id).unwrap();
+        assert!(messages
+            .iter()
+            .any(|m| !m.is_from_bot && m.sender_name == SUBAGENT_REPORT_SENDER));
+        assert!(messages
+            .iter()
+            .any(|m| m.is_from_bot && m.content.contains("hello from llm")));
+    }
+
+    #[test]
+    fn queued_notice_follows_the_chat_language() {
+        assert!(queued_ack_text(true).contains("收到"));
+        assert!(queued_ack_text(false).starts_with("Got it"));
+    }
 
     #[test]
     fn approval_button_ids_round_trip() {

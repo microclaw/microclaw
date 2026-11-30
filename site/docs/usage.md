@@ -265,7 +265,9 @@ Typical operator flow:
 1. ask the agent to spawn delegated work
 2. inspect progress with `subagents_list` or `subagents_info`
 3. continue a focused run with `subagents_send`
-4. cancel stale work with `subagents_kill`
+4. cancel stale work with `subagents_kill`, or `/stop` (which also stops the chat's running sub-agents and says how many)
+
+When a run ends, its result goes back to the main agent as a labelled follow-up (`[sub-agent <label> finished: <status>]` plus the clipped result); the main agent then writes the reply you see, delivered like any other reply. If the main agent is busy, the result is folded into its running turn. Turn this off with `subagents.report_to_parent: false`.
 
 Runs can execute on the native MicroClaw runtime or on an ACP-backed external worker. For structured clients that call `sessions_spawn` directly, pass `runtime: "acp"` and optionally `runtime_target` to choose a named ACP worker.
 

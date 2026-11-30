@@ -440,6 +440,21 @@ const LOG_FILTER_SCAN_LINES: usize = 5000;
 /// secrets, so access is restricted to configured `control_chat_ids`. File
 /// logging is only active under the gateway (`MICROCLAW_GATEWAY`); in console
 /// mode logs stream to stdout and there is no file to read.
+/// `/stop` answer: how many turns and background sub-agent runs it stopped.
+fn stop_reply(turns: usize, subagents: usize) -> String {
+    let subagent_text = match subagents {
+        0 => None,
+        1 => Some("1 background sub-agent run".to_string()),
+        n => Some(format!("{n} background sub-agent runs")),
+    };
+    match (turns, subagent_text) {
+        (0, None) => "No active run in this chat.".to_string(),
+        (0, Some(sub)) => format!("Stopping {sub}."),
+        (n, None) => format!("Stopping current run ({n} active)."),
+        (n, Some(sub)) => format!("Stopping current run ({n} active) and {sub}."),
+    }
+}
+
 fn build_log_response(config: &Config, chat_id: i64, command: &str) -> String {
     // Default-deny when no control chats are configured.
     if config.control_chat_ids.is_empty() {
@@ -633,10 +648,24 @@ pub async fn handle_chat_command(
 
     if trimmed == "/stop" {
         let stopped = run_control::abort_runs(caller_channel, chat_id).await;
-        if stopped > 0 {
-            return Some(format!("Stopping current run ({stopped} active)."));
-        }
-        return Some("No active run in this chat.".to_string());
+        // Background sub-agent runs of this chat stop too; the user stopped
+        // them on purpose, so they do not report back.
+        let subagents = match crate::engine::tools::subagents::cancel_chat_subagents(
+            &state.config,
+            state.db.clone(),
+            chat_id,
+            "stop_command",
+            true,
+        )
+        .await
+        {
+            Ok(n) => n,
+            Err(e) => {
+                warn!("/stop: could not cancel sub-agent runs of chat {chat_id}: {e}");
+                0
+            }
+        };
+        return Some(stop_reply(stopped, subagents));
     }
 
     if trimmed == "/skills" {
@@ -2512,5 +2541,17 @@ mod slash_command_tests {
                 .contains("Nothing to learn")
         );
         assert!(format_learn_reply(&LearnOutcome::Error("boom".into())).contains("Learn failed"));
+    }
+
+    #[test]
+    fn stop_reply_counts_turns_and_subagents() {
+        use super::stop_reply;
+        assert_eq!(stop_reply(0, 0), "No active run in this chat.");
+        assert_eq!(stop_reply(1, 0), "Stopping current run (1 active).");
+        assert_eq!(stop_reply(0, 1), "Stopping 1 background sub-agent run.");
+        assert_eq!(
+            stop_reply(1, 3),
+            "Stopping current run (1 active) and 3 background sub-agent runs."
+        );
     }
 }

@@ -59,6 +59,18 @@ enable_mid_turn_injection: true
 # send a small ack message when a mid-turn injection happens so the user
 # sees their follow-up was received instead of waiting for the turn to end.
 mid_turn_injection_echo: true
+# On chat channels, answer a message that has to wait behind a running turn
+# with one short notice per turn ("still working on the previous message"),
+# in the chat's language.
+# queued_message_ack: true
+# Model HTTP time limits: a hung provider ends the call with a retryable
+# error instead of hanging the chat (0 = no limit).
+# llm_connect_timeout_secs: 30
+# llm_stream_idle_timeout_secs: 180   # longest gap without data on a streaming call
+# llm_request_timeout_secs: 600       # wall-clock limit of a non-streaming call
+# Upper bound for the timeout_secs the model asks bash for (a configured
+# bash timeout above it is kept).
+# max_bash_timeout_secs: 600
 # Chat history context size
 max_history_messages: 50
 # Maximum inbound Telegram document size in MB
@@ -475,7 +487,8 @@ web_session_idle_ttl_seconds: 300
 #   max_concurrent: 4              # global cap on simultaneously running sub-agents
 #   max_active_per_chat: 5         # cap on active runs per chat
 #   run_timeout_secs: 900          # per-run timeout
-#   announce_to_chat: false        # keep internal run details out of user chats; opt in for debugging
+#   report_to_parent: true         # a finished run's result goes back to the main agent, which writes the reply
+#   announce_to_chat: false        # also post the raw status notice to the chat; opt in for debugging
 #   fan_in_summary: false          # when a batch of child tasks all finish, post one combined summary
 #   progress_reports: false        # keep progress internal; opt in to post mid-run updates to chat
 #   # How often a long-running sub-agent may post a "📊 progress" update (seconds).

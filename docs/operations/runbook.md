@@ -144,8 +144,11 @@ When any burn alert is active:
 - MCP per-server override remains supported in `mcp.json` and `mcp.d/*.json`:
   - `mcpServers.<name>.request_timeout_secs`
 
+- Cap on a model-chosen bash `timeout_secs`: `max_bash_timeout_secs` (default 600; a configured bash timeout above it is kept)
+- Model HTTP calls: `llm_connect_timeout_secs` (30), `llm_stream_idle_timeout_secs` (180, no data on a stream), `llm_request_timeout_secs` (600, non-streaming call); `0` = no limit. A timed-out call ends with a retryable provider error.
+
 Precedence:
-- Tools: input `timeout_secs` > `tool_timeout_overrides` > `default_tool_timeout_secs`
+- Tools: input `timeout_secs` (bash: at most `max_bash_timeout_secs`) > `tool_timeout_overrides` > `default_tool_timeout_secs`
 - MCP: server `request_timeout_secs` > `default_mcp_request_timeout_secs`
 
 Example config:

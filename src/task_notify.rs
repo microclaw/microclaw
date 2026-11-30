@@ -238,7 +238,7 @@ pub async fn settle_task_run_deliveries(state: &Arc<AppState>) -> usize {
 
 /// Whether the people in this chat write Chinese: the notices are written in
 /// the chat's language (Chinese or English), judged from its latest messages.
-async fn chat_speaks_chinese(state: &Arc<AppState>, chat_id: i64) -> bool {
+pub(crate) async fn chat_speaks_chinese(state: &Arc<AppState>, chat_id: i64) -> bool {
     let recent = call_blocking(state.db.clone(), move |db| {
         db.get_recent_messages(chat_id, 20)
     })

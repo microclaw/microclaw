@@ -30,6 +30,9 @@ struct ChatSlot {
     pending_messages: Vec<PendingMessage>,
     /// Last time this slot was actively used.
     last_active: Instant,
+    /// The "still working on your previous message" notice went out during
+    /// the current turn. Reset whenever a new turn takes the lock.
+    queued_ack_sent: bool,
 }
 
 impl ChatSlot {
@@ -38,6 +41,7 @@ impl ChatSlot {
             turn_lock: Arc::new(Mutex::new(())),
             pending_messages: Vec::new(),
             last_active: Instant::now(),
+            queued_ack_sent: false,
         }
     }
 }
@@ -133,6 +137,7 @@ impl ChatTurnQueue {
         {
             let mut slot = slot_arc.lock().await;
             slot.last_active = Instant::now();
+            slot.queued_ack_sent = false;
         }
 
         debug!(channel, chat_id, "Chat turn acquired");
@@ -210,6 +215,7 @@ impl ChatTurnQueue {
                 // No active run — we start a new turn.
                 let mut slot = slot_arc.lock().await;
                 slot.last_active = Instant::now();
+                slot.queued_ack_sent = false;
                 debug!(channel, chat_id, "Chat turn acquired");
                 Some(TurnGuard { _guard: guard, key })
             }
@@ -236,6 +242,41 @@ impl ChatTurnQueue {
                 None
             }
         }
+    }
+
+    /// Claim the one "queued behind a running turn" notice of the current
+    /// turn. Returns `true` exactly once per turn, and only while a turn
+    /// holds the chat (so a burst of messages gets one notice, not one each).
+    pub async fn claim_queued_ack(&self, channel: &str, chat_id: i64) -> bool {
+        let key: ChatKey = (channel.to_string(), chat_id);
+        let slot_arc = {
+            let slots = self.slots.lock().await;
+            match slots.get(&key) {
+                Some(arc) => arc.clone(),
+                None => return false,
+            }
+        };
+        let mut slot = slot_arc.lock().await;
+        if slot.queued_ack_sent || slot.turn_lock.try_lock().is_ok() {
+            return false;
+        }
+        slot.queued_ack_sent = true;
+        true
+    }
+
+    /// Whether the queued notice already went out during the current turn
+    /// (the fold-time echo is then redundant).
+    pub async fn queued_ack_sent(&self, channel: &str, chat_id: i64) -> bool {
+        let key: ChatKey = (channel.to_string(), chat_id);
+        let slot_arc = {
+            let slots = self.slots.lock().await;
+            match slots.get(&key) {
+                Some(arc) => arc.clone(),
+                None => return false,
+            }
+        };
+        let slot = slot_arc.lock().await;
+        slot.queued_ack_sent
     }
 
     /// Drain all pending messages accumulated during the current turn.
@@ -376,6 +417,31 @@ mod tests {
 
         handle.await.unwrap();
         assert_eq!(counter.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn queued_ack_is_claimed_once_per_turn() {
+        let q = make_queue();
+        // No turn running: nothing to acknowledge.
+        assert!(!q.claim_queued_ack("tg", 1).await);
+
+        let guard = q.acquire("tg", 1).await.unwrap();
+        assert!(!q.queued_ack_sent("tg", 1).await);
+        assert!(q.claim_queued_ack("tg", 1).await);
+        assert!(
+            !q.claim_queued_ack("tg", 1).await,
+            "a burst gets one notice"
+        );
+        assert!(q.queued_ack_sent("tg", 1).await);
+        // Another chat has its own busy period.
+        let _other = q.acquire("tg", 2).await.unwrap();
+        assert!(q.claim_queued_ack("tg", 2).await);
+        drop(guard);
+
+        // The next turn is a new busy period.
+        let _guard = q.acquire("tg", 1).await.unwrap();
+        assert!(!q.queued_ack_sent("tg", 1).await);
+        assert!(q.claim_queued_ack("tg", 1).await);
     }
 
     #[tokio::test]
