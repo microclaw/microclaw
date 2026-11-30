@@ -76,6 +76,8 @@ pub fn build_help_response() -> String {
         "  /learn               Distill this session into a reusable skill (control chats)",
         "",
         "Memory & usage",
+        "  /memory [search <text>|why <id>|fix <id> <text>|forget <id>]",
+        "                       Inspect, correct or delete what I remember",
         "  /user [clear]        View or clear your USER.md profile",
         "  /usage [detail]      Today's usage, this chat, remaining budget",
         "  /learning [run_id|journal] Show run evidence or the self-learning journal",
@@ -507,6 +509,32 @@ fn build_log_response(config: &Config, chat_id: i64, command: &str) -> String {
     }
 }
 
+/// [`handle_chat_command`] for a channel that knows who is asking:
+/// `sender_name` scopes `/memory` to that member in a shared chat.
+pub async fn handle_chat_command_from(
+    state: &AppState,
+    chat_id: i64,
+    caller_channel: &str,
+    command_text: &str,
+    sender_id: Option<&str>,
+    sender_name: Option<&str>,
+) -> Option<String> {
+    if let Some(args) = normalized_slash_command(command_text)
+        .and_then(|c| crate::engine::memory_commands::memory_command_args(c.trim()))
+    {
+        return Some(
+            crate::engine::memory_commands::handle_memory_command(
+                state,
+                chat_id,
+                args,
+                sender_name,
+            )
+            .await,
+        );
+    }
+    handle_chat_command(state, chat_id, caller_channel, command_text, sender_id).await
+}
+
 pub async fn handle_chat_command(
     state: &AppState,
     chat_id: i64,
@@ -515,6 +543,12 @@ pub async fn handle_chat_command(
     sender_id: Option<&str>,
 ) -> Option<String> {
     let trimmed = normalized_slash_command(command_text)?.trim();
+
+    if let Some(args) = crate::engine::memory_commands::memory_command_args(trimmed) {
+        return Some(
+            crate::engine::memory_commands::handle_memory_command(state, chat_id, args, None).await,
+        );
+    }
 
     if trimmed == "/help" || trimmed == "/commands" || trimmed == "/?" {
         return Some(build_help_response());

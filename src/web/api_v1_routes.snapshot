@@ -39,6 +39,12 @@ POST /api/v1/learning/rollback
 POST /api/v1/learning/shadow_observations
 POST /api/v1/learning/tracks/candidates/evaluate
 POST /api/v1/learning/tracks/candidates/promote
+GET /api/v1/memory
+DELETE /api/v1/memory/:id
+GET /api/v1/memory/:id
+PATCH /api/v1/memory/:id
+GET /api/v1/memory/compactions
+GET /api/v1/memory/compactions/:id
 GET /api/v1/memory/observability
 GET /api/v1/metrics
 GET /api/v1/metrics/history

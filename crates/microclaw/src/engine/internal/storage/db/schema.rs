@@ -7,7 +7,7 @@
 
 use super::*;
 
-pub(crate) const SCHEMA_VERSION_CURRENT: i64 = 46;
+pub(crate) const SCHEMA_VERSION_CURRENT: i64 = 47;
 
 /// Oldest schema this binary upgrades from: the one MicroClaw 0.31.0 shipped.
 /// An older data directory must be opened by 0.31.0 first (see
@@ -28,6 +28,11 @@ pub(crate) const MIGRATION_NOTES: &[(i64, &str)] = &[
         46,
         "usage and audit (1.1): cached-token counts on LLM usage rows, who created \
          each scheduled task, and the per-tool-call audit table",
+    ),
+    (
+        47,
+        "memory transparency (1.1): memory owner (sender) and provenance, recall \
+         tracking, compaction records",
     ),
 ];
 
@@ -1900,6 +1905,83 @@ pub(crate) fn apply_schema_migrations(conn: &Connection) -> Result<(), MicroClaw
         )?;
         set_schema_version(conn, 46)?;
         version = 46;
+    }
+    if version < 47 {
+        // Memory transparency (1.1). `sender` is the group member a memory
+        // belongs to (NULL = chat-wide; every older row stays chat-wide).
+        for (table, column, ddl) in [
+            (
+                "memories",
+                "sender",
+                "ALTER TABLE memories ADD COLUMN sender TEXT",
+            ),
+            (
+                "memories",
+                "origin_message_id",
+                "ALTER TABLE memories ADD COLUMN origin_message_id TEXT",
+            ),
+            (
+                "memories",
+                "origin_detail",
+                "ALTER TABLE memories ADD COLUMN origin_detail TEXT",
+            ),
+            (
+                "memories",
+                "last_recalled_at",
+                "ALTER TABLE memories ADD COLUMN last_recalled_at TEXT",
+            ),
+            (
+                "memories",
+                "last_recall_id",
+                "ALTER TABLE memories ADD COLUMN last_recall_id INTEGER",
+            ),
+            (
+                "memories",
+                "recall_count",
+                "ALTER TABLE memories ADD COLUMN recall_count INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "memory_injection_logs",
+                "memory_ids",
+                "ALTER TABLE memory_injection_logs ADD COLUMN memory_ids TEXT",
+            ),
+            (
+                "memory_injection_logs",
+                "message_id",
+                "ALTER TABLE memory_injection_logs ADD COLUMN message_id TEXT",
+            ),
+            (
+                "memory_injection_logs",
+                "sender",
+                "ALTER TABLE memory_injection_logs ADD COLUMN sender TEXT",
+            ),
+        ] {
+            if !table_has_column(conn, table, column)? {
+                conn.execute(ddl, [])?;
+            }
+        }
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_memories_chat_sender
+                ON memories(chat_id, sender);
+             CREATE TABLE IF NOT EXISTS compaction_records (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id INTEGER NOT NULL,
+                channel TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                method TEXT NOT NULL,
+                messages_summarized INTEGER NOT NULL DEFAULT 0,
+                messages_kept INTEGER NOT NULL DEFAULT 0,
+                tokens_before INTEGER NOT NULL DEFAULT 0,
+                tokens_after INTEGER NOT NULL DEFAULT 0,
+                summary TEXT NOT NULL,
+                summarized_json TEXT NOT NULL DEFAULT '[]',
+                reinjected_json TEXT NOT NULL DEFAULT '{}'
+             );
+             CREATE INDEX IF NOT EXISTS idx_compaction_records_chat_created
+                ON compaction_records(chat_id, created_at);",
+        )?;
+        set_schema_version(conn, 47)?;
+        version = 47;
     }
     if version != SCHEMA_VERSION_CURRENT {
         set_schema_version(conn, SCHEMA_VERSION_CURRENT)?;

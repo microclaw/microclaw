@@ -182,6 +182,25 @@ document must be updated together with it.
 |---|---|---|---|
 | * | `/api/code/*` | — | MicroClaw Code was removed; these answer `410` like any other unversioned path. |
 
+## Added in 1.1
+
+New routes only; nothing above changed.
+
+### Memory (1.1)
+
+Operator routes over every chat's memories. Reads need the `read` scope,
+changes need `write` and are written to the audit log (`memory.update`,
+`memory.delete`).
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/v1/memory` | List and search. Query: `q` (text), `chat_id` or `session_key` (that chat plus global memories), `scope=global`, `sender` (exact owner; empty = chat-wide only), `visible_to` (with a chat: what that member is shown in a shared chat), `category`, `source`, `include_archived`, `limit` (≤ 200), `offset`. Returns `{ok, total, limit, offset, memories: [...]}`; each memory carries `scope` (`global` / `chat` / `sender`), `sender`, `source`, `origin_message_id`, `origin_detail`, `confidence`, `created_at`, `updated_at`, `last_recalled_at`, `recall_count`, the chat's channel and title. |
+| GET | `/api/v1/memory/:id` | One memory with `provenance`: `origin_message` (sender, text, time), `reflector_run`, `last_recall` (when, which message and member it answered, how many memories were used), `supersedes`, `superseded_by`. `404` if unknown. |
+| PATCH | `/api/v1/memory/:id` | Body `{content?, category?, chat_wide?, sender?}`. A content change is a user correction (`source: user_fix`, confidence ≥ 0.95). `chat_wide: true` removes the owner; `sender` sets one. `400` for an empty text, an unknown category or an empty body. |
+| DELETE | `/api/v1/memory/:id` | Deletes the memory for good (row, supersede edges, vector). |
+| GET | `/api/v1/memory/compactions` | What context compaction summarized, newest first. Query: `chat_id` or `session_key`, `limit` (≤ 200), `offset`. Each record: `method`, `messages_summarized`, `messages_kept`, `tokens_before`, `tokens_after`, `summary`, `reinjected` (`user_messages`, `files`). |
+| GET | `/api/v1/memory/compactions/:id` | One record, plus `summarized`: `{role, excerpt}` for every summarized message. |
+
 ## WebSocket gateway
 
 The gateway is reached by a WebSocket upgrade on `GET /` and is unchanged. It

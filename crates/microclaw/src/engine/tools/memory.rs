@@ -5,8 +5,10 @@ use std::sync::Arc;
 use tracing::info;
 
 use crate::engine::internal::storage::db::Database;
+use crate::engine::internal::storage::db::MemoryProvenance;
 use crate::engine::internal::storage::memory_quality;
 use crate::engine::memory_backend::MemoryBackend;
+use crate::engine::memory_service::current_memory_turn;
 use crate::protocol::llm_types::ToolDefinition;
 
 use super::{auth_context_from_input, authorize_chat_access, schema_object, Tool, ToolResult};
@@ -76,6 +78,40 @@ fn find_person_section_range(lines: &[&str], header: &str) -> Option<(usize, usi
         .map(|(idx, _)| idx)
         .unwrap_or(lines.len());
     Some((start, end))
+}
+
+/// Replace (or add) the `## Shared` section of a chat AGENTS.md: facts about
+/// the group as a whole, shown to every member of a shared chat.
+fn upsert_chat_shared_memory(existing: &str, content: &str) -> String {
+    const HEADER: &str = "## Shared";
+    let content = content.trim();
+    let block = format!("{HEADER}\n{content}\n");
+    let trimmed = existing.trim();
+    if trimmed.is_empty() {
+        return block;
+    }
+    let lines: Vec<&str> = trimmed.lines().collect();
+    if let Some(start) = lines.iter().position(|l| l.trim() == HEADER) {
+        let end = lines
+            .iter()
+            .enumerate()
+            .skip(start + 1)
+            .find(|(_, l)| l.trim_start().starts_with("## "))
+            .map(|(i, _)| i)
+            .unwrap_or(lines.len());
+        let mut out = String::new();
+        for line in &lines[..start] {
+            out.push_str(line);
+            out.push('\n');
+        }
+        out.push_str(&block);
+        for line in &lines[end..] {
+            out.push_str(line);
+            out.push('\n');
+        }
+        return out;
+    }
+    format!("{trimmed}\n\n{block}")
 }
 
 fn upsert_chat_person_memory(existing: &str, sender: &str, content: &str) -> String {
@@ -217,16 +253,19 @@ impl WriteMemoryTool {
         &self,
         chat_id: Option<i64>,
         normalized: &str,
+        provenance: &MemoryProvenance,
     ) -> Option<(i64, bool)> {
         let existing = self
             .memory_backend
             .get_all_memories_for_chat(chat_id)
             .await
             .unwrap_or_default();
-        if let Some(dup) = existing
-            .iter()
-            .find(|m| !m.is_archived && m.content.eq_ignore_ascii_case(normalized))
-        {
+        let owner = provenance.sender.as_deref().map(str::trim);
+        if let Some(dup) = existing.iter().find(|m| {
+            !m.is_archived
+                && m.content.eq_ignore_ascii_case(normalized)
+                && m.sender.as_deref().map(str::trim) == owner
+        }) {
             let updated = self
                 .memory_backend
                 .update_memory_with_metadata(
@@ -237,9 +276,16 @@ impl WriteMemoryTool {
                     &dup.source,
                 )
                 .await;
+            if matches!(updated, Ok(true)) {
+                let _ = self
+                    .memory_backend
+                    .annotate_memory(dup.id, provenance, false)
+                    .await;
+            }
             return matches!(updated, Ok(true)).then_some((dup.id, true));
         }
-        self.memory_backend
+        let id = self
+            .memory_backend
             .insert_memory_with_metadata(
                 chat_id,
                 normalized,
@@ -248,8 +294,12 @@ impl WriteMemoryTool {
                 WRITE_MEMORY_CONFIDENCE,
             )
             .await
-            .ok()
-            .map(|id| (id, false))
+            .ok()?;
+        let _ = self
+            .memory_backend
+            .annotate_memory(id, provenance, true)
+            .await;
+        Some((id, false))
     }
 }
 
@@ -283,6 +333,10 @@ impl Tool for WriteMemoryTool {
                     "ttl_days": {
                         "type": "number",
                         "description": "Optional. If set, the structured memory row is auto-pruned after this many days. Use for time-bounded facts; omit for durable knowledge."
+                    },
+                    "shared": {
+                        "type": "boolean",
+                        "description": "Optional, chat scope in group chats: true when the fact is about the group as a whole (visible to every member). By default a chat memory belongs to the person you are answering and is only recalled for them."
                     }
                 }),
                 &["scope", "content"],
@@ -347,11 +401,30 @@ impl Tool for WriteMemoryTool {
             }
         }
 
+        let chat_wide = input
+            .get("shared")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let turn = memory_chat_id.map(|chat_id| current_memory_turn(&self.db, chat_id));
+        let provenance = match (&turn, memory_chat_id) {
+            (Some(turn), Some(_)) => {
+                turn.provenance(format!("write_memory tool call ({scope} scope)"), chat_wide)
+            }
+            _ => MemoryProvenance {
+                origin_detail: Some(format!("write_memory tool call ({scope} scope)")),
+                ..Default::default()
+            },
+        };
         let write_content = if scope == "chat" {
             let chat_id = memory_chat_id.unwrap_or_default();
-            let sender = latest_sender_for_chat(&self.db, chat_id);
+            let sender = turn
+                .as_ref()
+                .and_then(|t| t.sender.clone())
+                .or_else(|| latest_sender_for_chat(&self.db, chat_id));
             let existing = std::fs::read_to_string(&path).unwrap_or_default();
-            if let Some(sender) = sender {
+            if chat_wide && turn.as_ref().is_some_and(|t| t.shared) {
+                upsert_chat_shared_memory(&existing, content)
+            } else if let Some(sender) = sender {
                 upsert_chat_person_memory(&existing, &sender, content)
             } else {
                 content.to_string()
@@ -372,8 +445,9 @@ impl Tool for WriteMemoryTool {
                         memory_quality::normalize_memory_content(&memory_content, 180)
                     {
                         if memory_quality::memory_quality_ok(&normalized) {
-                            if let Some((memory_id, refreshed)) =
-                                self.upsert_memory_row(memory_chat_id, &normalized).await
+                            if let Some((memory_id, refreshed)) = self
+                                .upsert_memory_row(memory_chat_id, &normalized, &provenance)
+                                .await
                             {
                                 let expires_at = ttl_days.map(|days| {
                                     let secs = (days * 86_400.0) as i64;
@@ -406,6 +480,17 @@ impl Tool for WriteMemoryTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_section_is_replaced_in_place() {
+        let text = "## Person: alice\nlikes tea\n## Shared\nold\n## Person: bob\nlikes coffee\n";
+        let out = upsert_chat_shared_memory(text, "dinner on Sunday");
+        assert!(out.contains("## Shared\ndinner on Sunday\n## Person: bob"));
+        assert!(!out.contains("old"));
+        assert!(out.contains("likes tea"));
+        let fresh = upsert_chat_shared_memory("## Person: alice\nx\n", "y");
+        assert!(fresh.ends_with("## Shared\ny\n"));
+    }
     use serde_json::json;
     use std::sync::Arc;
 

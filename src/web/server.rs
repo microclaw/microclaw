@@ -327,11 +327,25 @@ fn route_table() -> RouteTable {
             "/subagents/observability",
             get(metrics::api_subagents_observability),
         )
+        .v1("GET", "/memory", get(memory::api_list_memory))
+        .v1(
+            "GET",
+            "/memory/compactions",
+            get(memory::api_list_compactions),
+        )
+        .v1(
+            "GET",
+            "/memory/compactions/:id",
+            get(memory::api_get_compaction),
+        )
         .v1(
             "GET",
             "/memory/observability",
             get(api_memory_observability),
         )
+        .v1("GET", "/memory/:id", get(memory::api_get_memory))
+        .v1("PATCH", "/memory/:id", patch(memory::api_update_memory))
+        .v1("DELETE", "/memory/:id", delete(memory::api_delete_memory))
         .v1(
             "GET",
             "/learning/observability",

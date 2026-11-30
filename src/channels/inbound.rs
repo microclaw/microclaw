@@ -30,7 +30,8 @@ use crate::channels::startup_guard::{
     should_drop_pre_start_message, should_drop_recent_duplicate_message,
 };
 use crate::chat_commands::{
-    handle_chat_command, is_slash_command, maybe_handle_plugin_command, unknown_command_response,
+    handle_chat_command_from, is_slash_command, maybe_handle_plugin_command,
+    unknown_command_response,
 };
 use crate::chat_turn_queue::PendingMessage;
 use crate::runtime::AppState;
@@ -656,12 +657,13 @@ pub async fn process_inbound(state: Arc<AppState>, mut msg: InboundMessage) -> I
         let Some(chat_id) = resolve_chat(&state, &msg).await else {
             return InboundOutcome::Unroutable;
         };
-        let reply = match handle_chat_command(
+        let reply = match handle_chat_command_from(
             &state,
             chat_id,
             &msg.channel,
             &msg.text,
             msg.sender_id.as_deref(),
+            Some(&msg.sender_name),
         )
         .await
         {

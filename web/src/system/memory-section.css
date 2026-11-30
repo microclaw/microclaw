@@ -1,0 +1,25 @@
+/* Memory section on the System page. Layout only; colours come from the
+   console's system-colour tokens. */
+.memory-search {
+  display: grid;
+  gap: var(--gap);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (min-width: 720px) {
+  .memory-search {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto auto;
+    align-items: end;
+  }
+}
+
+.memory-text {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.memory-summary {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

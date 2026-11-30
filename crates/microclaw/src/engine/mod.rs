@@ -65,6 +65,9 @@ pub mod learning_foundry;
 pub mod llm;
 pub mod mcp;
 pub mod memory_backend;
+pub mod memory_commands;
+#[cfg(test)]
+mod memory_scoping_tests;
 pub mod memory_service;
 pub mod messages;
 pub mod mood;
