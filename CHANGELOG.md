@@ -4,6 +4,45 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## Unreleased (1.1.0)
+
+### Added
+
+- **Usage footer** (`usage_footer: off | tokens | cost`, per channel with
+  `channels.<name>.usage_footer`): each final reply ends with one line of the
+  turn's input / output / cached tokens and, with `cost`, the estimated cost
+  (every model call of the turn in the chat, sub-agents included). Shown, not
+  stored; kept in the last part when a channel splits long replies. The Web
+  console renders it under the reply. Prices: `model_prices` entries gain
+  `provider` and `cached_input_per_million_usd`, and a built-in table covers
+  model ids with a known public list price; other models show tokens only.
+- **Budgets** (`budgets.*`): token and cost limits per day (all chats and per
+  chat), per session and per scheduled task run. A turn over a limit is not
+  started and the chat gets one line saying which limit; a turn that crosses
+  one stops at the next iteration boundary; a scheduled run over a limit ends
+  `failed` with reason `budget` and goes through the failure notices.
+- **`/usage`** now answers with today's usage (all chats, this chat, this
+  session) and what is left of every limit; the old report is `/usage detail`.
+- **Operators** (`channels.<name>.operators`, `operators.<channel>`): on a
+  channel with an operator list, a non-operator cannot trigger shell commands,
+  file writes, exec scheduling, ACP sub-agents or other high-risk tools; the
+  model is told why and answers with a short explanation. Sub-agents,
+  scheduled tasks (who created them is recorded), approval replies and
+  approval buttons (only an operator may approve) follow the sender. Without a
+  list nothing changes; `doctor` and the config self-check warn
+  (`channel_operators_missing`).
+- **Tool-call audit trail** (`tool_audit.enabled`, `tool_audit.retention_days`,
+  default 90): every tool call with time, channel, chat, session, sender,
+  principal, tool, risk, outcome (`allowed`, `approved`, `approval_required`,
+  `denied_operator`, `denied_policy`, `denied_user`, `budget`) and duration.
+- `GET /api/v1/usage/summary` and `GET /api/v1/audit/tool-calls` (filters
+  `sender`, `tool`, `outcome`, `channel`, `chat_id`, `since`, `until`,
+  `before_id`, `limit`); the Web System page has a **Usage and budgets** card
+  and an **Activity** list.
+- Schema v46: `llm_usage_logs.cache_read_tokens`,
+  `scheduled_tasks.created_by` / `created_by_operator`, table
+  `tool_call_audit`.
+
 ## 1.0.0 - 2026-11-29
 
 The first stable release, and the one planned break from 0.31.0 (0.32.0 was

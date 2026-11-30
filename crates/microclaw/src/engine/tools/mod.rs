@@ -892,7 +892,67 @@ impl ToolRegistry {
         ToolResult::error(format!("Unknown tool: {name}")).with_error_type("unknown_tool")
     }
 
+    /// Run a tool for a caller: the per-sender tool policy (`operators`),
+    /// then every operator policy, approval gate and the tool itself; each
+    /// call is recorded in the tool-call audit trail.
     pub async fn execute_with_auth(
+        &self,
+        name: &str,
+        input: serde_json::Value,
+        auth: &ToolAuthContext,
+    ) -> ToolResult {
+        let started = std::time::Instant::now();
+        let approved = input
+            .get(crate::engine::internal::tool_runtime::runtime::HIGH_RISK_APPROVED_KEY)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let exec_schedule = name == "schedule_task" && schedule::exec_command_of(&input).is_some();
+        let risk = if exec_schedule {
+            self.effective_tool_risk(name)
+                .max(self.effective_tool_risk("bash"))
+        } else {
+            self.effective_tool_risk(name)
+        };
+        let result = if auth.restricted && operator_only_tool(name, risk) {
+            tracing::info!(
+                tool = name,
+                chat_id = auth.caller_chat_id,
+                sender = ?auth.sender_id,
+                "Tool refused: sender is not an operator"
+            );
+            ToolResult::error(operator_refusal(name)).with_error_type("operator_required")
+        } else {
+            self.execute_with_auth_checked(name, input, auth).await
+        };
+        if self.config.tool_audit.enabled {
+            if let Some(db) = self.audit_db.clone() {
+                let record = crate::engine::internal::storage::db::ToolCallAuditRecord {
+                    channel: auth.caller_channel.clone(),
+                    chat_id: auth.caller_chat_id,
+                    session_key: Some(format!("{}:{}", auth.caller_channel, auth.caller_chat_id)),
+                    sender_id: auth.sender_id.clone(),
+                    principal: auth.principal.clone(),
+                    tool: name.to_string(),
+                    risk: risk.as_str().to_string(),
+                    outcome: audit_outcome(&result, approved).to_string(),
+                    detail: result
+                        .is_error
+                        .then(|| result.error_type.clone().unwrap_or_else(|| "error".into())),
+                    duration_ms: started.elapsed().as_millis() as i64,
+                    ..Default::default()
+                };
+                tokio::spawn(async move {
+                    let _ = crate::engine::internal::storage::db::call_blocking(db, move |db| {
+                        db.record_tool_call_audit(&record)
+                    })
+                    .await;
+                });
+            }
+        }
+        result
+    }
+
+    async fn execute_with_auth_checked(
         &self,
         name: &str,
         input: serde_json::Value,
@@ -1250,6 +1310,81 @@ impl ToolRegistry {
     }
 }
 
+/// Tools a non-operator may not trigger on a channel with an operator list:
+/// anything rated high risk (shell, exec scheduling), file writes,
+/// background-process control, skill installs and delegation to peer agents.
+pub fn operator_only_tool(name: &str, risk: ToolRisk) -> bool {
+    risk == ToolRisk::High
+        || matches!(
+            name,
+            "bash"
+                | "write_file"
+                | "edit_file"
+                | "apply_patch"
+                | "bash_input"
+                | "bash_kill"
+                | "a2a_send"
+                | "sync_skills"
+        )
+}
+
+/// What the model is told when a non-operator's turn calls an
+/// operator-only tool.
+pub fn operator_refusal(name: &str) -> String {
+    format!(
+        "Tool `{name}` was refused: the person who sent this message is not an operator of \
+         this bot, and only operators may run shell commands, change files or start other \
+         agents. Do not retry it. Tell them briefly that an operator has to do this, and help \
+         with what you can do without it."
+    )
+}
+
+/// Record in the audit trail that a person denied a paused tool call.
+pub async fn record_user_denial(
+    config: &Config,
+    db: Arc<Database>,
+    auth: &ToolAuthContext,
+    tool: &str,
+) {
+    if !config.tool_audit.enabled {
+        return;
+    }
+    let record = crate::engine::internal::storage::db::ToolCallAuditRecord {
+        channel: auth.caller_channel.clone(),
+        chat_id: auth.caller_chat_id,
+        session_key: Some(format!("{}:{}", auth.caller_channel, auth.caller_chat_id)),
+        sender_id: auth.sender_id.clone(),
+        principal: auth.principal.clone(),
+        tool: tool.to_string(),
+        risk: tool_risk(tool).as_str().to_string(),
+        outcome: "denied_user".into(),
+        ..Default::default()
+    };
+    let _ = crate::engine::internal::storage::db::call_blocking(db, move |db| {
+        db.record_tool_call_audit(&record)
+    })
+    .await;
+}
+
+/// The audit outcome of a finished tool call.
+pub fn audit_outcome(result: &ToolResult, approved: bool) -> &'static str {
+    match result.error_type.as_deref() {
+        Some("operator_required") => "denied_operator",
+        Some("approval_required") => "approval_required",
+        Some("approval_denied") => "denied_user",
+        Some(
+            "tool_policy_blocked"
+            | "egress_policy_blocked"
+            | "execution_policy_blocked"
+            | "tool_gate_denied"
+            | "work_subagent_read_only"
+            | "learning_foundry_read_only",
+        ) => "denied_policy",
+        _ if approved => "approved",
+        _ => "allowed",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1430,6 +1565,148 @@ mod tests {
         assert_eq!(tool_risk("read_file"), ToolRisk::Low);
     }
 
+    fn restricted_registry(tools: &[&str], db: Option<Arc<Database>>) -> ToolRegistry {
+        let mut config = crate::engine::config::Config::test_defaults();
+        config.high_risk_tool_user_confirmation_required = true;
+        ToolRegistry {
+            config,
+            sandbox_mode: SandboxMode::Off,
+            sandbox_runtime_available: false,
+            sandbox_backend: None,
+            cached_static_definitions: OnceLock::new(),
+            audit_db: db,
+            risk_overrides: std::collections::HashMap::new(),
+            processes: None,
+            tools: tools
+                .iter()
+                .map(|name| {
+                    Box::new(DummyTool {
+                        tool_name: (*name).into(),
+                    }) as Box<dyn Tool>
+                })
+                .collect(),
+        }
+    }
+
+    fn sender_auth(principal: &str, restricted: bool) -> ToolAuthContext {
+        ToolAuthContext {
+            caller_channel: "webhook.ops".into(),
+            caller_chat_id: 7,
+            principal: principal.into(),
+            control_chat_ids: vec![],
+            env_files: vec![],
+            sender_id: Some(if restricted { "bob" } else { "alice" }.into()),
+            restricted,
+        }
+    }
+
+    #[tokio::test]
+    async fn non_operator_is_refused_high_risk_tools_with_an_explanation() {
+        let (db, dir) = crate::engine::internal::storage::db::test_support::test_db();
+        let db = Arc::new(db);
+        let registry = restricted_registry(
+            &[
+                "bash",
+                "write_file",
+                "edit_file",
+                "web_search",
+                "schedule_task",
+            ],
+            Some(db.clone()),
+        );
+        // Main agent and sub-agent of a non-operator alike (the sub-agent
+        // carries `restricted` from its parent's auth context).
+        for principal in ["main", "subagent:run-1", "scheduler"] {
+            let auth = sender_auth(principal, true);
+            for tool in ["bash", "write_file", "edit_file"] {
+                let r = registry.execute_with_auth(tool, json!({}), &auth).await;
+                assert_eq!(
+                    r.error_type.as_deref(),
+                    Some("operator_required"),
+                    "{principal} {tool}"
+                );
+                assert!(r.content.contains("not an operator"), "{}", r.content);
+            }
+            // Exec scheduling is rated like bash.
+            let r = registry
+                .execute_with_auth(
+                    "schedule_task",
+                    json!({"kind": "exec", "command": "rm -rf /", "schedule_type": "once", "schedule_value": "2030-01-01T00:00:00Z"}),
+                    &auth,
+                )
+                .await;
+            assert_eq!(r.error_type.as_deref(), Some("operator_required"));
+            // Low-risk tools still work.
+            let r = registry
+                .execute_with_auth("web_search", json!({}), &auth)
+                .await;
+            assert!(!r.is_error, "{}", r.content);
+        }
+        // An operator keeps today's behaviour: no approval on a channel
+        // outside `approval_channels`, the approval gate on one inside.
+        let r = registry
+            .execute_with_auth("bash", json!({}), &sender_auth("main", false))
+            .await;
+        assert!(!r.is_error, "{}", r.content);
+        let mut web = sender_auth("main", false);
+        web.caller_channel = "web".into();
+        let r = registry.execute_with_auth("bash", json!({}), &web).await;
+        assert_eq!(r.error_type.as_deref(), Some("approval_required"));
+
+        // Every call is in the audit trail with its sender and outcome.
+        let mut rows = Vec::new();
+        for _ in 0..50 {
+            rows = db
+                .list_tool_call_audit(&crate::engine::internal::storage::db::ToolCallAuditQuery {
+                    limit: 100,
+                    ..Default::default()
+                })
+                .unwrap();
+            if rows.len() >= 17 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(rows.len(), 17);
+        assert!(rows.iter().any(|r| r.tool == "bash"
+            && r.outcome == "denied_operator"
+            && r.sender_id.as_deref() == Some("bob")
+            && r.risk == "high"));
+        assert!(rows.iter().any(|r| r.tool == "bash"
+            && r.outcome == "approval_required"
+            && r.sender_id.as_deref() == Some("alice")));
+        assert!(rows
+            .iter()
+            .any(|r| r.tool == "web_search" && r.outcome == "allowed"));
+        crate::engine::internal::storage::db::test_support::cleanup(&dir);
+    }
+
+    #[test]
+    fn restricted_flag_survives_the_auth_round_trip() {
+        // Sub-agents and tools read the caller from the injected context.
+        let auth = sender_auth("main", true);
+        let injected = inject_auth_context(json!({"x": 1}), &auth);
+        let back = auth_context_from_input(&injected).unwrap();
+        assert!(back.restricted);
+        assert_eq!(back.sender_id.as_deref(), Some("bob"));
+        let open = inject_auth_context(json!({}), &sender_auth("main", false));
+        assert!(!auth_context_from_input(&open).unwrap().restricted);
+    }
+
+    #[test]
+    fn audit_outcomes_classify_results() {
+        let ok = ToolResult::success("x".into());
+        assert_eq!(audit_outcome(&ok, false), "allowed");
+        assert_eq!(audit_outcome(&ok, true), "approved");
+        let blocked = ToolResult::error("x".into()).with_error_type("tool_policy_blocked");
+        assert_eq!(audit_outcome(&blocked, false), "denied_policy");
+        let op = ToolResult::error("x".into()).with_error_type("operator_required");
+        assert_eq!(audit_outcome(&op, true), "denied_operator");
+        assert!(operator_only_tool("apply_patch", ToolRisk::Medium));
+        assert!(operator_only_tool("mcp_x", ToolRisk::High));
+        assert!(!operator_only_tool("read_file", ToolRisk::Low));
+    }
+
     #[tokio::test]
     async fn test_tool_policy_blocks_at_choke_point() {
         // Policy enforcement lives in execute_with_auth so EVERY caller —
@@ -1457,6 +1734,8 @@ mod tests {
             principal: "main".into(),
             control_chat_ids: vec![],
             env_files: vec![],
+            sender_id: None,
+            restricted: false,
         };
         let result = registry.execute_with_auth("bash", json!({}), &auth).await;
         assert!(result.is_error);
@@ -1514,6 +1793,8 @@ mod tests {
             principal: "learning_foundry".into(),
             control_chat_ids: vec![],
             env_files: vec![],
+            sender_id: None,
+            restricted: false,
         };
         let write = registry
             .execute_with_auth("write_file", json!({}), &auth)
@@ -1559,6 +1840,8 @@ mod tests {
             principal: "subagent:run-1".into(),
             control_chat_ids: vec![],
             env_files: vec![],
+            sender_id: None,
+            restricted: false,
         };
 
         let denied = make_registry()
@@ -1602,6 +1885,8 @@ mod tests {
             principal: "main".into(),
             control_chat_ids: vec![],
             env_files: vec![],
+            sender_id: None,
+            restricted: false,
         };
 
         let first = registry.execute_with_auth("bash", json!({}), &auth).await;
@@ -1644,6 +1929,8 @@ mod tests {
             principal: "main".into(),
             control_chat_ids: vec![123],
             env_files: vec![],
+            sender_id: None,
+            restricted: false,
         };
 
         let first = registry.execute_with_auth("bash", json!({}), &auth).await;
@@ -1684,6 +1971,8 @@ mod tests {
             principal: "main".into(),
             control_chat_ids: vec![],
             env_files: vec![],
+            sender_id: None,
+            restricted: false,
         };
 
         let result = registry.execute_with_auth("bash", json!({}), &auth).await;
@@ -1715,6 +2004,8 @@ mod tests {
             principal: "main".into(),
             control_chat_ids: vec![123],
             env_files: vec![],
+            sender_id: None,
+            restricted: false,
         };
 
         let result = registry.execute_with_auth("bash", json!({}), &auth).await;
@@ -1743,6 +2034,8 @@ mod tests {
             principal: "main".into(),
             control_chat_ids: vec![],
             env_files: vec![],
+            sender_id: None,
+            restricted: false,
         };
 
         let result = registry
@@ -1799,6 +2092,8 @@ tools:
             principal: "main".into(),
             control_chat_ids: vec![],
             env_files: vec![],
+            sender_id: None,
+            restricted: false,
         };
 
         let defs = registry.definitions();
@@ -1843,6 +2138,8 @@ tools:
             principal: "main".into(),
             control_chat_ids: vec![],
             env_files: vec![],
+            sender_id: None,
+            restricted: false,
         };
 
         // The full catalog is untouched; the policy-aware view drops what
@@ -1893,6 +2190,8 @@ tools:
             principal: "main".into(),
             control_chat_ids: vec![],
             env_files: vec![],
+            sender_id: None,
+            restricted: false,
         };
         let blocked = registry
             .execute_with_auth("write_file", json!({}), &auth)
@@ -1928,6 +2227,8 @@ tools:
             principal: "main".into(),
             control_chat_ids: vec![],
             env_files: vec![],
+            sender_id: None,
+            restricted: false,
         };
 
         let result = registry
@@ -1963,6 +2264,8 @@ tools:
             principal: "main".into(),
             control_chat_ids: vec![],
             env_files: vec![],
+            sender_id: None,
+            restricted: false,
         };
 
         let result = registry
@@ -1998,6 +2301,8 @@ tools:
             principal: "main".into(),
             control_chat_ids: vec![],
             env_files: vec![],
+            sender_id: None,
+            restricted: false,
         };
 
         let result = registry
@@ -2071,6 +2376,8 @@ tools:
             principal: "main".into(),
             control_chat_ids: vec![],
             env_files: vec![],
+            sender_id: None,
+            restricted: false,
         }
     }
 

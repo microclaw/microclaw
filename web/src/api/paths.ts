@@ -66,6 +66,11 @@ export const paths = {
 
   // --- usage ----------------------------------------------------------------
   usage: (sessionKey: string) => `${API_PREFIX}/usage${q({ session_key: sessionKey })}`,
+  usageSummary: (sessionKey?: string) => `${API_PREFIX}/usage/summary${q({ session_key: sessionKey })}`,
+
+  // --- audit ----------------------------------------------------------------
+  auditToolCalls: (filter: { sender?: string; tool?: string; outcome?: string; before_id?: number; limit?: number } = {}) =>
+    `${API_PREFIX}/audit/tool-calls${q(filter)}`,
 } as const
 
 // Static assets served next to the bundle (not part of the versioned API).

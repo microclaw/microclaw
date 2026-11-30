@@ -318,6 +318,8 @@ pub(crate) async fn send_and_store_response_with_events(
         chat_id,
         chat_type: "web",
     };
+    let usage_watermark =
+        microclaw::engine::budget::usage_watermark(state.app_state.db.clone()).await;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
     let saw_send_message_tool = Arc::new(AtomicBool::new(false));
     let saw_send_message_tool_forward = saw_send_message_tool.clone();
@@ -375,10 +377,27 @@ pub(crate) async fn send_and_store_response_with_events(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
     }
 
+    // Usage footer (`usage_footer` / `channels.web.usage_footer`): the web
+    // console renders it under the reply instead of in the text.
+    let usage = microclaw::engine::budget::turn_footer(
+        &state.app_state.config,
+        state.app_state.db.clone(),
+        "web",
+        chat_id,
+        usage_watermark,
+    )
+    .await
+    .map(|(footer, totals)| {
+        let mut value = totals.to_json();
+        value["footer"] = json!(footer);
+        value
+    });
+
     Ok(Json(json!({
         "ok": true,
         "session_key": session_key,
         "chat_id": chat_id,
         "response": response,
+        "usage": usage,
     })))
 }

@@ -432,6 +432,13 @@ async fn execute_single_tool(
                 }
                 Some(ApprovalDecision::Deny) => {
                     info!("Tool '{}' denied in-run", name);
+                    crate::engine::tools::record_user_denial(
+                        &state.config,
+                        state.db.clone(),
+                        &ctx.tool_auth,
+                        name,
+                    )
+                    .await;
                     result = ToolResult::error(format!(
                         "The user denied this {name} call; it was not executed. Do not retry it \
                          unchanged. Continue without it, or explain what you need and why."

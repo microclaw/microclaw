@@ -7,7 +7,7 @@
 
 use super::*;
 
-pub(crate) const SCHEMA_VERSION_CURRENT: i64 = 45;
+pub(crate) const SCHEMA_VERSION_CURRENT: i64 = 46;
 
 /// Oldest schema this binary upgrades from: the one MicroClaw 0.31.0 shipped.
 /// An older data directory must be opened by 0.31.0 first (see
@@ -18,11 +18,18 @@ pub(crate) const SCHEMA_VERSION_BASELINE: i64 = 44;
 pub(crate) const SCHEMA_BASELINE_RELEASE: &str = "0.31.0";
 
 /// One line per schema version after the baseline, for `upgrade --dry-run`.
-pub(crate) const MIGRATION_NOTES: &[(i64, &str)] = &[(
-    45,
-    "scheduled tasks: task kind (agent/exec), per-run status, delivery status, \
-     token counts and failure-notice counters",
-)];
+pub(crate) const MIGRATION_NOTES: &[(i64, &str)] = &[
+    (
+        45,
+        "scheduled tasks: task kind (agent/exec), per-run status, delivery status, \
+         token counts and failure-notice counters",
+    ),
+    (
+        46,
+        "usage and audit (1.1): cached-token counts on LLM usage rows, who created \
+         each scheduled task, and the per-tool-call audit table",
+    ),
+];
 
 pub(crate) fn table_has_column(
     conn: &Connection,
@@ -1843,6 +1850,56 @@ pub(crate) fn apply_schema_migrations(conn: &Connection) -> Result<(), MicroClaw
         )?;
         set_schema_version(conn, 45)?;
         version = 45;
+    }
+    // v46 (1.1 usage + audit): cached prompt tokens per LLM request (usage
+    // footer and cost), the sender that created a scheduled task (per-sender
+    // tool policy for unattended runs) and one row per tool call.
+    if version < 46 {
+        for (table, column, ddl) in [
+            (
+                "llm_usage_logs",
+                "cache_read_tokens",
+                "ALTER TABLE llm_usage_logs ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "scheduled_tasks",
+                "created_by",
+                "ALTER TABLE scheduled_tasks ADD COLUMN created_by TEXT",
+            ),
+            (
+                "scheduled_tasks",
+                "created_by_operator",
+                "ALTER TABLE scheduled_tasks ADD COLUMN created_by_operator INTEGER",
+            ),
+        ] {
+            if !table_has_column(conn, table, column)? {
+                conn.execute(ddl, [])?;
+            }
+        }
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS tool_call_audit (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                chat_id INTEGER NOT NULL,
+                session_key TEXT,
+                sender_id TEXT,
+                principal TEXT NOT NULL,
+                tool TEXT NOT NULL,
+                risk TEXT NOT NULL,
+                outcome TEXT NOT NULL,
+                detail TEXT,
+                duration_ms INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE INDEX IF NOT EXISTS idx_tool_call_audit_created
+                ON tool_call_audit(created_at);
+             CREATE INDEX IF NOT EXISTS idx_tool_call_audit_sender
+                ON tool_call_audit(sender_id, created_at);
+             CREATE INDEX IF NOT EXISTS idx_tool_call_audit_tool
+                ON tool_call_audit(tool, created_at);",
+        )?;
+        set_schema_version(conn, 46)?;
+        version = 46;
     }
     if version != SCHEMA_VERSION_CURRENT {
         set_schema_version(conn, SCHEMA_VERSION_CURRENT)?;

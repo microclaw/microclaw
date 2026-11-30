@@ -290,6 +290,13 @@ pub struct ToolAuthContext {
     pub principal: String,
     pub control_chat_ids: Vec<i64>,
     pub env_files: Vec<String>,
+    /// Platform sender whose message started the turn, when known. Carried
+    /// into sub-agents so the audit trail and the per-sender tool policy
+    /// follow delegated work.
+    pub sender_id: Option<String>,
+    /// The sender is not an operator of a channel that has an operator
+    /// list: high-risk tools are refused (`operators`).
+    pub restricted: bool,
 }
 
 impl ToolAuthContext {
@@ -337,6 +344,14 @@ pub fn auth_context_from_input(input: &serde_json::Value) -> Option<ToolAuthCont
         principal,
         control_chat_ids,
         env_files,
+        sender_id: ctx
+            .get("sender_id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        restricted: ctx
+            .get("restricted")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
     })
 }
 
@@ -365,6 +380,12 @@ pub fn inject_auth_context(input: serde_json::Value, auth: &ToolAuthContext) -> 
     });
     if !auth.env_files.is_empty() {
         auth_val["env_files"] = json!(auth.env_files);
+    }
+    if let Some(sender) = &auth.sender_id {
+        auth_val["sender_id"] = json!(sender);
+    }
+    if auth.restricted {
+        auth_val["restricted"] = json!(true);
     }
     obj.insert(AUTH_CONTEXT_KEY.to_string(), auth_val);
     serde_json::Value::Object(obj)
@@ -625,6 +646,8 @@ mod tests {
             principal: "main".into(),
             control_chat_ids: Vec::new(),
             env_files: Vec::new(),
+            sender_id: None,
+            restricted: false,
         };
         let policy = ApprovalPolicy::new(["discord"]);
         assert!(policy.requires_approval(ToolRisk::High, &auth("discord")));
@@ -644,6 +667,8 @@ mod tests {
             principal: "main".into(),
             control_chat_ids: Vec::new(),
             env_files: Vec::new(),
+            sender_id: None,
+            restricted: false,
         };
 
         assert!(require_high_risk_approval("bash", &auth("web"), &json!({})).is_some());

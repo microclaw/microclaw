@@ -7,6 +7,7 @@ POST /api/v1/a2a/message
 GET /api/v1/approvals
 POST /api/v1/approvals/:id
 GET /api/v1/audit
+GET /api/v1/audit/tool-calls
 GET /api/v1/auth/api_keys
 POST /api/v1/auth/api_keys
 DELETE /api/v1/auth/api_keys/:id
@@ -67,6 +68,7 @@ PATCH /api/v1/tasks/:id
 POST /api/v1/tasks/:id/:action
 GET /api/v1/tasks/:id/runs
 GET /api/v1/usage
+GET /api/v1/usage/summary
 GET /assets/*file
 GET /favicon.ico
 GET /health

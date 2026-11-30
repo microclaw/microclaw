@@ -1164,10 +1164,79 @@ impl Database {
     }
 }
 
+/// Who created a scheduled task, for the per-sender tool policy of its
+/// unattended runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskCreator {
+    /// Platform sender id, when the task came from a chat message.
+    pub sender_id: Option<String>,
+    /// `Some(false)`: created by a non-operator, so its runs may not use
+    /// high-risk tools. `None`: unknown (created before 1.1, or by the
+    /// operator console).
+    pub operator: Option<bool>,
+}
+
+impl Database {
+    /// Record who created a task (see [`TaskCreator`]).
+    pub fn set_task_creator(
+        &self,
+        task_id: i64,
+        creator: &TaskCreator,
+    ) -> Result<(), MicroClawError> {
+        let conn = self.lock_conn();
+        conn.execute(
+            "UPDATE scheduled_tasks SET created_by = ?2, created_by_operator = ?3 WHERE id = ?1",
+            params![task_id, creator.sender_id, creator.operator.map(i64::from)],
+        )?;
+        Ok(())
+    }
+
+    /// Who created a task; the default (all unknown) when nothing was
+    /// recorded or the task does not exist.
+    pub fn get_task_creator(&self, task_id: i64) -> Result<TaskCreator, MicroClawError> {
+        let conn = self.lock_conn();
+        let row = conn
+            .query_row(
+                "SELECT created_by, created_by_operator FROM scheduled_tasks WHERE id = ?1",
+                params![task_id],
+                |row| {
+                    Ok(TaskCreator {
+                        sender_id: row.get::<_, Option<String>>(0)?,
+                        operator: row.get::<_, Option<i64>>(1)?.map(|v| v != 0),
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row.unwrap_or_default())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::engine::internal::storage::db::test_support::*;
+
+    #[test]
+    fn task_creator_round_trips() {
+        let (db, dir) = test_db();
+        let id = db
+            .create_scheduled_task(
+                1,
+                "p",
+                "once",
+                "2030-01-01T00:00:00Z",
+                "2030-01-01T00:00:00Z",
+            )
+            .unwrap();
+        assert_eq!(db.get_task_creator(id).unwrap(), TaskCreator::default());
+        let creator = TaskCreator {
+            sender_id: Some("u-2".into()),
+            operator: Some(false),
+        };
+        db.set_task_creator(id, &creator).unwrap();
+        assert_eq!(db.get_task_creator(id).unwrap(), creator);
+        cleanup(&dir);
+    }
 
     #[test]
     fn test_create_and_get_scheduled_task() {
