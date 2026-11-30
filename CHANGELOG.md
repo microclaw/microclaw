@@ -119,6 +119,15 @@ library API, `/api/v1` and the config format only grew. Upgrading from
   (`MICROCLAW_MATRIX_AGENT_CACHE_MIN_RATIO`); `prompt_cache` keeps 50%. The
   detail lists every turn tried.
 
+### Fixed
+
+- A message whose sender record could not be written was reported as a duplicate and dropped without a reply; it is now answered and the failure logged.
+- A new memory whose owner cannot be recorded is archived instead of staying visible to every member of a shared chat.
+- `/memory` no longer prints raw database errors into the chat.
+- Slack: replies are converted to Slack `mrkdwn` (bold, links, headings, bullets), and code fences no longer show their language tag as a code line.
+- The progress message of a turn that stops for a tool approval reads "Waiting for your approval below." instead of "Done".
+- The offline replay eval reads files written by Windows PowerShell (UTF-16).
+
 ## 1.0.0 - 2026-11-29
 
 The first stable release, and the one planned break from 0.31.0 (0.32.0 was

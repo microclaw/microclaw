@@ -384,11 +384,78 @@ fn should_skip_slack_message_subtype(subtype: Option<&str>) -> bool {
 /// Longest message text sent in one `chat.postMessage`.
 const SLACK_MAX_LEN: usize = 4000;
 
+/// Converts the model's Markdown to Slack `mrkdwn`: Slack shows a fence's
+/// language tag as a code line and `**bold**`, `[text](url)` and `# heading`
+/// literally. Code (fenced and inline) is left untouched.
+fn to_slack_mrkdwn(text: &str) -> String {
+    static INLINE: OnceLock<[(regex::Regex, &'static str); 4]> = OnceLock::new();
+    let inline = INLINE.get_or_init(|| {
+        [
+            (
+                regex::Regex::new(r"\[([^\]\n]+)\]\((https?://[^)\s]+)\)").unwrap(),
+                "<$2|$1>",
+            ),
+            (regex::Regex::new(r"\*\*([^*\n]+?)\*\*").unwrap(), "*$1*"),
+            (regex::Regex::new(r"__([^_\n]+?)__").unwrap(), "*$1*"),
+            (regex::Regex::new(r"~~([^~\n]+?)~~").unwrap(), "~$1~"),
+        ]
+    });
+    static HEADING: OnceLock<regex::Regex> = OnceLock::new();
+    let heading = HEADING.get_or_init(|| regex::Regex::new(r"^#{1,6}\s+(.+?)\s*#*\s*$").unwrap());
+
+    let convert_prose = |segment: &str| -> String {
+        let mut out = segment.to_string();
+        for (re, rep) in inline.iter() {
+            out = re.replace_all(&out, *rep).into_owned();
+        }
+        out
+    };
+
+    let mut out = Vec::new();
+    let mut in_fence = false;
+    for line in text.split('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            // Slack has no language tags: keep only the fence.
+            let indent = &line[..line.len() - trimmed.len()];
+            out.push(format!("{indent}```"));
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            out.push(line.to_string());
+            continue;
+        }
+        let line = match heading.captures(line) {
+            Some(c) => format!("**{}**", c[1].trim_matches('*')),
+            None => line.to_string(),
+        };
+        let line = match line.strip_prefix("* ").or_else(|| line.strip_prefix("- ")) {
+            Some(rest) => format!("• {rest}"),
+            None => line,
+        };
+        // Leave inline code spans (odd segments between backticks) as they are.
+        let converted: Vec<String> = line
+            .split('`')
+            .enumerate()
+            .map(|(i, part)| {
+                if i % 2 == 0 {
+                    convert_prose(part)
+                } else {
+                    part.to_string()
+                }
+            })
+            .collect();
+        out.push(converted.join("`"));
+    }
+    out.join("\n")
+}
+
 /// `chat.postMessage` body; a blank `thread_ts` posts to the channel.
 fn message_body(channel: &str, thread_ts: Option<&str>, text: &str) -> serde_json::Value {
     let mut body = serde_json::json!({
         "channel": channel,
-        "text": text,
+        "text": to_slack_mrkdwn(text),
     });
     if let Some(thread_ts) = normalize_slack_thread_ts(thread_ts) {
         body["thread_ts"] = serde_json::Value::String(thread_ts.to_string());
@@ -401,7 +468,7 @@ fn update_body(channel: &str, ts: &str, text: &str) -> serde_json::Value {
     serde_json::json!({
         "channel": channel,
         "ts": ts,
-        "text": text,
+        "text": to_slack_mrkdwn(text),
     })
 }
 
@@ -443,7 +510,7 @@ fn buttons_body(
         .collect();
     let mut body = message_body(channel, thread_ts, text);
     body["blocks"] = serde_json::json!([
-        {"type": "section", "text": {"type": "mrkdwn", "text": text}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": to_slack_mrkdwn(text)}},
         {"type": "actions", "elements": elements},
     ]);
     body
@@ -1417,6 +1484,16 @@ pub(crate) fn contract_inbound(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn markdown_becomes_slack_mrkdwn_and_code_is_untouched() {
+        let md = "# Plan\n**bold** and [docs](https://example.com) ~~old~~\n- item `**raw**`\n```rust\nlet x = **y**;\n```";
+        assert_eq!(
+            super::to_slack_mrkdwn(md),
+            "*Plan*\n*bold* and <https://example.com|docs> ~old~\n• item `**raw**`\n```\nlet x = **y**;\n```"
+        );
+        assert_eq!(super::to_slack_mrkdwn("hi"), "hi");
+    }
+
     use super::*;
     use crate::channels::inbound::{approval_buttons, parse_approval_button_id};
 

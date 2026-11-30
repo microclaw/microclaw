@@ -123,6 +123,12 @@ pub fn progress_done_text() -> &'static str {
     "✅ Done — reply below."
 }
 
+/// Terminal text when the turn stopped to ask for a tool approval: the work
+/// is not done, it waits for the answer below.
+pub fn progress_awaiting_approval_text() -> &'static str {
+    "⏸ Waiting for your approval below."
+}
+
 /// Optional behaviors layered on the tap. `Default` is a bare pass-through.
 #[derive(Default)]
 pub struct TapOptions {
@@ -274,7 +280,12 @@ impl EventTap {
             }
             if emitted {
                 if let Some((_, emit)) = progress.as_ref() {
-                    emit(progress_done_text().to_string(), true).await;
+                    let text = if result.approval_requested {
+                        progress_awaiting_approval_text()
+                    } else {
+                        progress_done_text()
+                    };
+                    emit(text.to_string(), true).await;
                 }
             }
             result
@@ -512,6 +523,39 @@ mod tests {
         let (text, terminal) = last.lock().unwrap().clone();
         assert!(terminal);
         assert_eq!(text, progress_done_text());
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_stops_for_approval_does_not_say_done() {
+        use std::sync::Mutex;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let last: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+        let last_in = last.clone();
+        let emit: ProgressEmit = Box::new(move |text, _terminal| {
+            let last = last_in.clone();
+            Box::pin(async move {
+                *last.lock().unwrap() = text;
+            })
+        });
+        let cfg = ProgressConfig {
+            min_turn_secs: 0,
+            interval_secs: 3600,
+        };
+        let mut tap = EventTap::spawn_with_progress(rx, None, Some((cfg, emit)));
+        tx.send(AgentEvent::Iteration { iteration: 1 }).unwrap();
+        tx.send(AgentEvent::ApprovalRequired {
+            approval_id: "a1".into(),
+            tool: "bash".into(),
+            preview: None,
+            options: Vec::new(),
+            advisory: Default::default(),
+        })
+        .unwrap();
+        drop(tx);
+        while tap.replay_rx.recv().await.is_some() {}
+        let result = tap.join.await.unwrap();
+        assert!(result.approval_requested);
+        assert_eq!(*last.lock().unwrap(), progress_awaiting_approval_text());
     }
 
     #[tokio::test]
