@@ -984,7 +984,11 @@ async fn load_session_messages(state: &AppState, chat_id: i64) -> Option<Vec<Mes
         .ok()??;
     let (json, _updated_at) = loaded;
     match serde_json::from_str::<Vec<Message>>(&json) {
-        Ok(msgs) => Some(msgs),
+        // Frozen turn-context blocks inline ranked skill bodies; they are not
+        // evidence that a skill was used.
+        Ok(msgs) => Some(crate::engine::turn_context::strip_turn_context_messages(
+            &msgs,
+        )),
         Err(e) => {
             warn!(
                 chat_id,

@@ -517,7 +517,10 @@ pub fn truncate_chars(text: &str, max: usize) -> String {
 pub fn render_for_summary(messages: &[Message]) -> String {
     let calls = tool_calls_by_id(messages);
     let mut out = String::new();
-    for message in messages {
+    // Frozen `<turn_context>` blocks (clock, ranked skills, recalled
+    // memories) are runtime context, not conversation: leave them out.
+    let messages = crate::engine::turn_context::strip_turn_context_messages(messages);
+    for message in &messages {
         if is_summary_message(message) {
             continue;
         }
@@ -704,6 +707,7 @@ pub fn recent_user_requests(messages: &[Message], budget_tokens: usize) -> Vec<S
         if message.role != "user" || is_summary_message(message) {
             continue;
         }
+        let message = crate::engine::turn_context::strip_turn_context_message(message);
         let text = match &message.content {
             MessageContent::Text(text) => text.clone(),
             MessageContent::Blocks(blocks) => blocks
