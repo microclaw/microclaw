@@ -9,6 +9,7 @@ import { PasswordFields } from '../auth/auth-screens'
 import type { AuthState } from '../auth/use-auth'
 import type { ThemeMode } from '../lib/theme'
 import { ApiKeysCard } from '../system/api-keys'
+import { MemorySection } from '../system/memory-section'
 import { PairedDevicesCard } from '../system/paired-devices'
 import { ReadonlySettings } from '../system/readonly-settings'
 import { StatusCard } from '../system/status-card'
@@ -138,6 +139,7 @@ export function SystemPage({ auth, version, sessionKey, hasSession }: {
         <PairedDevicesCard />
         <ApiKeysCard />
         <UsageCard sessionKey={sessionKey} hasSession={hasSession} />
+        <MemorySection />
         <ReadonlySettings
           config={config}
           path={configPath}
