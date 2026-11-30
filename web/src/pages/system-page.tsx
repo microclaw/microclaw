@@ -24,42 +24,6 @@ const THEME_OPTIONS: { value: ThemeMode; label: string }[] = [
   { value: 'dark', label: 'Dark' },
 ]
 
-function UsageCard({ sessionKey, hasSession }: { sessionKey: string; hasSession: boolean }) {
-  const [usage, setUsage] = useState<UsageResponse | null>(null)
-  const [error, setError] = useState('')
-
-  const load = useCallback(async () => {
-    if (!hasSession) return
-    try {
-      setUsage(await api<UsageResponse>(paths.usage(sessionKey)))
-      setError('')
-    } catch (err) {
-      setError(errorText(err))
-    }
-  }, [hasSession, sessionKey])
-
-  useEffect(() => {
-    void load()
-  }, [load])
-
-  const memory = usage?.memory_observability
-  return (
-    <Card
-      title="Usage"
-      description={<>Current chat session: <code>{sessionKey}</code></>}
-      actions={<Button small onClick={() => void load()} disabled={!hasSession}>Refresh</Button>}
-      testId="usage"
-    >
-      {!hasSession ? <p className="muted">No usage yet. Send a message in this session first.</p> : null}
-      {error ? <Notice tone="danger">{error}</Notice> : null}
-      {memory ? (
-        <KeyValues rows={[['Memories', `${memory.active ?? 0} active · ${memory.archived ?? 0} archived · ${memory.total ?? 0} total`]]} />
-      ) : null}
-      {usage?.report ? <pre className="report">{usage.report.trim()}</pre> : null}
-    </Card>
-  )
-}
-
 export function SystemPage({ auth, version, sessionKey, hasSession }: {
   auth: AuthState
   version: string
@@ -140,7 +104,6 @@ export function SystemPage({ auth, version, sessionKey, hasSession }: {
 
         <PairedDevicesCard />
         <ApiKeysCard />
-        <UsageCard sessionKey={sessionKey} hasSession={hasSession} />
         <UsageBudgetCard sessionKey={hasSession ? sessionKey : undefined} />
         <ActivityCard />
         <MemorySection />

@@ -152,9 +152,11 @@ export function useChat(authenticated: boolean, onUnauthorized: (message?: strin
         const loaded = await loadSessions()
         if (cancelled) return
         const preferred = readSessionFromUrl()
+        // Open the newest Web session: sessions from other channels are
+        // read-only here, so landing in one leaves nothing to type into.
         const initial = preferred && loaded.some((item) => item.session_key === preferred)
           ? preferred
-          : pickLatestSessionKey(loaded)
+          : pickLatestSessionKey(loaded.filter((item) => item.chat_type === 'web'))
         await openSession(initial, loaded.some((item) => item.session_key === initial))
       } catch (err) {
         if (!cancelled && !guard(err)) setError(errorText(err))

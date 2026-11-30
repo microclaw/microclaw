@@ -20,6 +20,11 @@ test('signs in with the default password and can skip changing it', async ({ pag
 
   await expect(page.getByPlaceholder(COMPOSER_PLACEHOLDER)).toBeVisible()
   await expect(page.getByRole('navigation', { name: 'Pages' }).getByRole('link')).toHaveCount(4)
+
+  // Skipping is remembered in this browser: a reload does not ask again.
+  await page.reload()
+  await expect(page.getByPlaceholder(COMPOSER_PLACEHOLDER)).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'Change the default password' })).toBeHidden()
   expect(errors.pageErrors).toEqual([])
 })
 
