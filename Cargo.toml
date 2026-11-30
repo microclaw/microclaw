@@ -79,24 +79,18 @@ rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-glob = "0.3"
 regex = "1"
-thiserror = "2"
 anyhow = "1"
 async-trait = "0.1"
 agent-client-protocol = "0.10.4"
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 serde_yaml = "0.9"
-cron = "0.15"
 urlencoding = "2"
 base64 = "0.22"
 aes = "0.8"
 ecb = { version = "0.1", features = ["alloc"] }
 chrono-tz = "0.10"
-iana-time-zone = "0.1"
-zip = { version = "9", default-features = false, features = ["deflate"] }
 sha2 = "0.10"
 md5 = "0.7"
 axum = { version = "0.7", features = ["ws"] }
@@ -110,25 +104,10 @@ tokio-util = { version = "0.7", features = ["compat"] }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 argon2 = "0.5"
-opentelemetry-proto = { version = "0.28", features = ["gen-tonic-messages"] }
-opentelemetry-semantic-conventions = { version = "0.30", features = ["semconv_experimental"] }
-prost = "0.13"
 clap = { version = "4.6", features = ["derive"] }
 http = "1"
-rmcp = { version = "3.9", features = [
-    "client",
-    "transport-child-process",
-    "transport-streamable-http-client-reqwest",
-] }
 shellexpand = "3.1.2"
 qrcode = "0.14"
-
-pulldown-cmark = { version = "0.12", default-features = false }
-# Typst typesetting backend for render_pdf: handles layout, CJK, and font
-# subsetting (so CJK PDFs stay small instead of embedding a whole ~23MB font).
-typst = "0.15"
-typst-pdf = "0.15"
-typst-layout = "0.15"
 
 [dev-dependencies]
 microclaw = { version = "=1.1.0", path = "crates/microclaw", default-features = false, features = ["test-support"] }

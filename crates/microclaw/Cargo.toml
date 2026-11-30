@@ -85,8 +85,6 @@ engine = [
     "dep:shellexpand",
     "dep:serde_ignored",
     "dep:http",
-    "dep:toml",
-    "dep:url",
     "dep:libc",
 ]
 
@@ -132,8 +130,6 @@ rmcp = { version = "3.9", features = ["client", "transport-child-process", "tran
 shellexpand = { version = "3.1.2", optional = true }
 serde_ignored = { version = "0.1", optional = true }
 http = { version = "1", optional = true }
-toml = { version = "0.8", optional = true }
-url = { version = "2", optional = true }
 sqlite-vec = { version = "0.1.8", optional = true }
 
 # ACP sub-agents (feature `acp`).
