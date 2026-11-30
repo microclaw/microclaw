@@ -387,10 +387,15 @@ pub async fn check_turn(
     chat_id: i64,
     phase: BudgetPhase,
 ) -> Option<String> {
+    let scope = crate::engine::turn_scope::current(channel, chat_id);
+    if phase == BudgetPhase::BeforeTurn && scope.as_ref().is_none_or(|s| s.task_id.is_none()) {
+        // Mark where the chat's session starts even without a session budget,
+        // so `/usage` can report "this session" from the first turn on.
+        session_watermark(state.db.clone(), chat_id, true).await;
+    }
     if !state.config.budgets.any() {
         return None;
     }
-    let scope = crate::engine::turn_scope::current(channel, chat_id);
     let text = check(
         &state.config,
         state.db.clone(),
@@ -676,6 +681,21 @@ mod tests {
         assert!(check(&cfg, db.clone(), 9, None, BudgetPhase::BeforeTurn)
             .await
             .is_none());
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn usage_report_counts_the_session_without_a_session_budget() {
+        let (db, dir) = test_db();
+        let db = Arc::new(db);
+        let cfg = config("");
+        // What check_turn does before every turn, budgets or not.
+        session_watermark(db.clone(), 11, true).await;
+        db.save_session(11, "[]").unwrap();
+        db.log_llm_usage(11, "telegram", "p", "m", 30, 5, "agent_loop")
+            .unwrap();
+        let report = usage_report(&cfg, db.clone(), 11).await;
+        assert!(report.contains("This session: 35 tokens"), "{report}");
         cleanup(&dir);
     }
 
