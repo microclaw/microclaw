@@ -37,7 +37,7 @@
   --mc-cyan: #76a59b;
   --mc-violet: #8c8297;
   --mc-orange: #b47a4d;
-  --mc-night: #171a18;
+  --mc-night: #191919;
 }
 
 [data-theme='dark'] {
@@ -50,8 +50,8 @@
   --ifm-color-primary-lightest: #d8e5e9;
   /* Deliberate lightness ladder: page -> alt band -> card. Earlier revisions
      kept all three within ~5% lightness, which read as one flat grey field. */
-  --ifm-background-color: #141715;
-  --ifm-footer-background-color: #0f1110;
+  --ifm-background-color: #161616;
+  --ifm-footer-background-color: #111111;
   --ifm-font-color-base: #d9ddd8;
   --ifm-heading-color: #f1f0e9;
   --ifm-link-color: #8fb5c5;
@@ -59,7 +59,7 @@
   --ifm-toc-border-color: #383838;
   --docusaurus-highlighted-code-line-bg: rgba(174, 174, 174, 0.1);
 
-  --mc-surface: #141715;
+  --mc-surface: #161616;
   --mc-surface-alt: #1d1d1d;
   --mc-card: #242424;
   --mc-ink: #e4e5df;
@@ -81,7 +81,7 @@ body {
 }
 
 [data-theme='dark'] ::selection {
-  color: #141715;
+  color: #161616;
   background: #8fb5c5;
 }
 
