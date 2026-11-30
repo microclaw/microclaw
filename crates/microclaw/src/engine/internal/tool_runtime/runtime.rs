@@ -493,8 +493,18 @@ impl ApprovalPolicy {
 
     pub fn requires_approval(&self, risk: ToolRisk, auth: &ToolAuthContext) -> bool {
         risk == ToolRisk::High
-            && (auth.is_control_chat() || self.channels.contains(&auth.caller_channel))
+            && (auth.is_control_chat() || channel_listed(&self.channels, &auth.caller_channel))
     }
+}
+
+/// Whether a per-channel list names `channel`. A bot account runs as
+/// `<channel>.<account>` (`telegram.support`, `webhook.alpha`); listing the
+/// channel covers every account, listing `<channel>.<account>` only that one.
+pub fn channel_listed(list: &[String], channel: &str) -> bool {
+    let base = channel.split_once('.').map(|(base, _)| base);
+    list.iter()
+        .map(|entry| entry.trim())
+        .any(|entry| entry == channel || Some(entry) == base)
 }
 
 fn requires_high_risk_approval(risk: ToolRisk, auth: &ToolAuthContext) -> bool {
@@ -583,6 +593,17 @@ pub fn schema_object(properties: serde_json::Value, required: &[&str]) -> serde_
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_listed_channel_covers_its_bot_accounts() {
+        let list = vec!["webhook".to_string(), "telegram.support".to_string()];
+        assert!(super::channel_listed(&list, "webhook"));
+        assert!(super::channel_listed(&list, "webhook.alpha"));
+        assert!(super::channel_listed(&list, "telegram.support"));
+        assert!(!super::channel_listed(&list, "telegram"));
+        assert!(!super::channel_listed(&list, "telegram.sales"));
+        assert!(!super::channel_listed(&list, "web"));
+    }
+
     use super::*;
 
     #[test]

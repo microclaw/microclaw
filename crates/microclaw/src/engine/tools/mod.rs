@@ -959,10 +959,10 @@ impl ToolRegistry {
         auth: &ToolAuthContext,
     ) -> ToolResult {
         if auth.principal.starts_with("subagent:")
-            && self
-                .config
-                .read_only_subagent_channels
-                .contains(&auth.caller_channel)
+            && crate::engine::internal::tool_runtime::runtime::channel_listed(
+                &self.config.read_only_subagent_channels,
+                &auth.caller_channel,
+            )
             && !matches!(
                 name,
                 "web_search"
