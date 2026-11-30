@@ -24,7 +24,7 @@ No other runtime dependencies. SQLite is bundled via `rusqlite`.
 ```
 crates/
     microclaw/           # The one library crate (published as `microclaw`)
-        src/lib.rs       # Public embedding facade (+ runtime_api.rs)
+        src/lib.rs       # Public embedding facade
         src/protocol/    # Shared error/types/text modules, run protocol
         src/engine/      # Agent loop, storage, tools, channels, runtime services
 
@@ -174,13 +174,13 @@ The same core loop is reused across adapters. Adding a new platform should prima
 
 ## Adding a new tool
 
-1. Create `src/tools/my_tool.rs`:
+1. Create `crates/microclaw/src/engine/tools/my_tool.rs`:
 
 ```rust
 use async_trait::async_trait;
 use serde_json::json;
-use crate::tools::{schema_object, Tool, ToolResult};
-use microclaw::protocol::llm_types::ToolDefinition;
+use crate::engine::tools::{schema_object, Tool, ToolResult};
+use crate::protocol::llm_types::ToolDefinition;
 
 pub struct MyTool;
 
@@ -217,7 +217,7 @@ impl Tool for MyTool {
 }
 ```
 
-2. Add `pub mod my_tool;` to `src/tools/mod.rs`
+2. Add `pub mod my_tool;` to `crates/microclaw/src/engine/tools/mod.rs`
 
 3. Register in `ToolRegistry::new()`:
 ```rust
