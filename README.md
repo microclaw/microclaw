@@ -76,7 +76,7 @@ microclaw start
 
 Then open [http://127.0.0.1:10961](http://127.0.0.1:10961).
 
-The latest release is **v1.1.1** ([downloads](https://github.com/microclaw/microclaw/releases/tag/v1.1.1)), a patch on 1.1.0 from live channel testing: per-chat timezones for reminders, sub-agent results that come back through the main agent, an immediate notice when you write during a running task, bounded waits, approval lists that cover every bot account, and a tighter local sandbox. 1.1.0 made the always-on agent smarter, cheaper and safer to share: a stable cross-turn prompt cache, memories you can inspect, fix and forget with `/memory`, sender-scoped memories in group chats, an optional usage footer and budgets, operator lists and a tool-call audit trail. The Rust library is [`microclaw`](https://crates.io/crates/microclaw) 1.1.1. Coming from 0.31, read the [upgrade guide](https://microclaw.org/docs/upgrade-1.0). See the [changelog](CHANGELOG.md).
+The latest release is **v1.1.1** ([downloads](https://github.com/microclaw/microclaw/releases/tag/v1.1.1)), a patch on 1.1.0 from live channel testing: per-chat timezones for reminders, sub-agent results that come back through the main agent, an immediate notice when you write during a running task, bounded waits, approval lists that cover every bot account, and a tighter local sandbox. It also removes the Weixin and IRC channels: `microclaw upgrade --dry-run` prints the webhook account that replaces them. 1.1.0 made the always-on agent smarter, cheaper and safer to share: a stable cross-turn prompt cache, memories you can inspect, fix and forget with `/memory`, sender-scoped memories in group chats, an optional usage footer and budgets, operator lists and a tool-call audit trail. The Rust library is [`microclaw`](https://crates.io/crates/microclaw) 1.1.1. Coming from 0.31, read the [upgrade guide](https://microclaw.org/docs/upgrade-1.0). See the [changelog](CHANGELOG.md).
 
 For Homebrew, Docker, source builds, Linux compatibility, upgrades, and service installation, see the [getting-started guide](docs/getting-started.md).
 
@@ -167,7 +167,7 @@ the [SDK quickstart](site/docs/sdk-quickstart.md), [concept guide](site/docs/sdk
 
 ### Channels and providers
 
-Supported channels: Telegram, Discord, Slack, Feishu/Lark, Weixin, Web, and a generic webhook channel for any other platform through a small bridge. IRC is experimental. What each channel can do is in the [capability matrix](docs/generated/channel-capabilities.md).
+Supported channels: Telegram, Discord, Slack, Feishu/Lark, Web, and a generic webhook channel for any other platform (including Weixin and IRC, removed as native channels in 1.1.1) through a small bridge. What each channel can do is in the [capability matrix](docs/generated/channel-capabilities.md).
 
 Anthropic has a native provider path. OpenAI, OpenAI Codex, OpenRouter, Ollama, Google, DeepSeek, local servers, and many other services use the shared OpenAI-compatible path. The [generated provider matrix](docs/generated/provider-matrix.md) is the source of truth for current IDs, protocols, defaults, and models.
 

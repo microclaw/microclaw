@@ -128,7 +128,7 @@ For ACP-backed subagents, also validate:
 
 Use `microclaw start` instead if you want:
 
-- Telegram / Discord / Slack / Feishu / IRC / Web adapters
+- Telegram / Discord / Slack / Feishu / webhook / Web adapters
 - Web UI and Web operator APIs
 - webhook-triggered automation endpoints
 

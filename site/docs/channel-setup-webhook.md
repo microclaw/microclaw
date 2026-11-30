@@ -17,7 +17,8 @@ the delivery outbox. What the channel cannot do (edit a message, buttons,
 files) is listed in the [capability matrix](./generated-channel-capabilities).
 
 It replaces the DingTalk, QQ, WhatsApp, Signal, Nostr and Email channels
-removed in 1.0.0. See [Migrating from the removed channels](#migrating-from-the-removed-channels).
+removed in 1.0.0, and the Weixin and IRC channels removed in 1.1.1. See
+[Migrating from the removed channels](#migrating-from-the-removed-channels).
 
 ## Configuration
 
@@ -202,9 +203,18 @@ curl -X POST http://127.0.0.1:9000/platform \
 MicroClaw 1.0.0 removes the `dingtalk`, `qq`, `whatsapp`, `signal`, `nostr`,
 `email` and `imessage` channels. Six of them were copies of one template: an
 inbound webhook and an outbound URL or shell command. They did not talk to
-the platform themselves, so you were already running a bridge. A config file
-that still has one of these sections now fails at load with a message that
-points here.
+the platform themselves, so you were already running a bridge.
+
+MicroClaw 1.1.1 removes the `weixin` and `irc` channels. Weixin's iLink bot
+API is closed and could not be tested automatically; IRC had no users. Both
+did talk to the platform themselves, so the bridge is new work: a small
+program that connects to Weixin or to your IRC server and speaks the two
+HTTP calls above.
+
+A config file that still has one of these sections fails at load with a
+message that points here, and `microclaw upgrade --dry-run` prints the
+`channels.webhook.accounts.<name>` block that replaces it, filled in from
+your settings (secrets are referred to by their old key, never printed).
 
 To migrate:
 
@@ -218,6 +228,8 @@ To migrate:
    | `email` | `sendmail_path`, `from_address`, `webhook_token` | `outbound_command` (a script that calls `sendmail`), `token` |
    | `whatsapp` | `access_token`, `phone_number_id`, `webhook_verify_token` | A bridge that calls the WhatsApp Cloud API; `outbound_url`, `token` |
    | `imessage` | `service` | No replacement in the Server. An `outbound_command` that calls `osascript` works on macOS if you also feed inbound messages yourself. |
+   | `weixin` (1.1.1) | `webhook_token`, `allowed_user_ids`, `accounts.<id>`, `base_url`, `cdn_base_url` | A bridge that logs in to the Weixin iLink bot API, long-polls for messages and sends replies; `outbound_url`, `token`, `allowed_senders`. Each Weixin account becomes a webhook account `weixin-<id>`. |
+   | `irc` (1.1.1) | `server`, `port`, `nick`, `channels`, `password`, `tls`, `mention_required`, `experimental` | An IRC bot that joins your channels and relays lines both ways; `outbound_url`, `token`. Mention filtering moves into the bridge; `experimental` goes away. |
 
 2. Point the bridge's inbound call at
    `/api/v1/channels/webhook/<name>/messages` and send the documented body.

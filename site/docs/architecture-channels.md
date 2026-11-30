@@ -9,16 +9,13 @@ does exactly two things: it translates a platform event into a
 channel-neutral message, and it implements the outbound actions the platform
 supports. Everything in between is done once, in the core.
 
-## Channels and tiers
+## Channels
 
-| Tier | Channels |
-|---|---|
-| Supported | Telegram, Discord, Slack, Feishu / Lark, Weixin, Web, [generic webhook](./channel-setup-webhook) |
-| Experimental | IRC (needs `experimental: true` in its config section) |
-
-Supported channels are covered by the inbound contract tests and by the 1.x
-compatibility promise. An experimental channel may change or be removed in a
-minor release.
+Telegram, Discord, Slack, Feishu / Lark, Web and the
+[generic webhook](./channel-setup-webhook). Every channel is covered by the
+inbound contract tests and by the 1.x compatibility promise. Other platforms
+(including Weixin and IRC, removed in 1.1.1) connect through the webhook
+channel and a small bridge.
 
 What each channel can do is declared in code and published as the
 [capability matrix](./generated-channel-capabilities).
@@ -27,7 +24,7 @@ What each channel can do is declared in code and published as the
 
 | Piece | Where | What it is |
 |---|---|---|
-| Declarations | `src/channels/capabilities.rs` | One `ChannelDeclaration` per channel: name, tier, cargo feature, `ChannelCapabilities`. The single source for the adapter, the registry and the published matrix. |
+| Declarations | `src/channels/capabilities.rs` | One `ChannelDeclaration` per channel: name, cargo feature, `ChannelCapabilities`. The single source for the adapter, the registry and the published matrix. |
 | Adapter contract | `crates/microclaw/src/engine/internal/channels/channel_adapter.rs` | `ChannelAdapter`: `send_text`, `send_attachment`, and the optional actions `send_reply`, `send_notice`, `edit_text`, `send_buttons`, `answer_button`, `send_typing`, `pin` / `unpin`, `send_voice`, `send_reply_streaming`. An optional action is only called when the matching capability is declared. |
 | Inbound pipeline | `src/channels/inbound.rs` | `InboundMessage`, `process_inbound`, `ButtonTap`, `process_button_tap`. |
 | Registry | `src/channels/registry.rs` | `ChannelDescriptor` (`declaration`, `build(config) -> runtimes`, `webhook_routes`) and the static `CHANNELS` table. `src/runtime.rs` iterates the table to build, register and start every enabled channel. |

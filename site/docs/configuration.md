@@ -21,7 +21,7 @@ At runtime, at least one channel must be enabled:
 - Discord (`channels.discord.accounts.<id>.bot_token`)
 - Slack (per-account tokens under `channels.slack.accounts.<id>`)
 - Feishu/Lark (per-account credentials under `channels.feishu.accounts.<id>`)
-- IRC (`channels.irc.server` + `channels.irc.nick` + `channels.irc.channels`)
+- Generic webhook (`channels.webhook.accounts.<name>` with `token` and `outbound_url` or `outbound_command`)
 - Web UI (`web_enabled: true`)
 
 ## Optional
@@ -377,25 +377,7 @@ If set, it overrides global `bot_username` for that channel.
   - At least one enabled `channels.slack.accounts.<id>` with both `bot_token` and `app_token`
 - Feishu/Lark enabled:
   - At least one enabled account with `channels.feishu.accounts.<id>.app_id` and `channels.feishu.accounts.<id>.app_secret`
-- IRC enabled: `channels.irc.server`, `channels.irc.nick`, and `channels.irc.channels` are required. Optional: `port`, `password`, `mention_required`, `tls`, `tls_server_name`, `tls_danger_accept_invalid_certs`.
 - Web-only mode is valid: keep `web_enabled: true` (default) and leave other channel tokens empty.
-
-### IRC channel keys
-
-| Key | Default | Description |
-|---|---|---|
-| `channels.irc.server` | unset | IRC server host or IP |
-| `channels.irc.port` | `"6667"` | IRC port |
-| `channels.irc.nick` | unset | IRC bot nick |
-| `channels.irc.username` | unset | IRC username (defaults to nick when empty) |
-| `channels.irc.real_name` | `"MicroClaw"` | IRC real name sent in USER command |
-| `channels.irc.channels` | unset | Comma-separated channel list (for example `#general,#ops`) |
-| `channels.irc.password` | unset | Optional IRC server password |
-| `channels.irc.model` | unset | Optional model override for IRC bot |
-| `channels.irc.mention_required` | `"true"` | Whether channel messages require mention to trigger reply |
-| `channels.irc.tls` | `"false"` | Enable IRC TLS connection |
-| `channels.irc.tls_server_name` | unset | Optional TLS SNI/server name override |
-| `channels.irc.tls_danger_accept_invalid_certs` | `"false"` | Accept invalid TLS certs (testing only) |
 
 ## Supported `llm_provider` values
 
@@ -508,7 +490,7 @@ Features:
 - safe `microclaw.config.yaml` write with backup in `microclaw.config.backups/` (latest 50 kept)
 - supports multi-account JSON editing (`channels.<name>.accounts`) for Telegram/Discord/dynamic channels
 - supports per-bot `soul_path` picker (Telegram + dynamic channels): choose from discovered `souls/*.md` or manual filename/path input
-- the Web UI's **Channels & Model** page supports the same per-bot `soul_path` picker and account editing for Telegram, Discord, Slack, Feishu and Weixin
+- the Web UI's **Channels & Model** page supports the same per-bot `soul_path` picker and account editing for Telegram, Discord, Slack and Feishu
 
 Preset providers:
 - `openai`

@@ -37,7 +37,7 @@ document must be updated together with it.
 | GET | `/health` | Liveness probe for load balancers and Docker health checks. |
 | GET | `/assets/*file`, `/icon.png`, `/favicon.ico` | Static assets. |
 | GET | `/.well-known/agent.json` | A2A agent card at its well-known location. |
-| * | channel webhook paths (for example `/weixin/messages`, the Feishu `webhook_path`) | Inbound channel webhooks are configured per channel and called by the platform. |
+| * | channel webhook paths (for example the Feishu `webhook_path`) | Inbound channel webhooks are configured per channel and called by the platform. |
 
 ## Collapsed duplicates
 

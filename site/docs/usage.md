@@ -12,7 +12,7 @@ When `web_enabled: true`, MicroClaw serves a local Web UI (default `http://127.0
 
 It is a compact operator console with four pages — **Chat**, **Tasks**, **Channels & Model** and **System** — laid out for a phone first (bottom navigation) and widened on desktop (left rail). It has two modes, dark and light, and follows the system setting until you use the toggle.
 
-- Session list shows all channels found in SQLite (`telegram`, `discord`, `slack`, `feishu`, `irc`, `web`)
+- Session list shows all channels found in SQLite (`telegram`, `discord`, `slack`, `feishu`, `webhook.<name>`, `web`)
 - You can review chat history and manage state (refresh / clear context / delete) from each session's "more" button
 - Non-web channels are read-only in Web UI by default; send from source channel
 - If there are no sessions yet, Web UI auto-generates a key like `session-YYYYMMDDHHmmss`

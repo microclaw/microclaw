@@ -29,7 +29,7 @@ The console is designed for a phone first (375px wide, single column, bottom nav
 |---|---|
 | **Chat** | Session list (new session, refresh, clear context, delete), streamed replies, tool-call cards with their arguments and result, file diffs, the approval card for high-risk tools (approve once / always allow / deny), and a stop button that cancels the running turn on the Server. A message sent while a turn is running is posted at once and answered after it. |
 | **Tasks** | The approvals inbox, and every scheduled task across chats. **New task** creates a prompt task or a direct-exec command (no model call) on a cron or one-time schedule; a task can be edited, paused, resumed, cancelled and deleted. Each run shows its state (`running` / `succeeded` / `failed`), delivery state, token counts and error. |
-| **Channels & Model** | The global provider, model and API key, provider profiles and embedding settings; enable and configure Telegram, Discord, Slack, Feishu / Lark, Weixin, Web, the generic webhook channel (named accounts: inbound token, outbound URL or command) and IRC (experimental, with its `experimental: true` opt-in switch). Save writes `microclaw.config.yaml`; restart to apply. Only the sections you edited are sent. |
+| **Channels & Model** | The global provider, model and API key, provider profiles and embedding settings; enable and configure Telegram, Discord, Slack, Feishu / Lark, Web and the generic webhook channel (named accounts: inbound token, outbound URL or command). Save writes `microclaw.config.yaml`; restart to apply. Only the sections you edited are sent. |
 | **System** | Version, config self-check with warnings and security posture, appearance, operator password and sign-out, paired devices, API keys, a small usage card for the current session, and a read-only listing of the remaining settings (runtime limits, memory, sandbox, tool and egress policy, A2A, …) that points at the config file. Skills can be switched on and off here. |
 
 Anything not listed is edited in the config file. The Governance and Learning panels of earlier versions are gone from the UI; their data is still served by `GET /api/v1/governance` and the `/api/v1/learning/*` routes.
@@ -47,7 +47,6 @@ A run started without the flag (another API client) still ends with the text pro
 - Emptying a field that had a value sends an explicit `null`, which removes the key from the file. A blank secret keeps the stored value; *Remove the stored …* under a secret removes it. Removing an account removes its key.
 - Numeric platform ids (Discord channel ids, Telegram user and group ids) stay strings from the form to the request: a snowflake does not fit a JavaScript number.
 - Webhook accounts live under `channels.webhook.accounts.<name>`; the name is part of the inbound URL (`POST /api/v1/channels/webhook/<name>/messages`). The form refuses an account without a token, or with both or neither of `outbound_url` and `outbound_command`, as the Server would at start.
-- IRC cannot be saved without its experimental opt-in.
 
 ## Dark and light
 

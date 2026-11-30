@@ -76,7 +76,7 @@ microclaw start
 
 然后打开 [http://127.0.0.1:10961](http://127.0.0.1:10961)。
 
-最新发布版本为 **v1.1.1**（[版本下载](https://github.com/microclaw/microclaw/releases/tag/v1.1.1)），是 1.1.0 基于真机渠道测试的补丁：每个对话可以有自己的时区（提醒按当地时间），sub-agent 的结果交回主 agent 再回复，任务进行中发来的消息会立即收到回执，各类等待都有上限，审批名单覆盖同一渠道的每个 bot 账户，本地沙箱更严格。1.1.0 让常驻 agent 更聪明、更省、共享更安全：稳定的跨轮提示缓存、可用 `/memory` 查看和修改的记忆、群聊里按人隔离的记忆、用量脚注和预算、operator 名单和工具调用审计。Rust 库为 [`microclaw`](https://crates.io/crates/microclaw) 1.1.1。从 0.31 升级请看[升级指南](https://microclaw.org/docs/upgrade-1.0)。详情见[更新日志](CHANGELOG.md)。
+最新发布版本为 **v1.1.1**（[版本下载](https://github.com/microclaw/microclaw/releases/tag/v1.1.1)），是 1.1.0 基于真机渠道测试的补丁：每个对话可以有自己的时区（提醒按当地时间），sub-agent 的结果交回主 agent 再回复，任务进行中发来的消息会立即收到回执，各类等待都有上限，审批名单覆盖同一渠道的每个 bot 账户，本地沙箱更严格；同时移除了微信和 IRC 渠道，`microclaw upgrade --dry-run` 会给出替代它们的 webhook 账户配置。1.1.0 让常驻 agent 更聪明、更省、共享更安全：稳定的跨轮提示缓存、可用 `/memory` 查看和修改的记忆、群聊里按人隔离的记忆、用量脚注和预算、operator 名单和工具调用审计。Rust 库为 [`microclaw`](https://crates.io/crates/microclaw) 1.1.1。从 0.31 升级请看[升级指南](https://microclaw.org/docs/upgrade-1.0)。详情见[更新日志](CHANGELOG.md)。
 
 Homebrew、Docker、源码构建、Linux 兼容性、升级和常驻服务安装请查看[快速上手指南](docs/getting-started.md)。
 
@@ -165,7 +165,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### 渠道与模型提供商
 
-受支持的渠道：Telegram、Discord、Slack、飞书/Lark、微信、Web，以及一个通用 webhook 渠道（通过一个自己运行的小桥接程序接入其他任何平台）。IRC 为实验性渠道。各渠道的能力见[渠道能力矩阵](docs/generated/channel-capabilities.md)。
+受支持的渠道：Telegram、Discord、Slack、飞书/Lark、Web，以及一个通用 webhook 渠道（通过一个自己运行的小桥接程序接入其他任何平台，包括 1.1.1 起不再内置的微信和 IRC）。各渠道的能力见[渠道能力矩阵](docs/generated/channel-capabilities.md)。
 
 Anthropic 使用原生 provider 通路。OpenAI、OpenAI Codex、OpenRouter、Ollama、Google、DeepSeek、本地推理服务等通过统一的 OpenAI-compatible 通路接入。当前 provider ID、协议、默认地址和模型请以[自动生成的 provider 矩阵](docs/generated/provider-matrix.md)为准。
 

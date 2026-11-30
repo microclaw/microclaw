@@ -25,7 +25,7 @@ Skill workflows are provided by local `SKILL.md` files — MicroClaw ships **45 
 | 9 | `write_memory` | Memory | Write persistent AGENTS.md memory |
 | 10 | `web_search` | Web | Search via DuckDuckGo (top 8 results) |
 | 11 | `web_fetch` | Web | Fetch a URL and return plain text (max 20KB) |
-| 12 | `send_message` | chat | Send text mid-conversation; supports file attachments for Telegram/Discord/Slack/Weixin |
+| 12 | `send_message` | chat | Send text mid-conversation; supports file attachments for Telegram/Discord/Slack/Feishu |
 | -- | `session_search` | Search | Cross-conversation full-text recall (SQLite FTS5) |
 | -- | `generate_image` | Media | Text-to-image via OpenAI-compatible `/images` |
 | -- | `describe_image` | Media | Vision description via a vision-capable model |
@@ -316,7 +316,7 @@ Send a chat message mid-conversation.
 **Validation**: You must provide `text` and/or `attachment_path`.
 
 **Notes**:
-- `attachment_path` supports Telegram / Discord / Slack / Weixin targets
+- `attachment_path` supports Telegram / Discord / Slack / Feishu targets
 - Telegram sends as document attachment
 - Discord sends as file attachment in channel message
 - Web chat targets still append text to local Web conversation

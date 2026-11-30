@@ -7,8 +7,9 @@ The format is loosely based on Keep a Changelog. Dates use UTC.
 ## 1.1.1 - 2026-11-30
 
 A patch from live testing on Telegram, Discord, Slack, Web, the webhook
-channel (two bots at once) and IRC. Config only gains keys; the SDK API and
-`/api/v1` are unchanged.
+channel (two bots at once) and IRC. It also removes the Weixin and IRC
+channels (see Removed). Apart from those two channel sections, config only
+gains keys; the SDK API and `/api/v1` are unchanged.
 
 ### Security
 
@@ -31,6 +32,10 @@ channel (two bots at once) and IRC. Config only gains keys; the SDK API and
 - Built-in skills update on existing installs when the installed file is unmodified (tracked in `.builtin-manifest.json`; pre-1.1.1 files are matched against released versions); edited files are kept. The skills catalog lists up to 64 skills with short descriptions, and a SKILL.md that fails to parse is listed as unavailable with the reason. `microclaw skill available` installs the built-ins first.
 - The model reads the time from the turn clock instead of running `date`.
 - About 1,300 lines of unused code and 14 unused Server dependencies were removed.
+
+### Removed
+
+- The Weixin and IRC channels. A config with `channels.weixin` or `channels.irc` fails to load; `microclaw upgrade --dry-run` prints the equivalent `channels.webhook.accounts.<name>`, which connects either platform through a small bridge.
 
 ## 1.1.0 - 2026-11-30
 

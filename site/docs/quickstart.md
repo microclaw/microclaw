@@ -14,7 +14,7 @@ Get MicroClaw running in a few minutes.
   - Discord `channels.discord.accounts`, or
   - Slack `channels.slack.accounts`, or
   - Feishu/Lark `channels.feishu.accounts`, or
-  - IRC server + nick + channel list, or
+  - a generic webhook account `channels.webhook.accounts.<name>`, or
   - local Web UI mode (`web_enabled: true`)
 - LLM API key (Anthropic/OpenAI/OpenRouter/DeepSeek/etc.)
   - `openai-codex` supports OAuth (`codex login`) or `api_key` (for OpenAI-compatible proxy endpoints)
@@ -136,11 +136,6 @@ channels:
 #     provider: "deepseek"
 #     api_key: "sk-ds-..."
 #     default_model: "deepseek-chat"
-# channels:
-#   irc:
-#     server: "irc.example.com"
-#     nick: "microclaw"
-#     channels: "#general"
 web_enabled: true
 ```
 
@@ -231,7 +226,7 @@ microclaw start
 ```
 
 That is it. On first launch, if required config is missing, `start` will auto-open the config flow.
-After setup, the runtime initializes SQLite, starts scheduler, and boots configured adapters (Telegram/Discord/Slack/Feishu/IRC/Web).
+After setup, the runtime initializes SQLite, starts scheduler, and boots configured adapters (Telegram/Discord/Slack/Feishu/webhook/Web).
 
 If `web_enabled: true` (default), local Web UI is available at:
 

@@ -6,7 +6,7 @@ sidebar_position: 6
 
 MicroClaw supports the following slash commands in chat channels.
 
-Supported channels: Telegram, Discord, Slack, Feishu/Lark, IRC.
+Supported channels: Telegram, Discord, Slack, Feishu/Lark, generic webhook.
 
 ## Commands
 

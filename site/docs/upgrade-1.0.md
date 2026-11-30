@@ -220,6 +220,37 @@ channels:
 | `email` | `webhook_token`, `sendmail_path`, `from_address`, `allowed_senders` | `token`; `outbound_command` (a script that calls `sendmail`); `allowed_senders` |
 | `whatsapp` | `webhook_verify_token`, `access_token`, `phone_number_id` | `token`; `outbound_url` of a bridge that calls the WhatsApp Cloud API |
 | `imessage` | `service` | no replacement in the Server |
+| `weixin` (removed in 1.1.1) | `webhook_token`, `allowed_user_ids`, `accounts.<id>`, `base_url`, `cdn_base_url` | `token`, `allowed_senders`; `outbound_url` of a bridge that logs in to the Weixin iLink bot API, polls for messages and sends replies. Each account becomes `weixin-<id>` |
+| `irc` (removed in 1.1.1) | `server`, `port`, `nick`, `channels`, `password`, `tls`, `mention_required`, `experimental` | `token`; `outbound_url` of an IRC bot that joins your channels and relays lines both ways. Mention filtering moves into the bridge |
+
+**Weixin and IRC (1.1.1).** Both channels were removed in 1.1.1: Weixin's
+iLink bot API is closed and could not be tested automatically, and IRC had
+no users. Unlike the 1.0 bridge channels they talked to the platform
+themselves, so the replacement needs a small bridge you run. A config with
+`channels.weixin` or `channels.irc` (including IRC's `experimental: true`)
+fails to load; the dry run prints the webhook account to start from. For
+IRC it also prints the server, port, TLS setting, nick and channels your
+bridge has to connect to:
+
+```yaml
+# 1.1.0
+channels:
+  irc:
+    enabled: true
+    experimental: true
+    server: "irc.example.com"
+    nick: "microclaw"
+    channels: "#general"
+
+# 1.1.1
+channels:
+  webhook:
+    accounts:
+      irc:
+        token: "<choose a long random secret>"
+        outbound_url: "<URL of your bridge>"
+# your bridge connects to irc.example.com:6667 (tls: false) as microclaw and joins #general
+```
 
 What changes for the bridge:
 
@@ -390,23 +421,9 @@ mode.
 
 ### Channels
 
-Supported in 1.0: Telegram, Discord, Slack, Feishu / Lark, Weixin, Web and
-the generic [`webhook` channel](./channel-setup-webhook). The removed ones
-are covered [above](#removed-channels).
-
-- **IRC is experimental** and has to be opted into. Without the line below
-  the Server refuses to start and says so; `microclaw setup` and the Web
-  console write it for you:
-
-  ```yaml
-  channels:
-    irc:
-      enabled: true
-      experimental: true   # new in 1.0: required
-      server: "irc.example.com"
-      nick: "microclaw"
-      channels: "#general"
-  ```
+Supported: Telegram, Discord, Slack, Feishu / Lark, Web and the generic
+[`webhook` channel](./channel-setup-webhook). The removed ones, including
+Weixin and IRC (removed in 1.1.1), are covered [above](#removed-channels).
 
 - **Feishu / Lark approval buttons**: approval prompts are now an
   interactive card. Subscribe the app to the card action callback
@@ -423,18 +440,17 @@ are covered [above](#removed-channels).
   you may notice:
   - slash commands are not answered in a Telegram group that is not in
     `allowed_groups`, and command replies go to the topic they were sent in;
-  - Feishu, Weixin and IRC queue a message that arrives during a running
+  - Feishu queues a message that arrives during a running
     turn and answer it afterwards, and retry a failed send through the
     delivery outbox instead of recording it as delivered;
-  - Feishu and Weixin no longer store slash commands in chat history;
+  - Feishu no longer stores slash commands in chat history;
   - Feishu's `show_progress` tool log is replaced by the shared heartbeat.
 - **Declared capabilities.** Progress heartbeats, approval buttons and diff
-  messages appear only where the channel can do them (Weixin: no heartbeat,
-  text approvals; IRC: plain text only). The
+  messages appear only where the channel can do them (webhook: no
+  heartbeat, text approvals). The
   [capability matrix](./generated-channel-capabilities) lists them.
 - **A cargo feature per channel** (`channel-telegram`, `channel-discord`,
-  `channel-slack`, `channel-feishu`, `channel-weixin`, `channel-webhook`,
-  `channel-irc`; all on by default). Only matters if you build from source
+  `channel-slack`, `channel-feishu`, `channel-webhook`; all on by default). Only matters if you build from source
   with `--no-default-features`: a config that enables a channel the build
   lacks fails at start.
 
@@ -483,7 +499,7 @@ navigation at 375px, a left rail and a session list beside the chat from
 |---|---|
 | **Chat** | sessions, streamed replies, tool cards, file diffs, the approval card in the thread, a stop button that cancels the run on the Server; a message sent during a run is answered after it |
 | **Tasks** | the approvals inbox (every waiting approval, from any browser), and all scheduled tasks: create (prompt or direct-exec command), edit, pause, resume, cancel, delete, run history |
-| **Channels & Model** | provider, model, key, provider presets, embeddings; every supported channel including webhook accounts and IRC with its opt-in |
+| **Channels & Model** | provider, model, key, provider presets, embeddings; every supported channel including webhook accounts |
 | **System** | version, config check, security posture, appearance, password, paired devices, API keys, Skills, usage, a read-only view of the other settings |
 
 What moved or went away:

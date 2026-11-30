@@ -220,7 +220,7 @@ The default build includes every channel and MCP. See [Configuration](./configur
 
 Runtime boot behavior:
 - starts scheduler
-- starts configured adapters (Telegram/Discord/Slack/Feishu/IRC/Web)
+- starts configured adapters (Telegram/Discord/Slack/Feishu/webhook/Web)
 - can run without Telegram when other channels are enabled
 
 ```sh
@@ -270,16 +270,12 @@ channels:
 #   feishu:
 #     accounts:
 #       main: { app_id: "...", app_secret: "..." }
-#   irc:
-#     server: "irc.example.com"
-#     nick: "microclaw"
-#     channels: "#general"
 web_enabled: true
 ```
 
 Use `microclaw help` (or `cargo run -- help`) for CLI usage.
 
-For full Telegram / Discord / Slack / Feishu / Weixin / IRC onboarding (token provisioning, connection setup, verification), see [Channel Setup](./channel-setup).
+For full Telegram / Discord / Slack / Feishu / webhook onboarding (token provisioning, connection setup, verification), see [Channel Setup](./channel-setup).
 
 The interactive setup wizard supports provider/model selection (including `ollama`) and uses sensible defaults with Enter-to-confirm prompts.
 

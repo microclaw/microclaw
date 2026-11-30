@@ -31,7 +31,6 @@ These pages are generated from source. Do not hand-edit them.
 - [Hooks](hooks/HOOK.md)
 - [A2A](a2a.md)
 - [ACP over stdio](operations/acp-stdio.md)
-- [Weixin](operations/weixin.md)
 - [HAPI bridge](operations/hapi-bridge.md)
 
 ## Runtime behavior

@@ -76,7 +76,7 @@ The `memory` server must expose MCP tools named exactly `memory_query` and `memo
 SQLite stores chats with two identities:
 
 - `chat_id`: internal primary key used by sessions/messages/tasks
-- `channel + external_chat_id`: source identity from Telegram/Discord/Slack/Feishu/IRC/Web
+- `channel + external_chat_id`: source identity from Telegram/Discord/Slack/Feishu/webhook/Web
 
 This prevents cross-channel collisions when numeric IDs overlap. Existing databases are migrated automatically at startup. Structured memories also store `chat_channel` and `external_chat_id` for easier debugging.
 
@@ -230,7 +230,7 @@ written in a shared chat records its **owner** (the member it is about):
 - Private chats are unchanged: everything in the chat is recalled.
 
 A chat counts as shared when its chat type is a group type (Telegram group,
-Slack channel, Feishu group, IRC channel, webhook `group`), the turn runs as
+Slack channel, Feishu group, webhook `group`), the turn runs as
 a group turn (Discord guild channels), or more than one person has written in
 it (a renamed member counts once).
 
@@ -244,10 +244,10 @@ In the chat `AGENTS.md`, per-person sections are headed
 (written by 1.0) are no longer shown in shared chats.
 
 Channels without a stable sender id cannot own memories, so everything there
-is **chat-wide**: IRC (nicks can be taken by anyone), the Web console and
-ACP (their callers are operators), and any message whose platform sent no
-sender id. In a shared IRC channel, personal facts are therefore visible to
-the whole channel; keep private things out of shared IRC channels.
+is **chat-wide**: the Web console and ACP (their callers are operators), and
+any message whose platform sent no sender id (for example a webhook bridge
+that leaves `sender_id` unstable). In such a shared chat, personal facts are
+visible to everyone in it.
 
 Memories from before 1.1 have no owner, so they stay chat-wide. A group's
 `USER.md` (the narrative profile, which describes one person) is not

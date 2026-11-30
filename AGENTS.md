@@ -46,7 +46,7 @@ The repository pins Rust in `rust-toolchain.toml`. Use that toolchain rather tha
 - `a2a.rs`, `acp.rs`, `acp_subagent.rs`: agent-to-agent protocols and subagent execution
 - `hooks.rs`: hook discovery, policy, runtime, and CLI
 - `web.rs`, `web/`: web routes, auth, sessions, streaming, tasks, skills, governance, metrics, and WebSockets
-- `channels/`: the inbound pipeline (`inbound.rs`), the channel registry (`registry.rs`), the capability declarations (`capabilities.rs`) and the Telegram, Discord, Slack, Feishu, Weixin, generic webhook and IRC (experimental) adapters
+- `channels/`: the inbound pipeline (`inbound.rs`), the channel registry (`registry.rs`), the capability declarations (`capabilities.rs`) and the Telegram, Discord, Slack, Feishu and generic webhook adapters
 
 ### Workspace crates (`crates/`)
 

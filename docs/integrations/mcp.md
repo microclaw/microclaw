@@ -120,6 +120,5 @@ For production, replace `latest` with a reviewed version. Browser automation act
 - macOS desktop automation: [`mcp.peekaboo.example.json`](../../mcp.peekaboo.example.json)
 - Windows desktop automation: [`mcp.windows.desktop.example.json`](../../mcp.windows.desktop.example.json)
 - HAPI sidecar operations: [HAPI bridge](../operations/hapi-bridge.md)
-- Weixin native integration: [Weixin](../operations/weixin.md)
 
 The ongoing SDK evaluation is documented in [MCP SDK evaluation](../mcp-sdk-evaluation.md).
