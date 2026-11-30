@@ -1237,8 +1237,6 @@ pub(crate) fn try_save_skip_online(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[allow(unused_imports)]
-    use crate::setup::test_prelude::*;
 
     #[test]
     fn test_save_config_yaml() {

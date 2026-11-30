@@ -526,7 +526,6 @@ impl AuthHub {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[allow(unused_imports)]
     use crate::web::test_prelude::*;
 
     #[tokio::test]

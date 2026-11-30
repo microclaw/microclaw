@@ -20,15 +20,6 @@ pub enum SupportTier {
     Experimental,
 }
 
-impl SupportTier {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            SupportTier::Supported => "supported",
-            SupportTier::Experimental => "experimental",
-        }
-    }
-}
-
 /// One channel's static declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChannelDeclaration {

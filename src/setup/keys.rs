@@ -279,7 +279,6 @@ pub(crate) fn trim_channel_prefix<'a>(channel: &str, label: &'a str) -> &'a str 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[allow(unused_imports)]
     use crate::setup::test_prelude::*;
 
     #[test]

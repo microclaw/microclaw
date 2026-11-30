@@ -327,7 +327,6 @@ pub(crate) fn redact_config(config: &Config) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[allow(unused_imports)]
     use crate::web::test_prelude::*;
 
     #[test]

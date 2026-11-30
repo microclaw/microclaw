@@ -93,11 +93,6 @@ pub fn estimate_percent(
     explicit.map(|p| p.min(100)).unwrap_or(estimated).max(floor)
 }
 
-/// One-line progress text from the tap's view of the turn.
-pub fn progress_text(iteration: usize, last_tool: Option<&str>) -> String {
-    progress_text_rich(iteration, last_tool, None, 0)
-}
-
 /// Progress line with an optional percent bar and live sub-agent count.
 pub fn progress_text_rich(
     iteration: usize,
@@ -587,10 +582,10 @@ mod tests {
     #[test]
     fn progress_text_prefers_tool_name() {
         assert_eq!(
-            progress_text(3, Some("web_search")),
+            progress_text_rich(3, Some("web_search"), None, 0),
             "⏳ Working — step 3, using `web_search`…"
         );
-        assert_eq!(progress_text(1, None), "⏳ Working — step 1…");
+        assert_eq!(progress_text_rich(1, None, None, 0), "⏳ Working — step 1…");
     }
 
     #[test]
