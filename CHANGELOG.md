@@ -4,6 +4,38 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## Unreleased (1.1.0)
+
+### Added
+
+- **Memory transparency.** Every structured memory records how it was
+  written (tool call, reflector run, "remember" request, correction), the
+  message that led to it, and each time it is recalled into a turn
+  (`last_recalled_at`, `recall_count`, and which memories went into which
+  turn). New chat command `/memory` on every channel: list, `search`, `why`,
+  `fix`, `forget`. New routes `GET /api/v1/memory`,
+  `GET|PATCH|DELETE /api/v1/memory/:id`, `GET /api/v1/memory/compactions`,
+  `GET /api/v1/memory/compactions/:id` (additions only). The Web console's
+  System page has a **Memory** section: search, provenance, edit, delete and
+  recent compactions.
+- **Compaction records.** Each context compaction stores what it summarized,
+  the summary, and what was re-injected next to it (earlier user messages,
+  changed files).
+
+### Changed
+
+- **Memories in shared chats belong to people (P3).** In a group chat a
+  memory about one member is only recalled when that member is answered;
+  chat-wide memories stay visible to all. The chat `AGENTS.md` shows only
+  the answered member's `## Person:` section, the reflector attributes facts
+  to the member they are about and never merges or supersedes across
+  members, and knowledge-graph recall is skipped in groups. Existing
+  memories stay chat-wide. `write_memory` gains an optional `shared` flag.
+- Database schema v46 (adds columns to `memories` and
+  `memory_injection_logs`, and the `compaction_records` table). Upgrading
+  from 1.0.0 is automatic and backed up first; `microclaw upgrade
+  --rollback` restores a 1.0.0 data directory.
+
 ## 1.0.0 - 2026-11-29
 
 The first stable release, and the one planned break from 0.31.0 (0.32.0 was

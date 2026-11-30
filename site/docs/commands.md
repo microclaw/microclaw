@@ -15,6 +15,11 @@ Supported channels: Telegram, Discord, Slack, Feishu/Lark, IRC.
 | `/clear` | Clear current chat context (session + chat history) but keep scheduled tasks for that chat. |
 | `/reset` | Clear current chat context (session + chat history) and remove scheduled tasks for that chat. |
 | `/reset memory` | Clear current chat memory (chat AGENTS.md + structured memories) without clearing conversation or tasks. |
+| `/memory` | List the most recent memories this chat can see. In a group, you see chat-wide memories and your own, never another member's. |
+| `/memory search <text>` | Memories containing `<text>`. |
+| `/memory why <id>` | Where a memory came from (tool call, reflector run or "remember" request, and the message that led to it), when it was last recalled and into which turn, and what it replaced. |
+| `/memory fix <id> <text>` | Replace a memory's text (recorded as a user correction). |
+| `/memory forget <id>` | Delete a memory for good. Global memories can only be changed from a control chat. |
 | `/stop` | Abort the active run in the current chat. Does not clear session or chat history. |
 | `/skills` | List all currently available skills discovered by runtime. |
 | `/rewind` | List the most recent filesystem checkpoints for the current chat (newest first). Requires `checkpoints_enabled: true`. |
