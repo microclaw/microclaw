@@ -46,7 +46,9 @@ impl Behaviour {
 
 struct Mock {
     behaviour: Behaviour,
-    seen_prefixes: Mutex<HashSet<String>>,
+    /// Prompts of earlier requests (tools, then each message), for prefix
+    /// caching.
+    seen_prompts: Mutex<Vec<String>>,
     requests: Mutex<Vec<Value>>,
     next_call: AtomicU64,
 }
@@ -195,21 +197,32 @@ async fn chat_completions(
         .reasoning
         .then(|| "17 * 23 = 391, 41 * 3 = 123, total 514.".to_string());
 
-    // Usage: about four characters per token; a system prompt + tool list
-    // seen before counts as cached.
-    let prefix = format!(
-        "{}{}",
-        messages
-            .first()
-            .filter(|m| m["role"] == "system")
-            .map(message_text)
-            .unwrap_or_default(),
-        body["tools"]
-    );
-    let seen = !lock(&mock.seen_prefixes).insert(prefix.clone());
-    let prompt_tokens = body.to_string().len() / 4;
-    let cached_tokens = if seen && mock.behaviour.report_cache {
-        (prefix.len() / 4).min(prompt_tokens)
+    // Usage: about four characters per token; the longest prefix this
+    // prompt (tools, then every message in order) shares with an earlier
+    // request counts as cached, like the providers' prefix caches.
+    let mut prompt = body["tools"].to_string();
+    for message in &messages {
+        prompt.push_str(&message.to_string());
+    }
+    let shared = {
+        let mut seen = lock(&mock.seen_prompts);
+        let shared = seen
+            .iter()
+            .map(|earlier| {
+                earlier
+                    .bytes()
+                    .zip(prompt.bytes())
+                    .take_while(|(a, b)| a == b)
+                    .count()
+            })
+            .max()
+            .unwrap_or(0);
+        seen.push(prompt.clone());
+        shared
+    };
+    let prompt_tokens = prompt.len() / 4 + 8;
+    let cached_tokens = if mock.behaviour.report_cache {
+        (shared / 4).min(prompt_tokens)
     } else {
         0
     };
@@ -276,7 +289,7 @@ async fn chat_completions(
 async fn serve(behaviour: Behaviour) -> (String, Arc<Mock>) {
     let mock = Arc::new(Mock {
         behaviour,
-        seen_prefixes: Mutex::new(HashSet::new()),
+        seen_prompts: Mutex::new(Vec::new()),
         requests: Mutex::new(Vec::new()),
         next_call: AtomicU64::new(1),
     });
@@ -358,7 +371,14 @@ async fn healthy_provider_passes_every_case() {
     let agent = cell(&row, CaseId::AgentTurn);
     assert_eq!(agent.requests, 3, "{}", agent.detail);
     assert!(agent.detail.contains("matrix_lookup → matrix_submit"));
-    assert!(cell(&row, CaseId::AgentCache).cache_hit_ratio.unwrap() >= 0.5);
+    // Every message already sent is replayed byte for byte, so a later
+    // turn misses the cache only for its new tail.
+    let agent_cache = cell(&row, CaseId::AgentCache);
+    assert!(
+        agent_cache.cache_hit_ratio.unwrap() >= DEFAULT_AGENT_CACHE_MIN_RATIO,
+        "{:?}",
+        agent_cache
+    );
     assert!(cell(&row, CaseId::Compaction)
         .detail
         .contains("compaction summarized"));
@@ -444,9 +464,9 @@ async fn provider_that_reports_no_cached_tokens_is_detected() {
 async fn low_cache_ratio_fails_against_the_configured_minimum() {
     let (base_url, _mock) = serve(Behaviour::healthy()).await;
     let mut options = options(&[CaseId::AgentCache]);
-    // The agent's turn context is new on every turn, so its hit ratio is
-    // well below 100%: a minimum of 99% must fail.
-    options.cache_min_ratio = 0.99;
+    // A later turn's new message (with its own turn context) is never
+    // cached, so the hit ratio stays below 100%: a minimum of 100% must fail.
+    options.agent_cache_min_ratio = 1.0;
     let row = run_target(
         &target(&base_url, Thinking::Supported),
         Some(MOCK_KEY),
@@ -456,7 +476,7 @@ async fn low_cache_ratio_fails_against_the_configured_minimum() {
     let result = cell(&row, CaseId::AgentCache);
     assert_eq!(result.status, CellStatus::Fail, "{:?}", result);
     let ratio = result.cache_hit_ratio.unwrap();
-    assert!(ratio > 0.3 && ratio < 0.99, "{ratio}");
+    assert!(ratio > 0.3 && ratio < 1.0, "{ratio}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -674,6 +694,7 @@ fn reports_render_as_markdown_text_and_json() {
         generated_at: "2026-11-29T00:00:00Z".into(),
         microclaw_version: "1.0.0".into(),
         cache_min_ratio: 0.5,
+        agent_cache_min_ratio: 0.9,
         rows: vec![ran, skipped],
     };
     assert_eq!(report.failures(), 1);

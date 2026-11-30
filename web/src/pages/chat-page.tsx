@@ -92,7 +92,7 @@ export function ChatPage({ chat, approval, onAnswer }: {
         <Composer
           running={chat.sending}
           disabled={chat.readOnly}
-          disabledReason="Read-only: reply from the original channel."
+          disabledReason="Read-only (another app)"
           onSend={chat.send}
           onCancel={chat.cancel}
         />

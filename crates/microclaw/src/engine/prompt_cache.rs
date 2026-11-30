@@ -13,7 +13,9 @@
 //! `serde_json::Value` and mutate it just before send. The mutation upgrades
 //! `system: "..."` to `system: [{type: "text", text: "...", cache_control}]`
 //! and attaches `cache_control` to the LAST content block of each targeted
-//! message (Anthropic's documented attachment point).
+//! message (Anthropic's documented attachment point). Every plain-string
+//! message content is lifted into a single text block, marked or not, so the
+//! serialized request prefix stays byte-identical as the markers move.
 //!
 //! Hermes reference: `agent/prompt_caching.py:apply_anthropic_cache_control`.
 
@@ -41,6 +43,13 @@ pub fn apply_anthropic_prompt_cache(body: &mut Value, ttl: &str) {
         }
 
         if let Some(messages) = obj.get_mut("messages").and_then(|v| v.as_array_mut()) {
+            // Every plain-string content becomes one text block, marked or
+            // not, so a message serializes identically whether or not it
+            // currently carries a breakpoint: the request prefix stays
+            // byte-stable as the breakpoints move with the tail.
+            for message in messages.iter_mut() {
+                lift_string_content(message);
+            }
             // last `budget` non-system messages — in microclaw the messages
             // array never contains a "system" role (system is a top-level
             // field), but we filter defensively for parity with hermes.
@@ -62,6 +71,16 @@ pub fn apply_anthropic_prompt_cache(body: &mut Value, ttl: &str) {
                 mark_message(&mut messages[idx], &marker);
             }
         }
+    }
+}
+
+/// `content: "text"` → `content: [{"type": "text", "text": "text"}]`.
+fn lift_string_content(msg: &mut Value) {
+    let Some(content) = msg.as_object_mut().and_then(|obj| obj.get_mut("content")) else {
+        return;
+    };
+    if let Value::String(text) = content {
+        *content = json!([{"type": "text", "text": std::mem::take(text)}]);
     }
 }
 
@@ -188,9 +207,14 @@ mod tests {
             ],
         });
         apply_anthropic_prompt_cache(&mut body, "5m");
-        // m1, m2 unchanged; m3, m4, m5 each carry a marker on their lifted text block.
-        assert!(body["messages"][0]["content"].is_string(), "m1 untouched");
-        assert!(body["messages"][1]["content"].is_string(), "m2 untouched");
+        // m1, m2 lifted but unmarked; m3, m4, m5 each carry a marker on their
+        // lifted text block.
+        for i in [0, 1] {
+            assert_eq!(body["messages"][i]["content"][0]["type"], "text");
+            assert!(body["messages"][i]["content"][0]
+                .get("cache_control")
+                .is_none());
+        }
         for i in [2, 3, 4] {
             assert_eq!(
                 body["messages"][i]["content"][0]["cache_control"],
@@ -245,7 +269,10 @@ mod tests {
         });
         apply_anthropic_prompt_cache(&mut body, "5m");
         // 1 system + 3 messages = 4. The 4th-from-end (m2) must NOT be marked.
-        assert!(body["messages"][1]["content"].is_string());
+        assert!(body["messages"][1]["content"][0]
+            .get("cache_control")
+            .is_none());
+        assert_eq!(body.to_string().matches("cache_control").count(), 4);
     }
 
     #[test]

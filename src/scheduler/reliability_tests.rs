@@ -2,6 +2,7 @@
 //! failures and exhausted deliveries produce a rate-limited notice, and a
 //! direct-exec task runs without touching the LLM.
 
+use microclaw::engine::storage::db::StoredMessage;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -246,6 +247,44 @@ async fn agent_run_that_errors_is_recorded_failed_and_reported_in_the_chat() {
     assert!(notices[0].contains("provider is down"));
     assert_eq!(h.task(task).consecutive_failures, 1);
     assert_eq!(h.state.db.count_scheduled_task_dlq(false).unwrap(), 1);
+}
+
+#[tokio::test]
+async fn notices_are_written_in_chinese_for_a_chat_that_speaks_chinese() {
+    let h = harness(|_| {});
+    h.state
+        .db
+        .store_message(&StoredMessage {
+            id: "zh-1".into(),
+            chat_id: WEB_CHAT,
+            sender_name: "user".into(),
+            content: "每天早上帮我写日报".into(),
+            is_from_bot: false,
+            timestamp: Utc::now().to_rfc3339(),
+        })
+        .unwrap();
+    h.fail.store(true, Ordering::SeqCst);
+    let task = h.add_task(TASK_KIND_AGENT, WEB_CHAT, "write the report");
+    h.run(task).await;
+    let notices: Vec<String> = h
+        .bot_messages(WEB_CHAT)
+        .into_iter()
+        .filter(|m| m.starts_with("定时任务 #"))
+        .collect();
+    assert_eq!(notices.len(), 1, "{:?}", h.bot_messages(WEB_CHAT));
+    assert!(
+        notices[0].starts_with(&format!("定时任务 #{task} 执行失败：")),
+        "{}",
+        notices[0]
+    );
+    assert!(notices[0].contains("provider is down"));
+
+    h.fail.store(false, Ordering::SeqCst);
+    h.run(task).await;
+    assert!(h
+        .bot_messages(WEB_CHAT)
+        .iter()
+        .any(|m| m.contains(&format!("定时任务 #{task} 已恢复正常"))));
 }
 
 #[tokio::test]

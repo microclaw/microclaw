@@ -90,6 +90,7 @@ pub mod tool_gate;
 pub mod tool_guardrails;
 pub mod tools;
 pub mod trust_report;
+pub mod turn_context;
 pub mod turn_recovery;
 pub mod turn_scope;
 pub mod voice;

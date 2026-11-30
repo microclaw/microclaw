@@ -356,6 +356,17 @@ impl Outbound {
         }
     }
 
+    /// Where the answer to a message goes. In a group it quotes the message it
+    /// answers, so people can tell which question it belongs to; in a private
+    /// chat that quote only repeats what the person just wrote, so it is left out.
+    fn answering(&self, kind: ConversationKind, message_id: Option<&str>) -> OutboundContext {
+        if kind == ConversationKind::Private {
+            self.in_thread()
+        } else {
+            self.replying_to(message_id)
+        }
+    }
+
     fn replying_to(&self, message_id: Option<&str>) -> OutboundContext {
         OutboundContext {
             thread: self.thread.clone(),
@@ -759,7 +770,7 @@ pub async fn process_inbound(state: Arc<AppState>, mut msg: InboundMessage) -> I
     } else {
         msg.bot_username.clone()
     };
-    let reply_ctx = out.replying_to(Some(&msg.message_id));
+    let reply_ctx = out.answering(msg.chat_kind, Some(&msg.message_id));
 
     // 6. A chat focused on a sub-agent run forwards the message to that run.
     if state.config.subagents.thread_bound_routing_enabled {
@@ -1134,7 +1145,7 @@ fn spawn_rerun_for_pending(
                 chat_id,
                 chat_kind: first.chat_kind,
                 bot_username: first.bot_username.clone(),
-                reply_ctx: out.replying_to(Some(&last.message_id)),
+                reply_ctx: out.answering(first.chat_kind, Some(&last.message_id)),
                 image: None,
                 voice: false,
                 actor: take_queued_actor(&out.channel, chat_id)
