@@ -1663,7 +1663,7 @@ channels:
                         "accounts": {"main": {"bot_token": "tok", "allowed_channels": ["1234567890123456789"]}}
                     },
                     "telegram": {"allowed_groups": ["-1001234567890"], "allowed_user_ids": [7, "8"]},
-                    "weixin": {"allowed_user_ids": ["12345", "alice@im.wechat"]}
+                    "slack": {"allowed_channels": ["12345", "C0ABCDEF"]}
                 }
             }),
         );
@@ -1678,8 +1678,8 @@ channels:
         );
         // Textual ids of other channels stay strings.
         assert_eq!(
-            parsed["channels"]["weixin"]["allowed_user_ids"],
-            yaml("['12345', alice@im.wechat]")
+            parsed["channels"]["slack"]["allowed_channels"],
+            yaml("['12345', C0ABCDEF]")
         );
 
         // The channel config reads them, and GET shows them as strings.

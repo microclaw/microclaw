@@ -1,19 +1,14 @@
 use super::*;
 
 // Declarative channel metadata is owned by each channel module.
-// Only the channels compiled into this build are offered. Supported
-// channels come first; experimental ones are last and labelled as such.
+// Only the channels compiled into this build are offered.
 pub(crate) const DYNAMIC_CHANNELS: &[DynamicChannelDef] = &[
     #[cfg(feature = "channel-slack")]
     crate::channels::slack::SETUP_DEF,
     #[cfg(feature = "channel-feishu")]
     crate::channels::feishu::SETUP_DEF,
-    #[cfg(feature = "channel-weixin")]
-    crate::channels::weixin::SETUP_DEF,
     #[cfg(feature = "channel-webhook")]
     crate::channels::webhook::SETUP_DEF,
-    #[cfg(feature = "channel-irc")]
-    crate::channels::irc::SETUP_DEF,
 ];
 
 /// Build the setup-wizard field key from channel name + yaml key.
@@ -1245,34 +1240,6 @@ subagents:
 
         let result = app.validate_local();
         assert!(result.is_ok(), "validate_local failed: {result:?}");
-    }
-
-    #[test]
-    fn test_weixin_setup_fields_hidden_when_enabled() {
-        let mut app = SetupApp::new();
-        if let Some(field) = app.fields.iter_mut().find(|f| f.key == "ENABLED_CHANNELS") {
-            field.value = "weixin".to_string();
-        }
-        app.ensure_selected_visible();
-
-        let visible_keys: Vec<String> = app
-            .visible_field_indices()
-            .iter()
-            .map(|idx| app.fields[*idx].key.clone())
-            .collect();
-
-        assert!(!visible_keys
-            .iter()
-            .any(|k| k == &dynamic_bot_count_field_key("weixin")));
-        assert!(!visible_keys
-            .iter()
-            .any(|k| k == &dynamic_slot_id_field_key("weixin", 1)));
-        assert!(!visible_keys
-            .iter()
-            .any(|k| k == &dynamic_slot_field_key("weixin", 1, "base_url")));
-        assert!(!visible_keys
-            .iter()
-            .any(|k| k == &dynamic_slot_field_key("weixin", 1, "cdn_base_url")));
     }
 
     #[test]

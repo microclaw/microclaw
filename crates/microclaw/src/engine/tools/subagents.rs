@@ -1934,10 +1934,7 @@ impl Tool for SessionsSpawnTool {
                 .await;
             }
 
-            let user_chat_announces_enabled = cfg.subagents.announce_to_chat
-                && auth.caller_channel != "weixin"
-                && !auth.caller_channel.starts_with("weixin.");
-            if user_chat_announces_enabled {
+            if cfg.subagents.announce_to_chat {
                 match build_announce_payload(db.clone(), chat_id, &run_id_async).await {
                     Ok(payload) => {
                         let rid = run_id_async.clone();
@@ -1958,7 +1955,7 @@ impl Tool for SessionsSpawnTool {
 
             // Fan-in: when this was the last active child of a parent run, post one
             // consolidated summary of the whole batch (opt-in).
-            if user_chat_announces_enabled && cfg.subagents.fan_in_summary {
+            if cfg.subagents.announce_to_chat && cfg.subagents.fan_in_summary {
                 if let Some(parent_id) = parent_run_id_async.as_ref() {
                     maybe_post_fan_in_summary(
                         &cfg,

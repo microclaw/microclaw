@@ -610,12 +610,8 @@ async fn fixture(
         "slack" => crate::channels::slack::contract_inbound(sample),
         #[cfg(feature = "channel-feishu")]
         "feishu" => crate::channels::feishu::contract_inbound(sample),
-        #[cfg(feature = "channel-weixin")]
-        "weixin" => crate::channels::weixin::contract_inbound(scratch, sample),
         #[cfg(feature = "channel-webhook")]
         "webhook" => crate::channels::webhook::contract_inbound(scratch, sample),
-        #[cfg(feature = "channel-irc")]
-        "irc" => crate::channels::irc::contract_inbound(sample),
         other => panic!("no contract fixture for channel '{other}'"),
     }
 }
@@ -1673,20 +1669,6 @@ contract!(
 );
 
 contract!(
-    weixin,
-    "channel-weixin",
-    ChannelCase {
-        declaration: &caps::WEIXIN,
-        chat_types: &[("weixin_dm", Private)],
-        has_message_ids: true,
-        has_timestamps: true,
-        text_send_message: true,
-        // iLink bots only receive direct chats.
-        unaddressed_group: None,
-    }
-);
-
-contract!(
     webhook,
     "channel-webhook",
     ChannelCase {
@@ -1694,20 +1676,6 @@ contract!(
         chat_types: &[("webhook_dm", Private), ("webhook_group", Group)],
         has_message_ids: true,
         has_timestamps: true,
-        text_send_message: true,
-        unaddressed_group: Some(Unaddressed::Stored),
-    }
-);
-
-contract!(
-    irc,
-    "channel-irc",
-    ChannelCase {
-        declaration: &caps::IRC,
-        chat_types: &[("irc_dm", Private), ("irc_group", Group)],
-        // IRC messages carry neither an id nor a timestamp.
-        has_message_ids: false,
-        has_timestamps: false,
         text_send_message: true,
         unaddressed_group: Some(Unaddressed::Stored),
     }

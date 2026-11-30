@@ -2932,9 +2932,7 @@ async fn process_with_agent_logic(
             // Always compute visible text without thinking tags for retry/fallback decisions.
             let visible_text = sanitize_user_visible_text(&text);
             // Keep raw thinking text only when show_thinking is enabled.
-            let is_weixin_channel =
-                context.caller_channel == "weixin" || context.caller_channel.starts_with("weixin.");
-            let display_text = if effective_profile.show_thinking && !is_weixin_channel {
+            let display_text = if effective_profile.show_thinking {
                 text.clone()
             } else {
                 visible_text.clone()

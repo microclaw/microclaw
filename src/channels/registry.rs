@@ -14,7 +14,7 @@ use std::sync::Arc;
 use futures_util::FutureExt;
 use tracing::{info, warn};
 
-use crate::channels::capabilities::{self, ChannelDeclaration, SupportTier};
+use crate::channels::capabilities::{self, ChannelDeclaration};
 use crate::config::{normalize_model_name, Config};
 use crate::runtime::AppState;
 use microclaw::engine::channel_adapter::{ChannelAdapter, ChannelCapabilities, ChannelRegistry};
@@ -72,7 +72,7 @@ impl ChannelRuntime {
 /// What every channel implements once: how to build its runtimes from the
 /// config, and which webhook routes it serves.
 pub trait ChannelDescriptor: Sync + Send {
-    /// Name, tier, cargo feature and capability set.
+    /// Name, cargo feature and capability set.
     fn declaration(&self) -> &'static ChannelDeclaration;
 
     fn name(&self) -> &'static str {
@@ -82,10 +82,6 @@ pub trait ChannelDescriptor: Sync + Send {
     /// Section under `channels:` in the config file.
     fn config_section(&self) -> &'static str {
         self.declaration().name
-    }
-
-    fn tier(&self) -> SupportTier {
-        self.declaration().tier
     }
 
     fn capabilities(&self) -> ChannelCapabilities {
@@ -113,13 +109,9 @@ pub static CHANNELS: &[&dyn ChannelDescriptor] = &[
     &crate::channels::slack::DESCRIPTOR,
     #[cfg(feature = "channel-feishu")]
     &crate::channels::feishu::DESCRIPTOR,
-    #[cfg(feature = "channel-weixin")]
-    &crate::channels::weixin::DESCRIPTOR,
     &crate::channels::web_channel::DESCRIPTOR,
     #[cfg(feature = "channel-webhook")]
     &crate::channels::webhook::DESCRIPTOR,
-    #[cfg(feature = "channel-irc")]
-    &crate::channels::irc::DESCRIPTOR,
 ];
 
 pub fn descriptor(name: &str) -> Option<&'static dyn ChannelDescriptor> {
@@ -134,19 +126,10 @@ pub struct PreparedChannels {
     pub runtimes: Vec<ChannelRuntime>,
 }
 
-fn experimental_opted_in(config: &Config, section: &str) -> bool {
-    config
-        .channels
-        .get(section)
-        .and_then(|v| v.get("experimental"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-}
-
 /// Build every enabled channel in table order.
 ///
-/// Fails when the config enables a channel this build was compiled without,
-/// or an experimental channel that was not opted into.
+/// Fails when the config names a removed channel or enables a channel this
+/// build was compiled without.
 pub fn prepare_channels(config: &Config) -> Result<PreparedChannels, String> {
     prepare_from(config, CHANNELS)
 }
@@ -179,15 +162,6 @@ fn prepare_from(
         let section = descriptor.config_section();
         if !config.channel_enabled(section) {
             continue;
-        }
-        if descriptor.tier() == SupportTier::Experimental && !experimental_opted_in(config, section)
-        {
-            return Err(format!(
-                "channels.{section}: the {label} channel is experimental. It is not covered by \
-                 the 1.x compatibility promise and may change or be removed in a minor release. \
-                 Set `channels.{section}.experimental: true` to use it, or remove the section.",
-                label = descriptor.declaration().label,
-            ));
         }
         for runtime in descriptor.build(config)? {
             if let Some(model) = runtime.model.as_deref() {
@@ -258,10 +232,7 @@ pub fn register_webhook_routes(mut router: axum::Router, state: Arc<AppState>) -
 pub fn channel_names_for_help() -> String {
     CHANNELS
         .iter()
-        .map(|d| match d.tier() {
-            SupportTier::Supported => d.name().to_string(),
-            SupportTier::Experimental => format!("{} (experimental)", d.name()),
-        })
+        .map(|d| d.name())
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -290,9 +261,7 @@ mod tests {
             feature = "channel-discord",
             feature = "channel-slack",
             feature = "channel-feishu",
-            feature = "channel-weixin",
-            feature = "channel-webhook",
-            feature = "channel-irc"
+            feature = "channel-webhook"
         ))]
         {
             let table: Vec<&str> = CHANNELS.iter().map(|d| d.name()).collect();
@@ -307,22 +276,19 @@ mod tests {
         let err = prepare_channels(&cfg).err().expect("must fail");
         assert!(err.contains("channels.dingtalk"), "{err}");
         assert!(err.contains("webhook"), "{err}");
-    }
 
-    #[cfg(feature = "channel-irc")]
-    #[test]
-    fn experimental_channel_needs_an_explicit_opt_in() {
-        let cfg = config_with("irc:\n  server: irc.example.invalid\n  nick: claw\n");
-        let err = prepare_channels(&cfg).err().expect("must fail");
-        assert!(err.contains("experimental"), "{err}");
-        assert!(err.contains("channels.irc.experimental: true"), "{err}");
-
-        let cfg = config_with(
+        // Removed in 1.1.1; IRC's old `experimental: true` opt-in does not
+        // bring it back.
+        for yaml in [
+            "weixin:\n  enabled: true\n",
             "irc:\n  experimental: true\n  server: irc.example.invalid\n  nick: claw\n",
-        );
-        let prepared = prepare_channels(&cfg).expect("opted in");
-        assert!(prepared.runtimes.iter().any(|r| r.name == "irc"));
-        assert!(prepared.registry.get("irc").is_some());
+        ] {
+            let err = prepare_channels(&config_with(yaml))
+                .err()
+                .expect("must fail");
+            assert!(err.contains("removed in MicroClaw 1.1.1"), "{err}");
+            assert!(err.contains("channels.webhook.accounts."), "{err}");
+        }
     }
 
     #[test]

@@ -465,6 +465,46 @@ fn starting_on_031_data_takes_a_backup_before_migrating() {
 }
 
 #[test]
+fn weixin_and_irc_sections_are_refused_and_dry_run_prints_the_webhook_replacement() {
+    // Both channels were removed in 1.1.1; a 1.x config that still has them
+    // (IRC with its old `experimental: true` opt-in) no longer loads.
+    let port = free_port();
+    let install = install_fixture(port);
+    let config = format!(
+        "version: 1\nllm_provider: anthropic\napi_key: fixture-placeholder-key\ndata_dir: \"./microclaw.data\"\nweb_port: {port}\nchannels:\n  web:\n    enabled: true\n  weixin:\n    enabled: true\n    webhook_token: wx-placeholder\n    allowed_user_ids: \"alice@im.wechat\"\n  irc:\n    enabled: true\n    experimental: true\n    server: irc.example.invalid\n    nick: claw\n    channels: \"#general\"\n"
+    );
+    std::fs::write(&install.config, config).unwrap();
+
+    let (code, out) = run(&install, &["config", "check"]);
+    assert_ne!(code, 0, "{out}");
+    for expected in [
+        "channels.weixin: the Weixin (WeChat) channel was removed in MicroClaw 1.1.1",
+        "channels.irc: the IRC channel was removed in MicroClaw 1.1.1",
+        "channels.webhook.accounts.weixin",
+        "channels.webhook.accounts.irc",
+    ] {
+        assert!(out.contains(expected), "missing {expected:?} in:\n{out}");
+    }
+
+    let (code, out) = run(&install, &["upgrade", "--dry-run"]);
+    assert_eq!(code, 1, "action needed:\n{out}");
+    for expected in [
+        "[removed-channels] 2 configured channel(s) no longer exist: weixin, irc",
+        "webhook:\n              accounts:\n                weixin:\n",
+        "(was POST /weixin/messages with x-weixin-webhook-token)",
+        "allowed_senders: [\"alice@im.wechat\"]",
+        "webhook:\n              accounts:\n                irc:\n",
+        "your bridge connects to irc.example.invalid:6667 (tls: false) as claw and joins #general",
+    ] {
+        assert!(out.contains(expected), "missing {expected:?} in:\n{out}");
+    }
+    assert!(
+        !out.contains("wx-placeholder"),
+        "secrets are not printed:\n{out}"
+    );
+}
+
+#[test]
 fn data_directory_older_than_031_is_refused_with_the_install_command() {
     let port = free_port();
     let install = install_fixture(port);

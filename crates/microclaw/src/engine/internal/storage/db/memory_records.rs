@@ -67,14 +67,13 @@ impl MemoryScope {
 ///
 /// Display names are not unique and anyone can change theirs, so a memory
 /// is owned by the platform's sender id. `None` when the channel has no
-/// stable id: no id given, IRC (nicks can be taken by anyone) and the web
-/// console and ACP (their callers are operators). Such senders get
-/// chat-wide memories.
+/// stable id: no id given, and the web console and ACP (their callers are
+/// operators). Such senders get chat-wide memories.
 pub fn stable_sender_key(channel: &str, sender_id: Option<&str>) -> Option<String> {
     let channel = channel.trim();
     let id = sender_id.map(str::trim).filter(|s| !s.is_empty())?;
     let base = channel.split('.').next().unwrap_or(channel);
-    if channel.is_empty() || matches!(base, "irc" | "web" | "acp") {
+    if channel.is_empty() || matches!(base, "web" | "acp") {
         return None;
     }
     Some(format!("{channel}:{id}"))
@@ -1120,8 +1119,7 @@ mod tests {
             stable_sender_key("webhook.team", Some(" u-1 ")).as_deref(),
             Some("webhook.team:u-1")
         );
-        // Nicks, operator consoles and unknown senders fall back to chat-wide.
-        assert_eq!(stable_sender_key("irc", Some("alice")), None);
+        // Operator consoles and unknown senders fall back to chat-wide.
         assert_eq!(stable_sender_key("web", Some("web-user")), None);
         assert_eq!(stable_sender_key("acp", Some("x")), None);
         assert_eq!(stable_sender_key("discord", None), None);

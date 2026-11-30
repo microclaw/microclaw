@@ -24,23 +24,20 @@ async function reloadChannels(page: Page) {
   await expect(page.getByTestId('channels-card')).toBeVisible()
 }
 
-test('lists exactly the channels the Server supports, with their tier', async ({ page }) => {
+test('lists exactly the channels the Server supports', async ({ page }) => {
   // The capability matrix is generated from the Server's channel
   // declarations (src/channels/capabilities.rs); the console must offer the
-  // same channels, no more and no fewer, and mark the same ones experimental.
+  // same channels, no more and no fewer, in the same order.
   const matrix = readFileSync(path.join(repoRoot, 'docs', 'generated', 'channel-capabilities.md'), 'utf8')
-  const declared = [...matrix.matchAll(/^\| [^|]*\(`([a-z_]+)`\) \| (supported|experimental) \|/gm)].map((m) => ({ name: m[1], tier: m[2] }))
-  expect(declared.length).toBeGreaterThanOrEqual(8)
+  const declared = [...matrix.matchAll(/^\| [^|]*\(`([a-z_]+)`\) \| (?:yes|no) \|/gm)].map((m) => m[1])
+  expect(declared).toEqual(['telegram', 'discord', 'slack', 'feishu', 'web', 'webhook'])
 
   await signIn(page)
   await openPage(page, 'Channels & Model')
   const sections = page.getByTestId('channels-card').locator('details[data-testid^="channel-"]')
   await expect(sections).toHaveCount(declared.length)
   const shown = await sections.evaluateAll((nodes) =>
-    nodes.map((node) => ({
-      name: node.getAttribute('data-testid')!.replace(/^channel-/, ''),
-      tier: node.querySelector('summary')!.textContent!.includes('experimental') ? 'experimental' : 'supported',
-    })),
+    nodes.map((node) => node.getAttribute('data-testid')!.replace(/^channel-/, '')),
   )
   expect(shown).toEqual(declared)
 })
@@ -99,14 +96,13 @@ test('sends only the edited channel and model sections', async ({ page }) => {
   await telegram.getByLabel('bot_username', { exact: true }).fill('claw_bot')
   await telegram.getByLabel('allowed_user_ids').first().fill('11, 22')
 
-  // IRC is experimental and needs its opt-in; it keeps its string-typed values.
-  const irc = page.getByTestId('channel-irc')
-  await irc.locator('summary').first().click()
-  await expect(irc.locator('summary').first()).toContainText('experimental')
-  await irc.getByRole('switch', { name: /experimental/ }).check()
-  await irc.getByLabel('server', { exact: true }).fill('irc.example.org')
-  await irc.getByLabel('port', { exact: true }).fill('6697')
-  await irc.getByLabel('tls', { exact: true }).selectOption('true')
+  // Slack: a number field travels as a number.
+  const slack = page.getByTestId('channel-slack')
+  await slack.locator('summary').first().click()
+  await slack.getByRole('switch', { name: /Enabled/ }).check()
+  await slack.getByLabel('bot_token', { exact: true }).fill('xoxb-slack-test-token')
+  await slack.getByLabel('app_token', { exact: true }).fill('xapp-slack-test-token')
+  await slack.getByLabel('inbound_image_max_mb', { exact: true }).fill('20')
 
   // Model.
   await page.getByTestId('model-card').getByLabel('model', { exact: true }).fill('claude-opus-4-1-20250805')
@@ -121,7 +117,7 @@ test('sends only the edited channel and model sections', async ({ page }) => {
   expect(body!).not.toHaveProperty('api_key')
   expect(body!).not.toHaveProperty('provider_presets')
   expect(body!).not.toHaveProperty('web_port')
-  expect(Object.keys(body!.channel_configs).sort()).toEqual(['irc', 'telegram'])
+  expect(Object.keys(body!.channel_configs).sort()).toEqual(['slack', 'telegram'])
   expect(body!.channel_configs.telegram).toEqual({
     enabled: true,
     // Platform ids travel as strings, never through a JS number.
@@ -129,7 +125,13 @@ test('sends only the edited channel and model sections', async ({ page }) => {
     default_account: 'main',
     accounts: { main: { enabled: true, bot_token: '123456:telegram-test-token', bot_username: 'claw_bot' } },
   })
-  expect(body!.channel_configs.irc).toEqual({ experimental: true, server: 'irc.example.org', port: '6697', tls: 'true' })
+  expect(body!.channel_configs.slack).toEqual({
+    enabled: true,
+    default_account: 'main',
+    accounts: {
+      main: { enabled: true, bot_token: 'xoxb-slack-test-token', app_token: 'xapp-slack-test-token', inbound_image_max_mb: 20 },
+    },
+  })
 })
 
 test('rejects invalid values before saving', async ({ page }) => {
@@ -147,14 +149,6 @@ test('rejects invalid values before saving', async ({ page }) => {
   await page.getByTestId('save-bar').getByRole('button', { name: 'Save' }).click()
   await expect(page.getByTestId('save-status')).toContainText('Save failed: telegram.allowed_user_ids must be a CSV or JSON array of integers')
   await telegram.getByLabel('allowed_user_ids').first().fill('')
-
-  // IRC without its opt-in would stop the Server from starting.
-  const irc = page.getByTestId('channel-irc')
-  await irc.locator('summary').first().click()
-  await irc.getByLabel('server', { exact: true }).fill('irc.example.org')
-  await page.getByTestId('save-bar').getByRole('button', { name: 'Save' }).click()
-  await expect(page.getByTestId('save-status')).toContainText('Save failed: IRC is experimental')
-  await expect(page.getByTestId('save-status')).toContainText('channels.irc.experimental: true')
   expect(puts).toBe(0)
 })
 

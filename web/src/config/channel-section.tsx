@@ -54,7 +54,6 @@ export function ChannelSection({ def, channel, update, context }: {
       title={def.title}
       meta={
         <>
-          {def.tier === 'experimental' ? <Badge tone="warn">experimental</Badge> : null}
           <StateBadge on={named ? channel.enabled && channel.accounts.length > 0 : channel.enabled} />
         </>
       }

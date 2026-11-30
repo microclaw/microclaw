@@ -13,16 +13,14 @@ The inbound pipeline drives progress updates, approval prompts and file-diff mes
 - **Approval buttons** need *buttons*; without them the approval prompt is plain text answered with `1`, `2` or `3`.
 - **File-diff messages** are plain messages and work on every channel (same opt-in as the heartbeat).
 
-| Channel | Tier | Edit message | Buttons | Send file | Threads | Reply quote | Typing | Pin | Idempotent send | Max text | Cargo feature |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| Telegram (`telegram`) | supported | yes | yes | yes | yes | yes | yes | yes | no | 4096 | `channel-telegram` |
-| Discord (`discord`) | supported | yes | yes | yes | no | yes | yes | no | no | 2000 | `channel-discord` |
-| Slack (`slack`) | supported | yes | yes | yes | yes | no | no | no | no | 4000 | `channel-slack` |
-| Feishu / Lark (`feishu`) | supported | yes | yes | yes | yes | yes | no | yes | yes | 4000 | `channel-feishu` |
-| Weixin (`weixin`) | supported | no | no | yes | no | yes | yes | no | yes | 2048 | `channel-weixin` |
-| Web (`web`) | supported | yes | yes | no | no | no | yes | no | no | no limit | always built |
-| Generic webhook (`webhook`) | supported | no | no | no | no | yes | no | no | yes | no limit | `channel-webhook` |
-| IRC (`irc`) | experimental | no | no | no | no | no | no | no | no | 380 | `channel-irc` |
+| Channel | Edit message | Buttons | Send file | Threads | Reply quote | Typing | Pin | Idempotent send | Max text | Cargo feature |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Telegram (`telegram`) | yes | yes | yes | yes | yes | yes | yes | no | 4096 | `channel-telegram` |
+| Discord (`discord`) | yes | yes | yes | no | yes | yes | no | no | 2000 | `channel-discord` |
+| Slack (`slack`) | yes | yes | yes | yes | no | no | no | no | 4000 | `channel-slack` |
+| Feishu / Lark (`feishu`) | yes | yes | yes | yes | yes | no | yes | yes | 4000 | `channel-feishu` |
+| Web (`web`) | yes | yes | no | no | no | yes | no | no | no limit | always built |
+| Generic webhook (`webhook`) | no | no | no | no | yes | no | no | yes | no limit | `channel-webhook` |
 
 ## Notes
 
@@ -47,12 +45,6 @@ The inbound pipeline drives progress updates, approval prompts and file-diff mes
 - Feishu has no typing indicator API; set `ack_reaction: true` to acknowledge with a reaction instead.
 - Pin and unpin use the message pin API; the app needs the pin permission in the Feishu developer console.
 
-### Weixin
-
-- The Weixin iLink bot API cannot edit a sent message, so there is no progress heartbeat; file-diff messages are still sent when `progress_updates` is enabled.
-- The API has no buttons or cards: approval prompts are plain text answered with `1`, `2` or `3`.
-- Only direct chats are delivered to iLink bots, so there are no threads and nothing to pin.
-
 ### Web
 
 - The built-in Web UI renders streaming, approvals and diffs itself from the run event stream (SSE); it does not use adapter actions.
@@ -63,8 +55,3 @@ The inbound pipeline drives progress updates, approval prompts and file-diff mes
 - The outbound protocol is one text message per call: no edits, buttons or files. Approval prompts are plain text.
 - Every outbound call carries an `idempotency_key` the bridge can use to drop retries.
 - The inbound body may carry `reply_to` so the bridge can forward a quoted message.
-
-### IRC
-
-- IRC is a line protocol: no edits, buttons, files, threads or typing indicator.
-- Experimental: enable with `experimental: true` under `channels.irc`.

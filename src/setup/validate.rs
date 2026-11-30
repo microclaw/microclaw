@@ -489,9 +489,6 @@ impl SetupApp {
 
         for ch in DYNAMIC_CHANNELS {
             if self.channel_enabled(ch.name) {
-                if dynamic_channel_uses_minimal_setup(ch.name) {
-                    continue;
-                }
                 let bot_count_key = dynamic_bot_count_field_key(ch.name);
                 let bot_count = parse_bot_count(&self.field_value(&bot_count_key), &bot_count_key)?;
                 let mut seen_any = false;

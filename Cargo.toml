@@ -48,9 +48,7 @@ default = [
     "channel-discord",
     "channel-slack",
     "channel-feishu",
-    "channel-weixin",
     "channel-webhook",
-    "channel-irc",
 ]
 embedded-web-ui = []
 # One feature per channel, all on by default. A build can leave a channel
@@ -60,9 +58,7 @@ channel-telegram = ["dep:teloxide"]
 channel-discord = ["dep:serenity"]
 channel-slack = []
 channel-feishu = []
-channel-weixin = []
 channel-webhook = []
-channel-irc = []
 sqlite-vec = ["microclaw/sqlite-vec"]
 journald = ["microclaw/journald"]
 
@@ -72,8 +68,6 @@ journald = ["microclaw/journald"]
 microclaw = { version = "=1.1.1", path = "crates/microclaw", default-features = false, features = ["server-internals", "document-tools", "otel", "acp", "cli"] }
 teloxide = { version = "0.17", features = ["macros"], optional = true }
 tokio = { version = "1", features = ["full"] }
-tokio-native-tls = "0.3"
-native-tls = "0.2"
 reqwest = { version = "0.12", features = ["json", "blocking"] }
 rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 serde = { version = "1", features = ["derive"] }
@@ -86,13 +80,9 @@ agent-client-protocol = "0.10.4"
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 serde_yaml = "0.9"
-urlencoding = "2"
 base64 = "0.22"
-aes = "0.8"
-ecb = { version = "0.1", features = ["alloc"] }
 chrono-tz = "0.10"
 sha2 = "0.10"
-md5 = "0.7"
 axum = { version = "0.7", features = ["ws"] }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 crossterm = "0.29"
@@ -107,7 +97,6 @@ argon2 = "0.5"
 clap = { version = "4.6", features = ["derive"] }
 http = "1"
 shellexpand = "3.1.2"
-qrcode = "0.14"
 
 [dev-dependencies]
 microclaw = { version = "=1.1.1", path = "crates/microclaw", default-features = false, features = ["test-support"] }

@@ -104,10 +104,7 @@ impl Tool for ReportProgressTool {
 
         // Progress is always recorded on the run timeline (so subagents_list /
         // standup can show it); delivery to chat is what the toggle controls.
-        if !self.config.subagents.progress_reports
-            || auth.caller_channel == "weixin"
-            || auth.caller_channel.starts_with("weixin.")
-        {
+        if !self.config.subagents.progress_reports {
             return ToolResult::success(
                 json!({"status": "recorded", "delivered": false, "reason": "disabled"}).to_string(),
             );

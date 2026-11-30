@@ -88,7 +88,7 @@ const isStoredSecret = (value: unknown): boolean => typeof value === 'string' &&
 
 function draftValue(raw: unknown, def: FieldDef): string {
   if (def.kind === 'secret') return ''
-  if (def.kind === 'bool' || def.kind === 'switch') {
+  if (def.kind === 'bool') {
     if (typeof raw === 'boolean') return raw ? 'true' : 'false'
     const lowered = text(raw).trim().toLowerCase()
     if (['true', '1', 'yes'].includes(lowered)) return 'true'
@@ -310,14 +310,12 @@ function encodeField(def: FieldDef, raw: string, name: string): unknown {
   switch (def.kind) {
     case 'bool':
       if (value !== 'true' && value !== 'false') throw new Error(`${name} must be true or false`)
-      return def.asString ? value : value === 'true'
-    case 'switch':
-      return value === 'true' ? true : undefined
+      return value === 'true'
     case 'number':
       if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) {
         throw new Error(`${name} must be a non-negative integer`)
       }
-      return def.asString ? value : Number(value)
+      return Number(value)
     case 'id-list': {
       const list = parseIdList(value, name)
       return list.length > 0 ? list : undefined
@@ -358,7 +356,7 @@ function encodeFields(defs: FieldDef[], source: FieldSource, prefix: string, sou
     const before = (source.original[def.key] || '').trim()
     if (encoded !== undefined) {
       out[def.key] = encoded
-    } else if (before && !(def.kind === 'switch' && before !== 'true')) {
+    } else if (before) {
       // The field had a value and was emptied: remove the key.
       out[def.key] = null
     }
@@ -393,12 +391,6 @@ function accountPayload(def: ChannelDef, account: AccountDraft, id: string, soul
 function channelPayload(def: ChannelDef, channel: ChannelDraft, soulsDir: string): Record<string, unknown> {
   const out: Record<string, unknown> = encodeFields(def.fields, channel, def.name, soulsDir)
   if (channel.enabledTouched) out.enabled = channel.enabled
-  if (def.tier === 'experimental' && channel.values.experimental !== 'true' && !(channel.enabledTouched && !channel.enabled)) {
-    const writes = Object.entries(out).some(([key, value]) => key !== 'experimental' && value !== null)
-    if (writes) {
-      throw new Error(`${def.title} is experimental: turn on "experimental" in its section (channels.${def.name}.experimental: true), or the Server will refuse to start it.`)
-    }
-  }
   if (def.accountFields) {
     const named = def.accounts === 'named'
     const defaultAccount = channel.defaultAccount.trim() || 'main'

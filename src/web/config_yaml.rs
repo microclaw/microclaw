@@ -230,7 +230,7 @@ pub(crate) fn is_id_list_key(key: &str) -> bool {
 }
 
 /// ID-list keys of a channel whose config struct expects integers. Other
-/// channels (Slack, Weixin, ...) use the same key names for textual ids, which
+/// channels (Slack, ...) use the same key names for textual ids, which
 /// must stay strings on disk.
 pub(crate) fn numeric_id_list_keys(channel: &str) -> &'static [&'static str] {
     match channel {

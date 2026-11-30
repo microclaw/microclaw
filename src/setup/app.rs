@@ -1870,9 +1870,6 @@ impl SetupApp {
     }
 
     pub(crate) fn dynamic_bot_count(&self, channel: &str) -> usize {
-        if dynamic_channel_is_single_connection(channel) {
-            return 1;
-        }
         let key = dynamic_bot_count_field_key(channel);
         parse_bot_count(&self.field_value(&key), &key).unwrap_or(1)
     }
@@ -2220,23 +2217,6 @@ channels:
     #[test]
     fn test_provider_preset_field_label_uses_default_model() {
         assert_eq!(SetupApp::provider_preset_field_labels()[3], "Default model");
-    }
-
-    #[test]
-    fn test_validate_local_accepts_minimal_weixin() {
-        let mut app = SetupApp::new();
-        if let Some(field) = app.fields.iter_mut().find(|f| f.key == "ENABLED_CHANNELS") {
-            field.value = "weixin".to_string();
-        }
-        if let Some(field) = app.fields.iter_mut().find(|f| f.key == "LLM_PROVIDER") {
-            field.value = "anthropic".to_string();
-        }
-        if let Some(field) = app.fields.iter_mut().find(|f| f.key == "LLM_API_KEY") {
-            field.value = "key".to_string();
-        }
-
-        let result = app.validate_local();
-        assert!(result.is_ok(), "validate_local failed: {result:?}");
     }
 
     #[test]

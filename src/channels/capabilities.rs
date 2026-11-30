@@ -1,8 +1,7 @@
-//! Channel declarations: name, support tier and capability set.
+//! Channel declarations: name, cargo feature and capability set.
 //!
 //! This table is the single source of truth. Each adapter returns its entry
-//! from `ChannelAdapter::capabilities`, the registry reads tier and name from
-//! it, and `scripts/generate_docs_artifacts.mjs` parses this file to publish
+//! from `ChannelAdapter::capabilities`, the registry reads the name from it, and `scripts/generate_docs_artifacts.mjs` parses this file to publish
 //! the capability matrix (`docs/generated/channel-capabilities.md`). Keep
 //! every declaration a plain literal in the shape used below so the
 //! generator can read it; `node scripts/generate_docs_artifacts.mjs --check`
@@ -10,23 +9,12 @@
 
 use microclaw::engine::channel_adapter::ChannelCapabilities;
 
-/// How much the project stands behind a channel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SupportTier {
-    /// Covered by the contract tests and the 1.x compatibility promise.
-    Supported,
-    /// Works, but may change or be removed in a minor release. Has to be
-    /// opted into with `experimental: true` in the channel's config section.
-    Experimental,
-}
-
 /// One channel's static declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChannelDeclaration {
     /// Config section under `channels:` and the base channel name.
     pub name: &'static str,
     pub label: &'static str,
-    pub tier: SupportTier,
     /// Cargo feature that compiles the channel in (`None` = always built).
     pub feature: Option<&'static str>,
     pub capabilities: ChannelCapabilities,
@@ -38,7 +26,6 @@ pub struct ChannelDeclaration {
 pub const TELEGRAM: ChannelDeclaration = ChannelDeclaration {
     name: "telegram",
     label: "Telegram",
-    tier: SupportTier::Supported,
     feature: Some("channel-telegram"),
     capabilities: ChannelCapabilities {
         edit_message: true,
@@ -60,7 +47,6 @@ pub const TELEGRAM: ChannelDeclaration = ChannelDeclaration {
 pub const DISCORD: ChannelDeclaration = ChannelDeclaration {
     name: "discord",
     label: "Discord",
-    tier: SupportTier::Supported,
     feature: Some("channel-discord"),
     capabilities: ChannelCapabilities {
         edit_message: true,
@@ -82,7 +68,6 @@ pub const DISCORD: ChannelDeclaration = ChannelDeclaration {
 pub const SLACK: ChannelDeclaration = ChannelDeclaration {
     name: "slack",
     label: "Slack",
-    tier: SupportTier::Supported,
     feature: Some("channel-slack"),
     capabilities: ChannelCapabilities {
         edit_message: true,
@@ -104,7 +89,6 @@ pub const SLACK: ChannelDeclaration = ChannelDeclaration {
 pub const FEISHU: ChannelDeclaration = ChannelDeclaration {
     name: "feishu",
     label: "Feishu / Lark",
-    tier: SupportTier::Supported,
     feature: Some("channel-feishu"),
     capabilities: ChannelCapabilities {
         edit_message: true,
@@ -124,33 +108,9 @@ pub const FEISHU: ChannelDeclaration = ChannelDeclaration {
     ],
 };
 
-pub const WEIXIN: ChannelDeclaration = ChannelDeclaration {
-    name: "weixin",
-    label: "Weixin",
-    tier: SupportTier::Supported,
-    feature: Some("channel-weixin"),
-    capabilities: ChannelCapabilities {
-        edit_message: false,
-        buttons: false,
-        send_file: true,
-        threads: false,
-        reply_quote: true,
-        typing_indicator: true,
-        pin: false,
-        idempotent_send: true,
-        max_text_len: Some(2048),
-    },
-    notes: &[
-        "The Weixin iLink bot API cannot edit a sent message, so there is no progress heartbeat; file-diff messages are still sent when `progress_updates` is enabled.",
-        "The API has no buttons or cards: approval prompts are plain text answered with `1`, `2` or `3`.",
-        "Only direct chats are delivered to iLink bots, so there are no threads and nothing to pin.",
-    ],
-};
-
 pub const WEB: ChannelDeclaration = ChannelDeclaration {
     name: "web",
     label: "Web",
-    tier: SupportTier::Supported,
     feature: None,
     capabilities: ChannelCapabilities {
         edit_message: true,
@@ -172,7 +132,6 @@ pub const WEB: ChannelDeclaration = ChannelDeclaration {
 pub const WEBHOOK: ChannelDeclaration = ChannelDeclaration {
     name: "webhook",
     label: "Generic webhook",
-    tier: SupportTier::Supported,
     feature: Some("channel-webhook"),
     capabilities: ChannelCapabilities {
         edit_message: false,
@@ -192,32 +151,8 @@ pub const WEBHOOK: ChannelDeclaration = ChannelDeclaration {
     ],
 };
 
-pub const IRC: ChannelDeclaration = ChannelDeclaration {
-    name: "irc",
-    label: "IRC",
-    tier: SupportTier::Experimental,
-    feature: Some("channel-irc"),
-    capabilities: ChannelCapabilities {
-        edit_message: false,
-        buttons: false,
-        send_file: false,
-        threads: false,
-        reply_quote: false,
-        typing_indicator: false,
-        pin: false,
-        idempotent_send: false,
-        max_text_len: Some(380),
-    },
-    notes: &[
-        "IRC is a line protocol: no edits, buttons, files, threads or typing indicator.",
-        "Experimental: enable with `experimental: true` under `channels.irc`.",
-    ],
-};
-
-/// Every channel, supported tier first, in the order the docs list them.
-pub const ALL: &[&ChannelDeclaration] = &[
-    &TELEGRAM, &DISCORD, &SLACK, &FEISHU, &WEIXIN, &WEB, &WEBHOOK, &IRC,
-];
+/// Every channel, in the order the docs list them.
+pub const ALL: &[&ChannelDeclaration] = &[&TELEGRAM, &DISCORD, &SLACK, &FEISHU, &WEB, &WEBHOOK];
 
 pub use microclaw::engine::channel_adapter::{
     check_removed_channels, removed_channel_message, MIGRATION_DOC, REMOVED_CHANNELS,
@@ -232,22 +167,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn declarations_are_unique_and_tiered() {
+    fn declarations_are_unique() {
         let mut names: Vec<&str> = ALL.iter().map(|d| d.name).collect();
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), ALL.len());
-        let supported: Vec<&str> = ALL
-            .iter()
-            .filter(|d| d.tier == SupportTier::Supported)
-            .map(|d| d.name)
-            .collect();
+        let names: Vec<&str> = ALL.iter().map(|d| d.name).collect();
         assert_eq!(
-            supported,
-            ["telegram", "discord", "slack", "feishu", "weixin", "web", "webhook"]
+            names,
+            ["telegram", "discord", "slack", "feishu", "web", "webhook"]
         );
-        assert_eq!(declaration("irc").unwrap().tier, SupportTier::Experimental);
-        assert!(declaration("dingtalk").is_none());
+        for removed in REMOVED_CHANNELS {
+            assert!(declaration(removed).is_none(), "{removed}");
+        }
     }
 
     #[test]
@@ -263,11 +195,14 @@ mod tests {
     #[test]
     fn removed_channels_fail_with_a_pointer_to_the_webhook_channel() {
         assert!(check_removed_channels(["telegram", "web", "webhook"]).is_ok());
-        let err = check_removed_channels(["telegram", "dingtalk", "imessage"]).unwrap_err();
+        let err = check_removed_channels(["telegram", "dingtalk", "imessage", "weixin", "irc"])
+            .unwrap_err();
         assert!(err.contains("channels.dingtalk"));
         assert!(err.contains("generic `webhook` channel"));
         assert!(err.contains("channels.webhook.accounts.dingtalk"));
         assert!(err.contains("channels.imessage"));
+        assert!(err.contains("channels.webhook.accounts.weixin"));
+        assert!(err.contains("channels.webhook.accounts.irc"));
         assert!(err.contains(MIGRATION_DOC));
     }
 }

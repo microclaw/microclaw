@@ -1,5 +1,5 @@
 // Renders one schema-defined config field.
-import { Button, Field, SelectField, Switch, TextField } from '../ui'
+import { Button, Field, SelectField, TextField } from '../ui'
 import { CLEAR_SECRET, type ProfileDraft } from './model'
 import type { FieldDef } from './schema'
 
@@ -92,8 +92,6 @@ export function ConfigField({ def, value, stored, onChange, context }: {
       )
     case 'soul':
       return <SoulField def={def} value={value} onChange={onChange} soulFiles={context.soulFiles} />
-    case 'switch':
-      return <Switch label={def.key} help={def.help} checked={value === 'true'} onChange={(on) => onChange(on ? 'true' : '')} />
     case 'secret':
       if (value === CLEAR_SECRET) {
         return (

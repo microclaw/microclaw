@@ -251,8 +251,8 @@ impl ReflectorAttribution {
     /// Owner for one extracted item: `Ok(Some(speaker))` personal,
     /// `Ok(None)` chat-wide, `Err(())` a personal fact in a shared chat
     /// with no usable owner (dropped rather than shared with everyone).
-    /// A speaker without a stable id (IRC) cannot own a memory, so facts
-    /// about them are chat-wide.
+    /// A speaker without a stable id (web, ACP, no sender id) cannot own a
+    /// memory, so facts about them are chat-wide.
     #[allow(clippy::result_unit_err)]
     pub fn owner_for(
         &self,

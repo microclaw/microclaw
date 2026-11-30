@@ -503,14 +503,15 @@ fn findings_for(installation: &Installation, state: Option<SchemaState>) -> Vec<
     findings
 }
 
-/// How a removed bridge channel's 0.31 section maps onto a `webhook` account.
+/// How a removed channel's old section maps onto a `webhook` account.
 struct BridgeMapping {
     name: &'static str,
-    /// 0.31 default of `webhook_path`.
-    old_path: &'static str,
-    /// 0.31 key that held the inbound token.
+    /// Old default of `webhook_path`; `None` when the channel had no inbound
+    /// webhook and connected to the platform itself (IRC).
+    old_path: Option<&'static str>,
+    /// Old key that held the inbound token.
     token_key: &'static str,
-    /// 0.31 header that carried it.
+    /// Old header that carried it.
     old_header: &'static str,
     outbound: BridgeOutbound,
     /// 0.31 allow-list key (a comma-separated string) that maps onto
@@ -528,7 +529,7 @@ enum BridgeOutbound {
 const BRIDGE_MAPPINGS: &[BridgeMapping] = &[
     BridgeMapping {
         name: "dingtalk",
-        old_path: "/dingtalk/events",
+        old_path: Some("/dingtalk/events"),
         token_key: "webhook_token",
         old_header: "x-dingtalk-webhook-token",
         outbound: BridgeOutbound::Bridge(
@@ -538,7 +539,7 @@ const BRIDGE_MAPPINGS: &[BridgeMapping] = &[
     },
     BridgeMapping {
         name: "qq",
-        old_path: "/qq/events",
+        old_path: Some("/qq/events"),
         token_key: "webhook_token",
         old_header: "x-qq-webhook-token",
         outbound: BridgeOutbound::Command("send_command"),
@@ -546,7 +547,7 @@ const BRIDGE_MAPPINGS: &[BridgeMapping] = &[
     },
     BridgeMapping {
         name: "signal",
-        old_path: "/signal/messages",
+        old_path: Some("/signal/messages"),
         token_key: "webhook_token",
         old_header: "x-signal-webhook-token",
         outbound: BridgeOutbound::Command("send_command"),
@@ -554,7 +555,7 @@ const BRIDGE_MAPPINGS: &[BridgeMapping] = &[
     },
     BridgeMapping {
         name: "nostr",
-        old_path: "/nostr/events",
+        old_path: Some("/nostr/events"),
         token_key: "webhook_token",
         old_header: "x-nostr-webhook-token",
         outbound: BridgeOutbound::Command("publish_command"),
@@ -562,7 +563,7 @@ const BRIDGE_MAPPINGS: &[BridgeMapping] = &[
     },
     BridgeMapping {
         name: "email",
-        old_path: "/email/webhook",
+        old_path: Some("/email/webhook"),
         token_key: "webhook_token",
         old_header: "x-email-webhook-token",
         outbound: BridgeOutbound::Bridge(
@@ -572,13 +573,33 @@ const BRIDGE_MAPPINGS: &[BridgeMapping] = &[
     },
     BridgeMapping {
         name: "whatsapp",
-        old_path: "/whatsapp/webhook",
+        old_path: Some("/whatsapp/webhook"),
         token_key: "webhook_verify_token",
         old_header: "the Meta verification handshake",
         outbound: BridgeOutbound::Bridge(
             "a bridge that calls the WhatsApp Cloud API with your `access_token` and `phone_number_id`",
         ),
         senders_key: Some("allowed_user_ids"),
+    },
+    BridgeMapping {
+        name: "weixin",
+        old_path: Some("/weixin/messages"),
+        token_key: "webhook_token",
+        old_header: "x-weixin-webhook-token",
+        outbound: BridgeOutbound::Bridge(
+            "a bridge that logs in to the Weixin iLink bot API, long-polls `ilink/bot/getupdates` and sends replies with `ilink/bot/sendmessage`",
+        ),
+        senders_key: Some("allowed_user_ids"),
+    },
+    BridgeMapping {
+        name: "irc",
+        old_path: None,
+        token_key: "webhook_token",
+        old_header: "",
+        outbound: BridgeOutbound::Bridge(
+            "an IRC bot that joins your channels, POSTs each line here and says the reply",
+        ),
+        senders_key: None,
     },
 ];
 
@@ -626,8 +647,11 @@ fn webhook_snippet(name: &str, section: &serde_yaml::Value) -> Option<String> {
                 "        token: \"<your channels.{name}.{}>\"\n",
                 mapping.token_key
             )),
+            None if mapping.old_path.is_none() => out.push_str(
+                "        token: \"<choose a long random secret>\"   # your bridge sends it as `Authorization: Bearer <token>`\n",
+            ),
             None => out.push_str(
-                "        token: \"<choose a long random secret>\"   # required in 1.0; 0.31 ran this endpoint without one\n",
+                "        token: \"<choose a long random secret>\"   # required by the webhook channel; the old endpoint ran without one\n",
             ),
         }
         match mapping.outbound {
@@ -669,11 +693,34 @@ fn webhook_snippet(name: &str, section: &serde_yaml::Value) -> Option<String> {
         {
             out.push_str("        enabled: false\n");
         }
-        let old_path = yaml_str(section, "webhook_path").unwrap_or(mapping.old_path);
+        let was = match mapping.old_path {
+            Some(default_path) => format!(
+                "was POST {} with {}",
+                yaml_str(section, "webhook_path").unwrap_or(default_path),
+                mapping.old_header
+            ),
+            None => format!("was a direct connection from MicroClaw to {name}"),
+        };
         out.push_str(&format!(
-            "# inbound: POST /api/v1/channels/webhook/{account}/messages with `Authorization: Bearer <token>`\n#          (was POST {old_path} with {})\n",
-            mapping.old_header
+            "# inbound: POST /api/v1/channels/webhook/{account}/messages with `Authorization: Bearer <token>`\n#          ({was})\n",
         ));
+    }
+    if name == "irc" {
+        let server = yaml_str(section, "server").unwrap_or("<server>");
+        let port = yaml_str(section, "port").unwrap_or("6667");
+        let nick = yaml_str(section, "nick").unwrap_or("<nick>");
+        let tls = yaml_str(section, "tls").unwrap_or("false");
+        out.push_str(&format!(
+            "# your bridge connects to {server}:{port} (tls: {tls}) as {nick}"
+        ));
+        if let Some(channels) = yaml_str(section, "channels") {
+            out.push_str(&format!(" and joins {channels}"));
+        }
+        out.push('\n');
+        if yaml_str(section, "password").is_some() {
+            out.push_str("# it also needs your channels.irc.password\n");
+        }
+        out.push_str("# mention_required has no equivalent: filter mentions in your bridge\n");
     }
     if name == "dingtalk" && yaml_str(section, "allowed_chat_ids").is_some() {
         out.push_str(
@@ -1640,6 +1687,82 @@ mod tests {
         // Every bridge mapping is a channel the engine lists as removed.
         for mapping in BRIDGE_MAPPINGS {
             assert!(REMOVED_CHANNELS.contains(&mapping.name), "{}", mapping.name);
+        }
+    }
+
+    #[test]
+    fn removed_weixin_and_irc_channels_get_a_webhook_snippet() {
+        let weixin: serde_yaml::Value = serde_yaml::from_str(
+            "enabled: true\nwebhook_token: wx-s3cret\nallowed_user_ids: \"alice@im.wechat, bob@im.wechat\"\nmodel: gpt-x\n",
+        )
+        .unwrap();
+        let snippet = webhook_snippet("weixin", &weixin).unwrap();
+        assert!(
+            snippet.contains("channels:\n  webhook:\n    accounts:\n      weixin:\n"),
+            "{snippet}"
+        );
+        assert!(
+            snippet.contains("token: \"<your channels.weixin.webhook_token>\""),
+            "{snippet}"
+        );
+        assert!(!snippet.contains("wx-s3cret"), "{snippet}");
+        assert!(snippet.contains("ilink/bot/sendmessage"), "{snippet}");
+        assert!(
+            snippet.contains("allowed_senders: [\"alice@im.wechat\", \"bob@im.wechat\"]"),
+            "{snippet}"
+        );
+        assert!(
+            snippet.contains("(was POST /weixin/messages with x-weixin-webhook-token)"),
+            "{snippet}"
+        );
+
+        // Weixin accounts each become a webhook account.
+        let accounts: serde_yaml::Value = serde_yaml::from_str(
+            "accounts:\n  main:\n    allowed_user_ids: a@im.wechat\n  ops:\n    enabled: false\n",
+        )
+        .unwrap();
+        let snippet = webhook_snippet("weixin", &accounts).unwrap();
+        assert!(snippet.contains("      weixin-main:\n"), "{snippet}");
+        assert!(snippet.contains("      weixin-ops:\n"), "{snippet}");
+
+        // IRC was flat (one connection) with experimental: true.
+        let irc: serde_yaml::Value = serde_yaml::from_str(
+            "enabled: true\nexperimental: true\nserver: irc.example.invalid\nport: \"6697\"\ntls: \"true\"\nnick: claw\nchannels: \"#general,#ops\"\npassword: irc-s3cret\n",
+        )
+        .unwrap();
+        let snippet = webhook_snippet("irc", &irc).unwrap();
+        assert!(
+            snippet.contains("channels:\n  webhook:\n    accounts:\n      irc:\n"),
+            "{snippet}"
+        );
+        assert!(
+            snippet.contains("token: \"<choose a long random secret>\""),
+            "{snippet}"
+        );
+        assert!(
+            snippet.contains("outbound_url: \"<URL of your bridge>\""),
+            "{snippet}"
+        );
+        assert!(
+            snippet.contains("(was a direct connection from MicroClaw to irc)"),
+            "{snippet}"
+        );
+        assert!(
+            snippet.contains(
+                "# your bridge connects to irc.example.invalid:6697 (tls: true) as claw and joins #general,#ops"
+            ),
+            "{snippet}"
+        );
+        assert!(!snippet.contains("irc-s3cret"), "{snippet}");
+        assert!(!snippet.contains("experimental"), "{snippet}");
+        for snippet in [snippet, webhook_snippet("weixin", &weixin).unwrap()] {
+            let yaml: String = snippet
+                .lines()
+                .filter(|l| !l.starts_with('#'))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+            assert!(parsed["channels"]["webhook"]["accounts"].is_mapping());
         }
     }
 

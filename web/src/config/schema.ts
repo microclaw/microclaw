@@ -1,7 +1,7 @@
 // Declarative channel forms for the Channels & Model page.
 //
 // CHANNELS is the one list of channels in the console: every channel the
-// Server can run, in the Server's order, with its support tier. The page, the
+// Server can run, in the Server's order. The page, the
 // draft model and the save payload all iterate it; the browser tests compare
 // it with the Server's generated capability matrix.
 //
@@ -19,8 +19,6 @@ export type FieldKind =
   | 'id-list'
   | 'profile'
   | 'soul'
-  /** A boolean shown as a switch; off removes the key. */
-  | 'switch'
   /** A shell command line, or a JSON array of strings run without a shell. */
   | 'command'
 
@@ -30,19 +28,13 @@ export type FieldDef = {
   help?: string
   placeholder?: string
   kind?: FieldKind
-  /** Send bool/number values as the strings the channel's config expects. */
-  asString?: boolean
   /** A new account cannot be saved without it. */
   required?: boolean
 }
 
-export type ChannelTier = 'supported' | 'experimental'
-
 export type ChannelDef = {
   name: string
   title: string
-  /** `experimental` channels need `experimental: true` in their section. */
-  tier: ChannelTier
   steps: string[]
   hint?: string
   fields: FieldDef[]
@@ -70,7 +62,6 @@ export const MAX_ACCOUNTS = 10
 export const CHANNELS: ChannelDef[] = [
   {
     name: 'telegram',
-    tier: 'supported',
     title: 'Telegram',
     steps: [
       'Open Telegram and chat with @BotFather.',
@@ -93,7 +84,6 @@ export const CHANNELS: ChannelDef[] = [
   },
   {
     name: 'discord',
-    tier: 'supported',
     title: 'Discord',
     steps: [
       'Create an application and bot in the Discord Developer Portal.',
@@ -112,7 +102,6 @@ export const CHANNELS: ChannelDef[] = [
   },
   {
     name: 'slack',
-    tier: 'supported',
     title: 'Slack',
     steps: [
       'Create an app at api.slack.com/apps.',
@@ -136,7 +125,6 @@ export const CHANNELS: ChannelDef[] = [
   },
   {
     name: 'feishu',
-    tier: 'supported',
     title: 'Feishu / Lark',
     steps: [
       'Create a custom app on the Feishu Open Platform (or Lark Developer).',
@@ -160,37 +148,7 @@ export const CHANNELS: ChannelDef[] = [
     ],
   },
   {
-    name: 'weixin',
-    tier: 'supported',
-    title: 'Weixin',
-    steps: [
-      'Enable Weixin, then log in once per account.',
-      'Run `microclaw weixin login` (or `microclaw weixin login --account ops`).',
-      'Configure webhook forwarding only if you relay inbound traffic externally.',
-    ],
-    hint: 'Native polling works after login.',
-    fields: [
-      { key: 'webhook_path', placeholder: '/weixin/messages', help: 'Inbound webhook path override.' },
-      { key: 'webhook_token', kind: 'secret', help: 'Channel-level webhook token.' },
-      { key: 'allowed_user_ids', placeholder: 'alice@im.wechat,bob@im.wechat', help: 'Channel-level allowlist (CSV).' },
-      { key: 'model', placeholder: 'gpt-5.2', help: 'Channel-level model override.' },
-      { key: 'base_url', placeholder: 'https://ilinkai.weixin.qq.com', help: 'Weixin API base URL.' },
-      { key: 'cdn_base_url', placeholder: 'https://novac2c.cdn.weixin.qq.com/c2c', help: 'Weixin CDN base URL.' },
-    ],
-    accounts: 'bots',
-    accountFields: [
-      { key: 'allowed_user_ids', placeholder: 'alice@im.wechat', help: 'Per-account allowlist (CSV).' },
-      { key: 'webhook_token', kind: 'secret', help: 'Per-account webhook token.' },
-      username(),
-      { key: 'model', placeholder: 'gpt-5.2', help: 'Per-account model override.' },
-      { key: 'base_url', help: 'Per-account API base URL.' },
-      { key: 'cdn_base_url', help: 'Per-account CDN base URL.' },
-      soul,
-    ],
-  },
-  {
     name: 'web',
-    tier: 'supported',
     title: 'Web',
     steps: [],
     fields: [],
@@ -198,7 +156,6 @@ export const CHANNELS: ChannelDef[] = [
   },
   {
     name: 'webhook',
-    tier: 'supported',
     title: 'Webhook (custom bridge)',
     steps: [
       'Add an account; its name is part of the inbound URL.',
@@ -206,7 +163,7 @@ export const CHANNELS: ChannelDef[] = [
       'Replies leave through outbound_url (a JSON POST) or outbound_command (message in the environment and on stdin). Set exactly one.',
       'Save, then restart MicroClaw.',
     ],
-    hint: 'This channel replaces the DingTalk, QQ, WhatsApp, Signal, Nostr and Email bridges of 0.31.',
+    hint: 'This channel replaces the DingTalk, QQ, WhatsApp, Signal, Nostr and Email bridges of 0.31, and the Weixin and IRC channels removed in 1.1.1.',
     fields: [],
     accounts: 'named',
     accountNamePattern: /^[A-Za-z0-9_-]{1,64}$/,
@@ -229,33 +186,6 @@ export const CHANNELS: ChannelDef[] = [
       if (url && !/^https?:\/\//.test(url)) return 'outbound_url must be an http(s) URL'
       return undefined
     },
-  },
-  {
-    name: 'irc',
-    tier: 'experimental',
-    title: 'IRC',
-    steps: [
-      'Turn on the experimental opt-in: IRC is not covered by the 1.0 support promise.',
-      'Set the server and nick.',
-      'List channels comma-separated, for example #general,#bot.',
-      'Use the TLS fields for secure endpoints.',
-    ],
-    hint: 'Experimental: the Server refuses to start an IRC section without experimental: true.',
-    fields: [
-      { key: 'experimental', kind: 'switch', help: 'channels.irc.experimental: true. Required to run the IRC channel.' },
-      { key: 'server', placeholder: 'irc.libera.chat', help: 'Server hostname.' },
-      { key: 'port', kind: 'number', asString: true, placeholder: '6697', help: 'Usually 6667, or 6697 with TLS.' },
-      { key: 'nick', placeholder: 'microclaw', help: 'Bot nickname.' },
-      { key: 'username', help: 'Defaults to the nick.' },
-      { key: 'real_name', help: 'Real name / gecos field.' },
-      { key: 'channels', placeholder: '#general,#bot', help: 'Comma-separated channels to join.' },
-      { key: 'password', kind: 'secret', help: 'Server password.' },
-      { key: 'mention_required', kind: 'bool', asString: true, help: 'Require a mention before replying in channels.' },
-      { key: 'tls', kind: 'bool', asString: true, help: 'Connect with TLS.' },
-      { key: 'tls_server_name', help: 'TLS SNI name. Defaults to the server.' },
-      { key: 'tls_danger_accept_invalid_certs', kind: 'bool', asString: true, help: 'Accept invalid certificates. Testing only.' },
-      profile('LLM provider profile for IRC.'),
-    ],
   },
 ]
 

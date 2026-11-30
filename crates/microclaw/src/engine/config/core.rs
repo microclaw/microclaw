@@ -658,7 +658,7 @@ pub struct Config {
     pub observability: Option<serde_yaml::Value>,
 
     // --- Channel registry (new dynamic config) ---
-    /// Per-channel configuration. Keys are channel names (e.g. "telegram", "discord", "slack", "irc", "web").
+    /// Per-channel configuration. Keys are channel names (e.g. "telegram", "discord", "slack", "webhook", "web").
     /// Each value is channel-specific config deserialized by the adapter.
     /// If empty, synthesized from legacy flat fields below in post_deserialize().
     #[serde(default)]
@@ -1415,9 +1415,7 @@ impl Config {
             ),
             ("slack", self.channels.contains_key("slack")),
             ("feishu", self.channels.contains_key("feishu")),
-            ("weixin", self.channels.contains_key("weixin")),
             ("webhook", self.channels.contains_key("webhook")),
-            ("irc", self.channels.contains_key("irc")),
             ("web", self.web_enabled || self.channels.contains_key("web")),
         ];
         let mut enabled = Vec::new();
@@ -3043,19 +3041,20 @@ voice_transcription_command: "whisper-mlx --file {file}"
     }
 
     #[test]
-    fn test_post_deserialize_irc_only() {
+    fn test_post_deserialize_webhook_only() {
         let yaml = r##"
 api_key: key
 channels:
-  irc:
+  webhook:
     enabled: true
-    server: "irc.example.com"
-    nick: "microclaw"
-    channels: "#microclaw"
+    accounts:
+      bridge:
+        token: "t"
+        outbound_url: "http://127.0.0.1:9/out"
 "##;
         let mut config: Config = serde_yaml::from_str(yaml).unwrap();
         config.post_deserialize().unwrap();
-        assert!(config.channel_enabled("irc"));
+        assert!(config.channel_enabled("webhook"));
     }
 
     #[test]

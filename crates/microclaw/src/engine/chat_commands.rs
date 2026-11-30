@@ -269,7 +269,7 @@ fn format_learning_run_detail(
 /// all content-security scans and the agent-created cap, then posts the
 /// outcome back to the chat. Queued rather than inline because slash
 /// commands must stay fast — an inline LLM round-trip would stall
-/// single-threaded channel loops (e.g. the Weixin poller) and webhook
+/// channel event loops and webhook
 /// handlers. Restricted to control chats: distilled skills alter future
 /// agent behavior in every chat.
 async fn handle_learn_command(state: &AppState, chat_id: i64) -> String {

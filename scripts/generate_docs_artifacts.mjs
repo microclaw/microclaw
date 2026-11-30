@@ -190,7 +190,6 @@ function parseChannelDeclarations() {
     byConst.set(m[1], {
       name: str('name'),
       label: str('label'),
-      tier: block.match(/tier:\s*SupportTier::([A-Za-z]+)/)?.[1]?.toLowerCase() ?? '',
       feature: block.match(/feature:\s*Some\("([^"]+)"\)/)?.[1] ?? null,
       edit_message: bool('edit_message'),
       buttons: bool('buttons'),
@@ -228,11 +227,11 @@ function renderChannelsMd(rows) {
   lines.push('- **Approval buttons** need *buttons*; without them the approval prompt is plain text answered with `1`, `2` or `3`.');
   lines.push('- **File-diff messages** are plain messages and work on every channel (same opt-in as the heartbeat).');
   lines.push('');
-  lines.push('| Channel | Tier | Edit message | Buttons | Send file | Threads | Reply quote | Typing | Pin | Idempotent send | Max text | Cargo feature |');
-  lines.push('|---|---|---|---|---|---|---|---|---|---|---|---|');
+  lines.push('| Channel | Edit message | Buttons | Send file | Threads | Reply quote | Typing | Pin | Idempotent send | Max text | Cargo feature |');
+  lines.push('|---|---|---|---|---|---|---|---|---|---|---|');
   for (const r of rows) {
     lines.push(
-      `| ${r.label} (\`${r.name}\`) | ${r.tier} | ${yes(r.edit_message)} | ${yes(r.buttons)} | ${yes(r.send_file)} | ${yes(r.threads)} | ${yes(r.reply_quote)} | ${yes(r.typing_indicator)} | ${yes(r.pin)} | ${yes(r.idempotent_send)} | ${r.max_text_len ?? 'no limit'} | ${r.feature ? `\`${r.feature}\`` : 'always built'} |`,
+      `| ${r.label} (\`${r.name}\`) | ${yes(r.edit_message)} | ${yes(r.buttons)} | ${yes(r.send_file)} | ${yes(r.threads)} | ${yes(r.reply_quote)} | ${yes(r.typing_indicator)} | ${yes(r.pin)} | ${yes(r.idempotent_send)} | ${r.max_text_len ?? 'no limit'} | ${r.feature ? `\`${r.feature}\`` : 'always built'} |`,
     );
   }
   lines.push('');

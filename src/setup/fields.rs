@@ -133,26 +133,15 @@ impl SetupApp {
                     if !self.channel_enabled(ch) {
                         return false;
                     }
-                    if dynamic_channel_uses_minimal_setup(ch) {
-                        return false;
-                    }
                     if key == dynamic_account_id_field_key(ch)
                         || key == dynamic_accounts_json_field_key(ch)
                     {
                         return false;
                     }
-                    let single = dynamic_channel_is_single_connection(ch);
                     if key == dynamic_bot_count_field_key(ch) {
-                        return !single;
+                        return true;
                     }
                     for slot in 1..=MAX_BOT_SLOTS {
-                        if single
-                            && (key == dynamic_slot_id_field_key(ch, slot)
-                                || key == dynamic_slot_enabled_field_key(ch, slot))
-                        {
-                            // One connection, no account id or per-account switch.
-                            return false;
-                        }
                         if key == dynamic_slot_id_field_key(ch, slot)
                             || key == dynamic_slot_enabled_field_key(ch, slot)
                             || key == dynamic_slot_soul_path_field_key(ch, slot)
