@@ -2119,9 +2119,14 @@ async fn reflect_for_chat(state: &Arc<AppState>, chat_id: i64) {
     let latest_message_ts = messages.last().map(|m| m.timestamp.clone());
     // Who said what: in a shared chat each fact belongs to the person it is
     // about, and is only recalled when that person is being answered.
-    let shared_chat = call_blocking(state.db.clone(), move |db| db.chat_is_shared(chat_id))
-        .await
-        .unwrap_or(false);
+    let shared_chat = call_blocking(state.db.clone(), move |db| {
+        Ok::<_, microclaw::protocol::error::MicroClawError>(
+            db.chat_is_shared(chat_id)?
+                || crate::memory_service::current_memory_turn(db, chat_id).shared,
+        )
+    })
+    .await
+    .unwrap_or(false);
     let attribution = ReflectorAttribution::from_messages(&messages, shared_chat);
 
     // 3. Format conversation for the LLM

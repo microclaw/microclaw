@@ -49,11 +49,15 @@ impl MemoryTurn {
         }
     }
 
-    /// Provenance for a memory written during this turn. `chat_wide` writes
-    /// leave the owner empty.
+    /// Provenance for a memory written during this turn. Only a shared
+    /// chat gives a memory an owner; `chat_wide` writes never do.
     pub fn provenance(&self, detail: impl Into<String>, chat_wide: bool) -> MemoryProvenance {
         MemoryProvenance {
-            sender: if chat_wide { None } else { self.sender.clone() },
+            sender: if chat_wide || !self.shared {
+                None
+            } else {
+                self.sender.clone()
+            },
             origin_message_id: self.message_id.clone(),
             origin_detail: Some(detail.into()),
         }
@@ -175,6 +179,10 @@ impl ReflectorAttribution {
         item: &serde_json::Value,
         category: &str,
     ) -> Result<Option<String>, ()> {
+        // A one-to-one chat has nobody to keep a memory from.
+        if !self.shared {
+            return Ok(None);
+        }
         let shared_flag = item.get("shared").and_then(|v| v.as_bool()) == Some(true)
             || item.get("scope").and_then(|v| v.as_str()).is_some_and(|s| {
                 s.eq_ignore_ascii_case("chat") || s.eq_ignore_ascii_case("shared")
@@ -195,7 +203,7 @@ impl ReflectorAttribution {
         if self.senders.len() == 1 {
             return Ok(self.senders.first().cloned());
         }
-        if self.shared && category == "PROFILE" {
+        if category == "PROFILE" {
             return Err(());
         }
         Ok(None)
@@ -575,7 +583,7 @@ pub(crate) async fn maybe_handle_explicit_memory_command(
             .memory_backend
             .annotate_memory(
                 memory_id,
-                &turn.provenance("explicit \"remember\" request", false),
+                &turn.provenance("\"remember that …\" in chat (no model call)", false),
                 false,
             )
             .await;
@@ -608,7 +616,7 @@ pub(crate) async fn maybe_handle_explicit_memory_command(
             .annotate_memory(
                 superseded_id,
                 &turn.provenance(
-                    format!("explicit \"remember\" request, replaced #{from_id}"),
+                    format!("\"remember that …\" in chat, replaced #{from_id}"),
                     false,
                 ),
                 false,
@@ -634,7 +642,7 @@ pub(crate) async fn maybe_handle_explicit_memory_command(
         .memory_backend
         .annotate_memory(
             inserted_id,
-            &turn.provenance("explicit \"remember\" request", false),
+            &turn.provenance("\"remember that …\" in chat (no model call)", false),
             true,
         )
         .await;
