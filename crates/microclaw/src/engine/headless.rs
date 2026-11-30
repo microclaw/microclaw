@@ -1374,16 +1374,6 @@ impl HeadlessRuntime {
         })
     }
 
-    /// Cancel active work for a named headless session.
-    ///
-    /// This delegates to the same run-control registry used by chat, Web, and
-    /// scheduler adapters, so callers stop the real Agent Engine rather than
-    /// merely hiding its output.
-    pub async fn cancel_session(&self, session: &str) -> anyhow::Result<usize> {
-        self.cancel_session_for_channel(HEADLESS_CHANNEL, session)
-            .await
-    }
-
     async fn cancel_session_for_channel(
         &self,
         channel: &str,
@@ -1391,16 +1381,6 @@ impl HeadlessRuntime {
     ) -> anyhow::Result<usize> {
         let chat_id = self.resolve_session_chat_id(session).await?;
         Ok(crate::engine::run_control::abort_runs(channel, chat_id).await)
-    }
-
-    /// Add a user update to an active named session.
-    ///
-    /// The shared Agent Engine drains this queue at its normal tool/end-turn
-    /// breakpoints. Returning `false` means the run ended before the update
-    /// could be queued; callers must not report it as accepted.
-    pub async fn steer_session(&self, session: &str, content: &str) -> anyhow::Result<bool> {
-        self.steer_session_for_channel(HEADLESS_CHANNEL, session, content)
-            .await
     }
 
     async fn steer_session_for_channel(
@@ -1978,7 +1958,7 @@ mod tests {
             .unwrap();
 
         assert!(runtime
-            .steer_session("steer-test", "Focus on the parser first")
+            .steer_session_for_channel(HEADLESS_CHANNEL, "steer-test", "Focus on the parser first")
             .await
             .unwrap());
         let pending = runtime
@@ -1992,7 +1972,7 @@ mod tests {
         drop(turn);
 
         assert!(!runtime
-            .steer_session("steer-test", "This run is already idle")
+            .steer_session_for_channel(HEADLESS_CHANNEL, "steer-test", "This run is already idle")
             .await
             .unwrap());
     }

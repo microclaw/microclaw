@@ -439,46 +439,6 @@ fn write_codex_auth_value(path: &Path, parsed: &serde_json::Value) -> Result<(),
     Ok(())
 }
 
-/// Refreshes an expired Codex access token in `~/.codex/auth.json`.
-///
-/// Blocking: it uses `reqwest::blocking`, so never call it from async code
-/// (the client panics when dropped inside a Tokio runtime). Providers use
-/// [`openai_codex_auth_for_request`], which refreshes before every request.
-pub fn refresh_openai_codex_auth_if_needed() -> Result<(), MicroClawError> {
-    let auth_path = default_codex_auth_path();
-    if !auth_path.exists() {
-        return Ok(());
-    }
-    let mut parsed = read_codex_auth_value(&auth_path)?;
-    let Some((access, refresh)) = codex_oauth_tokens(&parsed) else {
-        return Ok(());
-    };
-    if !jwt_expires_within(&access, 0) {
-        return Ok(());
-    }
-
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()?;
-    let resp = client
-        .post(CODEX_TOKEN_URL)
-        .header("content-type", "application/json")
-        .body(codex_refresh_body(&refresh).to_string())
-        .send()?;
-    if !resp.status().is_success() {
-        return Ok(());
-    }
-    let parsed_resp: CodexRefreshResponse = resp.json().map_err(|e| {
-        MicroClawError::Config(format!(
-            "Failed to parse OpenAI Codex refresh response: {e}"
-        ))
-    })?;
-    if apply_codex_refresh(&mut parsed, parsed_resp) {
-        write_codex_auth_value(&auth_path, &parsed)?;
-    }
-    Ok(())
-}
-
 /// One refresh at a time: OpenAI rotates refresh tokens, so two concurrent
 /// refreshes with the same token would make the second one fail.
 fn codex_refresh_lock() -> &'static tokio::sync::Mutex<()> {

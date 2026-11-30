@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::protocol::redact;
 
@@ -88,7 +88,6 @@ impl MemoryManager {
         std::fs::read_to_string(path).ok()
     }
 
-    #[allow(dead_code)]
     pub fn write_global_memory(&self, content: &str) -> std::io::Result<()> {
         let path = self.global_memory_path();
         if let Some(parent) = path.parent() {
@@ -97,7 +96,6 @@ impl MemoryManager {
         std::fs::write(path, redact::redact(content))
     }
 
-    #[allow(dead_code)]
     pub fn write_chat_memory(
         &self,
         channel: &str,
@@ -111,7 +109,6 @@ impl MemoryManager {
         std::fs::write(path, redact::redact(content))
     }
 
-    #[allow(dead_code)]
     pub fn write_bot_memory(&self, channel: &str, content: &str) -> std::io::Result<()> {
         let path = self.bot_memory_path(channel);
         if let Some(parent) = path.parent() {
@@ -165,11 +162,6 @@ impl MemoryManager {
         }
 
         context
-    }
-
-    #[allow(dead_code)]
-    pub fn groups_dir(&self) -> &Path {
-        &self.data_dir
     }
 }
 
@@ -409,13 +401,6 @@ mod tests {
         let ctx = mm.build_memory_context("telegram", 100);
         // Whitespace-only content should be ignored
         assert!(ctx.is_empty());
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn test_groups_dir() {
-        let (mm, dir) = test_memory_manager();
-        assert!(mm.groups_dir().ends_with("groups"));
         cleanup(&dir);
     }
 }

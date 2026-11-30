@@ -408,8 +408,6 @@ impl SetupApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[allow(unused_imports)]
-    use crate::setup::test_prelude::*;
 
     #[test]
     fn test_model_picker_options_include_manual_input() {

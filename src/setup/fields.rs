@@ -979,8 +979,6 @@ impl SetupApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[allow(unused_imports)]
-    use crate::setup::test_prelude::*;
 
     #[test]
     fn test_picker_selecting_main_clears_channel_provider_preset() {

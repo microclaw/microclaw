@@ -83,16 +83,6 @@ impl Database {
         Ok(())
     }
 
-    /// Delete all expired cache rows. Returns number of rows deleted.
-    pub fn prune_tool_result_cache(&self, now: &str) -> Result<usize, MicroClawError> {
-        let conn = self.lock_conn();
-        let n = conn.execute(
-            "DELETE FROM tool_result_cache WHERE expires_at <= ?1",
-            params![now],
-        )?;
-        Ok(n)
-    }
-
     /// Persist a tool-result artifact (full content) so the agent can fetch
     /// slices later via `fetch_artifact`. The caller is responsible for
     /// generating a unique `artifact_id`.

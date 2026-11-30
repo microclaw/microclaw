@@ -1,5 +1,3 @@
-#![allow(unused_imports)]
-
 use super::*;
 
 pub(crate) use crate::config::{Config, LlmProviderProfile, WorkingDirIsolation};

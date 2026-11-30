@@ -505,8 +505,6 @@ impl LlmProvider for AnthropicProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[allow(unused_imports)]
-    use crate::engine::llm::test_prelude::*;
 
     fn feed(events: &[serde_json::Value]) -> Option<Usage> {
         let mut stop = None;

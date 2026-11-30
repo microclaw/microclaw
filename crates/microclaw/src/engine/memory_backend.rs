@@ -9,7 +9,7 @@ use tracing::{info, warn};
 use crate::engine::internal::storage::db::{
     call_blocking, Database, Memory, MemoryProvenance, MemoryScope,
 };
-use crate::engine::mcp::{McpManager, McpServer, McpToolInfo};
+use crate::engine::mcp::{McpManager, McpServer};
 use crate::protocol::error::MicroClawError;
 use crate::protocol::text::floor_char_boundary;
 
@@ -314,27 +314,6 @@ impl MemoryBackend {
         chat_id: Option<i64>,
     ) -> Result<Vec<Memory>, MicroClawError> {
         self.provider.get_all_memories_for_chat(chat_id).await
-    }
-
-    pub async fn get_memories_for_context(
-        &self,
-        chat_id: i64,
-        limit: usize,
-    ) -> Result<Vec<Memory>, MicroClawError> {
-        self.provider.get_memories_for_context(chat_id, limit).await
-    }
-
-    pub async fn search_memories_with_options(
-        &self,
-        chat_id: i64,
-        query: &str,
-        limit: usize,
-        include_archived: bool,
-        broad_recall: bool,
-    ) -> Result<Vec<Memory>, MicroClawError> {
-        self.provider
-            .search_memories_with_options(chat_id, query, limit, include_archived, broad_recall)
-            .await
     }
 
     pub async fn get_memory_by_id(&self, id: i64) -> Result<Option<Memory>, MicroClawError> {
@@ -1505,11 +1484,6 @@ fn extract_bool_flag(value: &serde_json::Value) -> Option<bool> {
         .or_else(|| value.get("success").and_then(|v| v.as_bool()))
 }
 
-#[allow(dead_code)]
-fn _extract_tool_info(tools: &[McpToolInfo]) -> Vec<String> {
-    tools.iter().map(|t| t.name.clone()).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1676,7 +1650,11 @@ mod tests {
             Some("fake-primary".to_string()),
         );
 
-        let memories = backend.get_memories_for_context(42, 10).await.unwrap();
+        let memories = backend
+            .provider
+            .get_memories_for_context(42, 10)
+            .await
+            .unwrap();
         let snapshot = backend.provider_health_snapshot();
         assert_eq!(memories.len(), 1);
         assert_eq!(memories[0].content, "from fallback");

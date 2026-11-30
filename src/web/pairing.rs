@@ -379,7 +379,6 @@ pub(super) async fn api_pairing_whoami(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[allow(unused_imports)]
     use crate::web::test_prelude::*;
     use axum::body::Body;
     use axum::http::Request;

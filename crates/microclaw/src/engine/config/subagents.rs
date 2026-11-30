@@ -331,8 +331,6 @@ impl Default for SubagentStandupConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[allow(unused_imports)]
-    use crate::engine::config::test_prelude::*;
 
     #[test]
     fn test_subagent_acp_resolve_named_target() {

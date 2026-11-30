@@ -46,15 +46,6 @@ pub struct TurnContext {
 }
 
 impl TurnContext {
-    pub fn is_empty(&self) -> bool {
-        self.query_scoped_memories.trim().is_empty()
-            && self.ranked_skills.is_empty()
-            && self.mood.is_none()
-            && self.verified_experiences.trim().is_empty()
-            && self.relationship_hint.is_none()
-            && self.plugin_context.trim().is_empty()
-    }
-
     /// The block for a turn whose conversation so far is `history`: items an
     /// earlier frozen block in `history` already carried are left out.
     pub fn render_for_history(&self, configured_timezone: &str, history: &[Message]) -> String {
@@ -438,7 +429,6 @@ mod tests {
     #[test]
     fn clock_alone_still_makes_a_block() {
         let ctx = TurnContext::default();
-        assert!(ctx.is_empty());
         let block = build_turn_context(&ctx, "UTC");
         assert!(block.contains("<turn_context>"));
         assert!(block.contains("current_utc_time"));

@@ -41,7 +41,6 @@ pub struct SkillAvailability {
 }
 
 #[derive(Debug, Deserialize, Default)]
-#[allow(dead_code)]
 struct SkillFrontmatter {
     name: Option<String>,
     #[serde(default)]
@@ -88,7 +87,6 @@ impl Default for CompatibilityField {
 }
 
 #[derive(Debug, Deserialize, Default)]
-#[allow(dead_code)]
 struct SkillFrontmatterMetadata {
     #[serde(default)]
     pub openclaw: Option<OpenClaw>,
@@ -97,7 +95,6 @@ struct SkillFrontmatterMetadata {
 }
 
 #[derive(Debug, Deserialize, Default)]
-#[allow(dead_code)]
 struct OpenClaw {
     #[serde(default)]
     pub requires: Option<Requires>,
@@ -106,7 +103,6 @@ struct OpenClaw {
 }
 
 #[derive(Debug, Deserialize, Default)]
-#[allow(dead_code)]
 struct Requires {
     #[serde(default)]
     pub bins: Vec<String>,
@@ -183,11 +179,6 @@ impl SkillManager {
             PathBuf::from(skills_dir),
             Some(PathBuf::from(runtime_dir).join(SKILLS_STATE_FILENAME)),
         )
-    }
-
-    #[allow(dead_code)]
-    pub fn new(data_dir: &str) -> Self {
-        Self::base(PathBuf::from(data_dir).join("skills"), None)
     }
 
     /// Enable load-time verification of ClawHub-managed skill trees
@@ -571,16 +562,14 @@ impl SkillManager {
         (hot, cold)
     }
 
-    /// Render the query-matched skills with their full instruction bodies
-    /// inlined, as a self-contained `<turn_skills>` block.
+    /// The query-matched skills with their full instruction bodies inlined, one
+    /// `(name, rendered section)` per skill, so a caller can leave out a
+    /// section it already sent earlier in the conversation.
     ///
     /// This is the query-scoped half of the skills context: it changes with
     /// every user question, so it belongs in the per-turn context block rather
-    /// than in the cached system-prompt prefix. Returns an empty string when
-    /// the query matched nothing.
-    /// The skills [`Self::build_skills_hot_bodies_for_query`] would inline, one
-    /// `(name, rendered section)` per skill, so a caller can leave out a
-    /// section it already sent earlier in the conversation.
+    /// than in the cached system-prompt prefix. Empty when the query matched
+    /// nothing.
     pub fn build_skills_hot_sections_for_query(
         &self,
         query: &str,
@@ -593,62 +582,6 @@ impl SkillManager {
         hot.iter()
             .map(|meta| (meta.name.clone(), render_hot_skill_body(meta)))
             .collect()
-    }
-
-    pub fn build_skills_hot_bodies_for_query(&self, query: &str, top_k: usize) -> String {
-        if top_k == 0 || query.trim().is_empty() {
-            return String::new();
-        }
-        let (hot, _cold) = self.rank_skills_for_query(query, top_k);
-        if hot.is_empty() {
-            return String::new();
-        }
-        render_hot_skill_bodies(&hot)
-    }
-
-    /// Build a query-aware skills catalog: inline the full body of the
-    /// top-`top_k` skills whose descriptions overlap the query, and fall
-    /// back to a compact `name: description` listing for the rest.
-    ///
-    /// Tradeoff vs `build_skills_catalog`: spending a bigger token slice
-    /// on the most-relevant skills (so the agent has the procedural
-    /// knowledge inline and doesn't need an extra `activate_skill`
-    /// round-trip) while keeping the long tail cheap.
-    ///
-    /// `top_k = 0` falls back to [`build_skills_catalog`] verbatim. An
-    /// empty `query` also falls back — without a query the relevance
-    /// score is meaningless.
-    pub fn build_skills_catalog_for_query(&self, query: &str, top_k: usize) -> String {
-        if top_k == 0 || query.trim().is_empty() {
-            return self.build_skills_catalog();
-        }
-        let (hot, mut cold) = self.rank_skills_for_query(query, top_k);
-        if hot.is_empty() {
-            // No relevant matches — degenerate to the plain catalog.
-            return self.build_skills_catalog();
-        }
-
-        let mut out = String::from("<available_skills>\n");
-        out.push_str(render_hot_skill_bodies(&hot).as_str());
-        if !cold.is_empty() {
-            out.push_str(
-                "<!-- Other available skills (call activate_skill to load full body): -->\n",
-            );
-            cold.sort_by_key(|s| s.name.to_ascii_lowercase());
-            let total_cold = cold.len();
-            let omitted = total_cold.saturating_sub(MAX_SKILLS_CATALOG_ITEMS);
-            let desc_chars = if total_cold > COMPACT_SKILLS_MODE_THRESHOLD {
-                COMPACT_SKILL_DESCRIPTION_CHARS
-            } else {
-                MAX_SKILL_DESCRIPTION_CHARS
-            };
-            for skill in cold.iter().take(MAX_SKILLS_CATALOG_ITEMS) {
-                push_catalog_line(&mut out, skill, desc_chars);
-            }
-            push_omitted_line(&mut out, omitted);
-        }
-        out.push_str("</available_skills>");
-        out
     }
 
     /// Build a catalog restricted to an Agent Profile's explicit skill selection.
@@ -763,13 +696,8 @@ impl SkillManager {
         output
     }
 
-    #[allow(dead_code)]
     pub fn skills_dir(&self) -> &PathBuf {
         &self.skills_dir
-    }
-
-    pub fn state_file_path(&self) -> Option<&Path> {
-        self.state_file.as_deref()
     }
 
     fn read_state_file(&self) -> HashMap<String, bool> {
@@ -916,16 +844,7 @@ fn skill_ranking_tokens(text: &str) -> std::collections::HashSet<String> {
     tokens
 }
 
-fn render_hot_skill_bodies(hot: &[SkillMetadata]) -> String {
-    let mut out =
-        String::from("<!-- Hot matches: full body inlined for the most relevant skills. -->\n");
-    for meta in hot {
-        out.push_str(&render_hot_skill_body(meta));
-    }
-    out
-}
-
-/// One skill of [`render_hot_skill_bodies`]: heading, description and the
+/// One hot skill section: heading, description and the
 /// (capped) instructions.
 fn render_hot_skill_body(meta: &SkillMetadata) -> String {
     let mut out = format!("## {}\n", meta.name);
@@ -1446,7 +1365,7 @@ Instructions.
         )
         .unwrap();
 
-        let sm = SkillManager::new(dir.to_str().unwrap());
+        let sm = SkillManager::from_skills_dir(dir.join("skills").to_str().unwrap());
         let listed = sm.list_skills_formatted();
         assert!(listed.contains("license: Apache-2.0"), "listing: {listed}");
         assert!(listed.contains("compatibility: Requires git, docker"));
@@ -1476,7 +1395,7 @@ Instructions.
     fn test_build_skills_catalog_empty() {
         let dir =
             std::env::temp_dir().join(format!("microclaw_skills_test_{}", uuid::Uuid::new_v4()));
-        let sm = SkillManager::new(dir.to_str().unwrap());
+        let sm = SkillManager::from_skills_dir(dir.join("skills").to_str().unwrap());
         let catalog = sm.build_skills_catalog();
         assert!(catalog.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1659,6 +1578,14 @@ ok
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The turn block's hot sections, concatenated.
+    fn hot_bodies(sm: &SkillManager, query: &str, top_k: usize) -> String {
+        sm.build_skills_hot_sections_for_query(query, top_k)
+            .into_iter()
+            .map(|(_, section)| section)
+            .collect()
+    }
+
     #[test]
     fn build_skills_hot_bodies_inlines_only_matched_skills() {
         let dir = std::env::temp_dir().join(format!("mc_skills_hot_{}", uuid::Uuid::new_v4()));
@@ -1671,7 +1598,7 @@ ok
         write_skill(&dir, "irrelevant", "make tea", "boil water");
         let sm = SkillManager::from_skills_dir(dir.to_str().unwrap());
 
-        let out = sm.build_skills_hot_bodies_for_query("how do i do a kubernetes deploy?", 3);
+        let out = hot_bodies(&sm, "how do i do a kubernetes deploy?", 3);
         assert!(out.contains("## deploy-helper"), "got: {out}");
         assert!(
             out.contains("Step 1: kubectl apply"),
@@ -1697,9 +1624,7 @@ ok
         write_skill(&dir, "alpha", "alpha skill", "ok");
         write_skill(&dir, "beta", "beta skill", "ok");
         let sm = SkillManager::from_skills_dir(dir.to_str().unwrap());
-        assert!(sm
-            .build_skills_hot_bodies_for_query("xyz unrelated", 3)
-            .is_empty());
+        assert!(hot_bodies(&sm, "xyz unrelated", 3).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1709,12 +1634,10 @@ ok
         write_skill(&dir, "alpha", "alpha skill", "ok");
         let sm = SkillManager::from_skills_dir(dir.to_str().unwrap());
         // top_k = 0 disables inlining entirely.
-        assert!(sm
-            .build_skills_hot_bodies_for_query("alpha skill", 0)
-            .is_empty());
+        assert!(hot_bodies(&sm, "alpha skill", 0).is_empty());
         // Without a query there is nothing to rank against.
-        assert!(sm.build_skills_hot_bodies_for_query("", 3).is_empty());
-        assert!(sm.build_skills_hot_bodies_for_query("   ", 3).is_empty());
+        assert!(hot_bodies(&sm, "", 3).is_empty());
+        assert!(hot_bodies(&sm, "   ", 3).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1740,69 +1663,13 @@ ok
     }
 
     #[test]
-    fn build_skills_catalog_for_query_falls_back_when_top_k_zero() {
-        let dir = std::env::temp_dir().join(format!(
-            "mc_skills_query_top_k_zero_{}",
-            uuid::Uuid::new_v4()
-        ));
-        write_skill(&dir, "alpha", "alpha skill", "ok");
-        let sm = SkillManager::from_skills_dir(dir.to_str().unwrap());
-        let plain = sm.build_skills_catalog();
-        let queried = sm.build_skills_catalog_for_query("alpha", 0);
-        assert_eq!(plain, queried);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn build_skills_catalog_for_query_inlines_relevant_skill_body() {
-        let dir =
-            std::env::temp_dir().join(format!("mc_skills_query_inline_{}", uuid::Uuid::new_v4()));
-        write_skill(
-            &dir,
-            "deploy-helper",
-            "kubernetes rolling deploy",
-            "Step 1: kubectl apply\nStep 2: verify",
-        );
-        write_skill(&dir, "irrelevant", "make tea", "boil water");
-        let sm = SkillManager::from_skills_dir(dir.to_str().unwrap());
-        let out = sm.build_skills_catalog_for_query("how do i do a kubernetes deploy?", 3);
-        assert!(out.contains("## deploy-helper"), "got: {out}");
-        assert!(
-            out.contains("Step 1: kubectl apply"),
-            "body not inlined: {out}"
-        );
-        // Irrelevant skill ends up in the cold list with just name+desc.
-        assert!(out.contains("- irrelevant: make tea"), "got: {out}");
-        assert!(!out.contains("boil water"), "irrelevant body leaked: {out}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn build_skills_catalog_for_query_falls_back_when_no_match() {
-        let dir =
-            std::env::temp_dir().join(format!("mc_skills_query_nomatch_{}", uuid::Uuid::new_v4()));
-        write_skill(&dir, "alpha", "alpha skill", "ok");
-        write_skill(&dir, "beta", "beta skill", "ok");
-        let sm = SkillManager::from_skills_dir(dir.to_str().unwrap());
-        // Query has no overlap with any skill description.
-        let out = sm.build_skills_catalog_for_query("xyz unrelated", 3);
-        // No "## name" inlined-body sections.
-        assert!(!out.contains("## alpha"));
-        assert!(!out.contains("## beta"));
-        // Plain catalog still lists both.
-        assert!(out.contains("- alpha: alpha skill"));
-        assert!(out.contains("- beta: beta skill"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn build_skills_catalog_for_query_caps_inlined_body() {
+    fn hot_skill_body_is_capped() {
         let dir =
             std::env::temp_dir().join(format!("mc_skills_query_cap_{}", uuid::Uuid::new_v4()));
         let big_body = "x".repeat(MAX_INLINED_SKILL_BODY_CHARS + 500);
         write_skill(&dir, "matchme", "matchme description", &big_body);
         let sm = SkillManager::from_skills_dir(dir.to_str().unwrap());
-        let out = sm.build_skills_catalog_for_query("matchme description", 3);
+        let out = hot_bodies(&sm, "matchme description", 3);
         assert!(out.contains("## matchme"));
         // Body got truncated with the "..." sentinel from truncate_chars.
         assert!(out.contains("..."), "expected truncation marker: {out}");
@@ -1810,22 +1677,17 @@ ok
     }
 
     #[test]
-    fn build_skills_catalog_for_query_respects_top_k_bucket() {
+    fn hot_sections_respect_top_k() {
         let dir =
             std::env::temp_dir().join(format!("mc_skills_query_top_k_{}", uuid::Uuid::new_v4()));
-        // Five skills all matching "deploy"; top_k=2 should inline 2 hot
-        // bodies, others go to the cold list.
+        // Five skills all matching "deploy"; top_k=2 inlines only 2.
         for n in 0..5 {
             let name = format!("deploy-{n}");
             write_skill(&dir, &name, "deploy stuff", &format!("body {n}"));
         }
         let sm = SkillManager::from_skills_dir(dir.to_str().unwrap());
-        let out = sm.build_skills_catalog_for_query("deploy", 2);
-        let inlined = out.matches("## deploy-").count();
-        assert_eq!(inlined, 2, "expected 2 inlined hot matches; got: {out}");
-        // Remaining 3 should be in the cold list with name+description.
-        let cold = out.matches("- deploy-").count();
-        assert_eq!(cold, 3, "expected 3 cold entries; got: {out}");
+        let hot = sm.build_skills_hot_sections_for_query("deploy", 2);
+        assert_eq!(hot.len(), 2, "expected 2 hot matches; got: {hot:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

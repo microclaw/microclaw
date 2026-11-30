@@ -114,10 +114,6 @@ fn compiled_rules() -> &'static Vec<(ValidationRule, Regex)> {
     })
 }
 
-pub fn validate_web_content(content: &str) -> Result<(), ValidationFailure> {
-    validate_web_content_with_config(content, WebContentValidationConfig::default())
-}
-
 pub fn validate_web_content_with_config(
     content: &str,
     mut config: WebContentValidationConfig,
@@ -160,9 +156,11 @@ pub fn validate_web_content_with_config(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        validate_web_content, validate_web_content_with_config, WebContentValidationConfig,
-    };
+    use super::{validate_web_content_with_config, ValidationFailure, WebContentValidationConfig};
+
+    fn validate_web_content(content: &str) -> Result<(), ValidationFailure> {
+        validate_web_content_with_config(content, WebContentValidationConfig::default())
+    }
 
     #[test]
     fn clean_content_passes() {

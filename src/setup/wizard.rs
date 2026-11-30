@@ -762,7 +762,6 @@ pub fn enable_sandbox_in_config() -> Result<String, MicroClawError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[allow(unused_imports)]
     use crate::setup::test_prelude::*;
 
     #[test]

@@ -131,24 +131,6 @@ impl ClawHubClient {
             MicroClawError::Config("ClawHub download failed: no usable endpoint".into())
         }))
     }
-
-    /// List versions for a skill
-    pub async fn get_versions(&self, slug: &str) -> Result<Vec<SkillVersion>, MicroClawError> {
-        let url = format!("{}/api/v1/skills/{}/versions", self.base_url, slug);
-        let mut req = self.client.get(&url);
-        if let Some(ref token) = self.token {
-            req = req.header("Authorization", format!("Bearer {}", token));
-        }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| MicroClawError::Config(format!("ClawHub request failed: {}", e)))?;
-        let versions: Vec<SkillVersion> = resp
-            .json()
-            .await
-            .map_err(|e| MicroClawError::Config(format!("Failed to parse versions: {}", e)))?;
-        Ok(versions)
-    }
 }
 
 #[cfg(test)]

@@ -692,8 +692,6 @@ impl SetupApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[allow(unused_imports)]
-    use crate::setup::test_prelude::*;
 
     #[test]
     fn test_normalize_setup_provider_id_collapses_custom_suffixes() {

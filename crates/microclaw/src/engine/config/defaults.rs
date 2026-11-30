@@ -343,7 +343,6 @@ pub(crate) fn default_voice_provider() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[allow(unused_imports)]
     use crate::engine::config::test_prelude::*;
 
     #[test]

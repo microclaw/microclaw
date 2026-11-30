@@ -37,14 +37,6 @@ impl From<ApiSearchResult> for SearchResult {
     }
 }
 
-/// Search API response wrapper (list endpoint, doesn't filter by query)
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SearchResponse {
-    pub items: Vec<SearchItem>,
-    #[serde(rename = "nextCursor")]
-    pub next_cursor: Option<String>,
-}
-
 /// Search result item from API
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchItem {

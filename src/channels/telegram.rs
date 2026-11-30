@@ -161,14 +161,6 @@ impl TelegramAdapter {
         TelegramAdapter { name, bot, config }
     }
 
-    pub fn bot(&self) -> &Bot {
-        &self.bot
-    }
-
-    pub fn config(&self) -> &TelegramChannelConfig {
-        &self.config
-    }
-
     fn is_likely_image(file_path: &Path) -> bool {
         file_path
             .extension()

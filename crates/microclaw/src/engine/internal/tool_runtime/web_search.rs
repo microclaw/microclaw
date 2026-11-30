@@ -468,15 +468,6 @@ async fn specstream_hits(
         .collect())
 }
 
-pub async fn search_ddg_with_timeout(query: &str, timeout_secs: u64) -> Result<String, String> {
-    let hits = ddg_hits(query, timeout_secs.max(1), 8).await?;
-    Ok(format_search_hits(&hits))
-}
-
-pub async fn search_ddg(query: &str) -> Result<String, String> {
-    search_ddg_with_timeout(query, 15).await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -134,8 +134,6 @@ impl Default for TrustReportConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[allow(unused_imports)]
-    use crate::engine::config::test_prelude::*;
 
     #[test]
     fn token_budget_disabled_never_blocks() {

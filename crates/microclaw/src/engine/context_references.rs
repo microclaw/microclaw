@@ -120,8 +120,6 @@ pub async fn expand_references(message: &str, cwd: &Path) -> ExpansionResult {
 
 #[derive(Debug, Clone)]
 struct ReferenceMatch {
-    #[allow(dead_code)]
-    raw: String,
     kind: ReferenceKind,
     target: String,
     line_start: Option<usize>,
@@ -161,7 +159,6 @@ fn parse_references(message: &str) -> Vec<ReferenceMatch> {
                 ReferenceKind::Diff
             };
             out.push(ReferenceMatch {
-                raw: m.as_str().to_string(),
                 kind,
                 target: String::new(),
                 line_start: None,
@@ -185,7 +182,6 @@ fn parse_references(message: &str) -> Vec<ReferenceMatch> {
             _ => (value.to_string(), None, None),
         };
         out.push(ReferenceMatch {
-            raw: m.as_str().to_string(),
             kind,
             target,
             line_start,

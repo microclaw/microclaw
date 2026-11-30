@@ -2480,29 +2480,6 @@ impl Database {
             Err(e) => Err(e.into()),
         }
     }
-
-    /// Activation counts for every skill seen in the last `since` window.
-    /// Returns `(skill_name, count)` rows ordered by count descending.
-    /// Used by the insights surface and operator dashboards.
-    pub fn skill_activation_counts_since(
-        &self,
-        since: &str,
-    ) -> Result<Vec<(String, i64)>, MicroClawError> {
-        let conn = self.lock_conn();
-        let mut stmt = conn.prepare(
-            "SELECT skill_name, COUNT(*) AS n
-             FROM skill_activation_logs
-             WHERE activated_at >= ?1
-             GROUP BY skill_name
-             ORDER BY n DESC, skill_name ASC",
-        )?;
-        let rows = stmt
-            .query_map(params![since], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
-    }
 }
 
 #[cfg(test)]
@@ -2524,21 +2501,6 @@ mod tests {
         let last_alpha = db.last_skill_activation_at("alpha").unwrap().unwrap();
         let last_beta = db.last_skill_activation_at("beta").unwrap().unwrap();
         assert!(last_alpha >= last_beta || last_alpha <= last_beta);
-
-        let counts = db
-            .skill_activation_counts_since("1970-01-01T00:00:00Z")
-            .unwrap();
-        let alpha = counts.iter().find(|(n, _)| n == "alpha").unwrap();
-        let beta = counts.iter().find(|(n, _)| n == "beta").unwrap();
-        assert_eq!(alpha.1, 2);
-        assert_eq!(beta.1, 1);
-        // Counts ordered by n DESC then name — alpha first.
-        assert_eq!(counts[0].0, "alpha");
-
-        // Cutoff in the future → no rows.
-        let future = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
-        let none = db.skill_activation_counts_since(&future).unwrap();
-        assert!(none.is_empty());
         cleanup(&dir);
     }
 

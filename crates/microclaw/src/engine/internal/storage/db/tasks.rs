@@ -1,7 +1,6 @@
 use super::*;
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct TaskRunLog {
     pub id: i64,
     pub task_id: i64,
@@ -69,7 +68,6 @@ pub enum FailureNotice {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct ScheduledTask {
     pub id: i64,
     pub chat_id: i64,
@@ -728,7 +726,6 @@ impl Database {
         Ok(rows > 0)
     }
 
-    #[allow(dead_code)]
     pub fn delete_task(&self, task_id: i64) -> Result<bool, MicroClawError> {
         let conn = self.lock_conn();
         let rows = conn.execute(

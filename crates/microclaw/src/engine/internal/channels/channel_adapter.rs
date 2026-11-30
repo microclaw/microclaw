@@ -363,25 +363,10 @@ impl ChannelRegistry {
         self.adapters.get(name)
     }
 
-    /// Resolve a DB chat_type string to the adapter and conversation kind.
-    pub fn resolve(
-        &self,
-        db_chat_type: &str,
-    ) -> Option<(&Arc<dyn ChannelAdapter>, ConversationKind)> {
-        let channel_name = self.type_to_channel.get(db_chat_type)?;
-        let adapter = self.adapters.get(channel_name)?;
-        let kind = self.type_to_conversation.get(db_chat_type)?;
-        Some((adapter, *kind))
-    }
-
     /// Resolve only the channel name and conversation kind (without needing the adapter).
     pub fn resolve_routing(&self, db_chat_type: &str) -> Option<(&str, ConversationKind)> {
         let channel_name = self.type_to_channel.get(db_chat_type)?;
         let kind = self.type_to_conversation.get(db_chat_type)?;
         Some((channel_name.as_str(), *kind))
-    }
-
-    pub fn has_any(&self) -> bool {
-        !self.adapters.is_empty()
     }
 }

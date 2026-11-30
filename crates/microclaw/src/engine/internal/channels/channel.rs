@@ -165,15 +165,6 @@ pub fn session_source_for_chat(
     chat_type.to_string()
 }
 
-pub async fn is_web_chat(registry: &ChannelRegistry, db: Arc<Database>, chat_id: i64) -> bool {
-    get_chat_routing(registry, db, chat_id)
-        .await
-        .ok()
-        .flatten()
-        .map(|r| r.channel_name == "web")
-        .unwrap_or(false)
-}
-
 pub async fn enforce_channel_policy(
     registry: &ChannelRegistry,
     db: Arc<Database>,

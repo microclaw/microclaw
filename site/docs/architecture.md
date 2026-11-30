@@ -42,7 +42,7 @@ All library code lives in one crate, `microclaw` (`crates/microclaw`), the only 
 
 - `microclaw::protocol` (`src/protocol/`): stable Agent, Run, Worker, error, LLM, and event contracts. Always compiled.
 - `microclaw::engine` (`src/engine/`): the concrete provider-neutral Agent Loop plus runtime, Worker, persistence, channels, observability, Skills, hooks, memory, and tool implementation. Compiled with the `engine` cargo feature and private to the crate; the `server-internals` feature exposes it to the MicroClaw Server only and is exempt from semver.
-- crate root (`src/lib.rs`, `src/runtime_api.rs`): supported embedding facade; `minimal`, `standard`, and `full` are cargo features.
+- crate root (`src/lib.rs` and the facade modules beside it): supported embedding facade; `minimal`, `standard`, and `full` are cargo features.
 - root `src/` (package `microclaw-server`, binary `microclaw`, not published): Server CLI, Web/API, scheduler, gateway, and concrete channel assembly; it re-exports Engine modules temporarily for source compatibility.
 
 ## Product boundaries

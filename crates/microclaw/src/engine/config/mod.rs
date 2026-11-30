@@ -48,7 +48,6 @@ pub use self::versioning::*;
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[allow(unused_imports)]
     use crate::engine::config::test_prelude::*;
 
     #[test]
@@ -70,7 +69,11 @@ mod tests {
 
     #[test]
     fn embedded_config_does_not_require_a_delivery_channel() {
-        let config = Config::for_embedded("anthropic", "claude-test", "test-key", None).unwrap();
+        let mut config = Config::embedded_defaults().unwrap();
+        config.llm_provider = "anthropic".into();
+        config.model = "claude-test".into();
+        config.api_key = "test-key".into();
+        config.validate_embedded().unwrap();
         assert_eq!(config.llm_provider, "anthropic");
         assert_eq!(config.model, "claude-test");
         assert_eq!(config.api_key, "test-key");

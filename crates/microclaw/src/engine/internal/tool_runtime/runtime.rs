@@ -507,40 +507,13 @@ pub fn channel_listed(list: &[String], channel: &str) -> bool {
         .any(|entry| entry == channel || Some(entry) == base)
 }
 
-fn requires_high_risk_approval(risk: ToolRisk, auth: &ToolAuthContext) -> bool {
-    ApprovalPolicy::default().requires_approval(risk, auth)
-}
-
 /// Input marker injected after explicit operator approval so a high-risk
 /// tool (or an in-tool gate like bash dangerous patterns / sandboxed A2A
 /// peers) executes on retry. Shared across crates so a rename can't silently
 /// desync the producers and consumers.
 pub const HIGH_RISK_APPROVED_KEY: &str = "__microclaw_high_risk_approved";
 
-pub fn require_high_risk_approval(
-    name: &str,
-    auth: &ToolAuthContext,
-    input: &serde_json::Value,
-) -> Option<ToolResult> {
-    require_high_risk_approval_with_risk(name, tool_risk(name), auth, input)
-}
-
-/// Like [`require_high_risk_approval`] but with the tool's effective risk
-/// supplied by the caller — used when a registration-time override (e.g. an
-/// MCP server trust tier) replaces the name-derived risk.
-pub fn require_high_risk_approval_with_risk(
-    name: &str,
-    risk: ToolRisk,
-    auth: &ToolAuthContext,
-    input: &serde_json::Value,
-) -> Option<ToolResult> {
-    if !requires_high_risk_approval(risk, auth) {
-        return None;
-    }
-    approval_gate(name, risk, auth, input)
-}
-
-/// Like [`require_high_risk_approval_with_risk`] with an explicit policy.
+/// Ask for approval when `policy` requires it for a tool of this `risk`.
 pub fn require_high_risk_approval_with_policy(
     policy: &ApprovalPolicy,
     name: &str,
@@ -682,6 +655,15 @@ mod tests {
 
     #[test]
     fn web_requires_high_risk_approval_but_cli_headless_remains_noninteractive() {
+        let require = |name: &str, auth: &ToolAuthContext| {
+            require_high_risk_approval_with_policy(
+                &ApprovalPolicy::default(),
+                name,
+                tool_risk(name),
+                auth,
+                &json!({}),
+            )
+        };
         let auth = |channel: &str| ToolAuthContext {
             caller_channel: channel.into(),
             caller_chat_id: 42,
@@ -692,9 +674,9 @@ mod tests {
             restricted: false,
         };
 
-        assert!(require_high_risk_approval("bash", &auth("web"), &json!({})).is_some());
+        assert!(require("bash", &auth("web")).is_some());
         // No channel name is special: an embedder's channel asks only when it is listed.
-        assert!(require_high_risk_approval("bash", &auth("code"), &json!({})).is_none());
-        assert!(require_high_risk_approval("bash", &auth("headless"), &json!({})).is_none());
+        assert!(require("bash", &auth("code")).is_none());
+        assert!(require("bash", &auth("headless")).is_none());
     }
 }

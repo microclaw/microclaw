@@ -426,7 +426,6 @@ pub(crate) fn build_router(web_state: WebState) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[allow(unused_imports)]
     use crate::web::test_prelude::*;
 
     #[test]

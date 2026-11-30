@@ -170,13 +170,6 @@ pub fn check_url_private_ip(url: &Url) -> Result<(), String> {
     Ok(())
 }
 
-/// Pre-flight SSRF check for a raw URL string. Convenience wrapper that
-/// parses the URL first.
-pub fn check_raw_url_private_ip(raw_url: &str) -> Result<(), String> {
-    let parsed = Url::parse(raw_url).map_err(|e| format!("invalid URL: {e}"))?;
-    check_url_private_ip(&parsed)
-}
-
 /// A reqwest redirect policy that re-validates each hop against the SSRF
 /// guard. Use with `reqwest::ClientBuilder::redirect(policy)` to catch
 /// redirects inside third-party SDKs or forwarded requests that would
@@ -200,6 +193,11 @@ pub fn ssrf_redirect_policy(max_redirects: usize) -> reqwest::redirect::Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn check_raw_url_private_ip(raw_url: &str) -> Result<(), String> {
+        let parsed = Url::parse(raw_url).map_err(|e| format!("invalid URL: {e}"))?;
+        check_url_private_ip(&parsed)
+    }
 
     #[test]
     fn blocks_loopback_literal() {

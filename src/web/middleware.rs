@@ -5,7 +5,6 @@ use sha2::{Digest, Sha256};
 use std::net::IpAddr;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(super) enum AuthScope {
     Read,
     Write,

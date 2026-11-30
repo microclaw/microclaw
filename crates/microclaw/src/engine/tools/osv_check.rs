@@ -35,13 +35,6 @@ impl OsvCheckTool {
         self.db = Some(db);
         self
     }
-
-    /// Allow tests to override the endpoint.
-    #[allow(dead_code)]
-    pub fn with_endpoint(mut self, endpoint: String) -> Self {
-        self.endpoint = endpoint;
-        self
-    }
 }
 
 #[derive(Serialize)]

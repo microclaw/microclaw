@@ -548,7 +548,6 @@ mod tests {
 #[cfg(test)]
 mod default_password_tests {
     use super::*;
-    #[allow(unused_imports)]
     use crate::web::test_prelude::*;
     use axum::extract::ConnectInfo;
     use std::net::SocketAddr;

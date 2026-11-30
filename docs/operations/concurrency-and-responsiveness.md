@@ -17,16 +17,16 @@ MicroClaw is not one global blocking session.
 - Channel runtimes are started independently from `src/runtime.rs`, so Telegram, Discord, Slack, Web, and other adapters do not all wait on one shared blocking loop.
 - The web streaming path creates background run tasks and emits replayable SSE events from `src/web/stream.rs`.
 - Scheduler jobs and reflector passes are spawned independently from `src/scheduler.rs`.
-- Session-native subagents are accepted immediately, then continue in the background via the runtime in `src/tools/subagents.rs`.
-- Per-chat turn serialization is universal: `ChatTurnQueue` in `src/chat_turn_queue.rs` ensures at most one agent run per `(channel, chat_id)`, and additional messages arriving during an active turn are queued rather than dropped or racing.
-- Inside one turn, the tool executor in `src/tool_executor.rs` partitions tool calls into execution waves by `ToolConcurrencyClass` (`ReadOnly`, `SideEffect`, `Exclusive`) and runs the ReadOnly subset of each wave concurrently up to `parallel_tool_max_concurrency`.
-- Mid-turn message injection in `src/agent_engine.rs` picks up new user messages between tool-loop iterations (and at `end_turn`) when `enable_mid_turn_injection` is on, so a follow-up does not have to wait for the previous turn to finish.
+- Session-native subagents are accepted immediately, then continue in the background via the runtime in `crates/microclaw/src/engine/tools/subagents.rs`.
+- Per-chat turn serialization is universal: `ChatTurnQueue` in `crates/microclaw/src/engine/chat_turn_queue.rs` ensures at most one agent run per `(channel, chat_id)`, and additional messages arriving during an active turn are queued rather than dropped or racing.
+- Inside one turn, the tool executor in `crates/microclaw/src/engine/tool_executor.rs` partitions tool calls into execution waves by `ToolConcurrencyClass` (`ReadOnly`, `SideEffect`, `Exclusive`) and runs the ReadOnly subset of each wave concurrently up to `parallel_tool_max_concurrency`.
+- Mid-turn message injection in `crates/microclaw/src/engine/agent_engine.rs` picks up new user messages between tool-loop iterations (and at `end_turn`) when `enable_mid_turn_injection` is on, so a follow-up does not have to wait for the previous turn to finish.
 
 In practice, this means one long-running web request, scheduled task, or subagent run does not freeze the whole process, and a single turn can fan out safe tool work in parallel.
 
 ## What is still sequential
 
-A single turn still drives the model call, tool result hand-off, and any compaction step in order through `src/agent_engine.rs`. So:
+A single turn still drives the model call, tool result hand-off, and any compaction step in order through `crates/microclaw/src/engine/agent_engine.rs`. So:
 
 - model calls themselves are not pipelined inside one turn
 - `SideEffect` and `Exclusive` tools (e.g. writes, `bash`, `activate_skill`) still serialize relative to each other and to the rest of the wave, by design
@@ -85,7 +85,7 @@ Telegram, Discord, Slack, Feishu, and WeChat used to drain `AgentEvent`s only af
 ## Limits that still matter
 
 - Streaming visibility is strongest on the web surface. Chat channels consume `MidTurnInjection` events concurrently with the agent loop and ack them in real time, and Telegram / Discord / Slack can additionally show a throttled progress heartbeat during long tool loops — an editable "⏳ Working — step N…" message that flips to "✅ Done" (opt-in via `channels.<name>.progress_updates`, see `src/channels/event_tap.rs` and `docs/roadmap/non-web-channel-progress-events-plan.md`).
-- If the process dies mid-turn, startup recovery (`src/turn_recovery.rs`) notifies each chat whose interactive turn was killed ("I was restarted while working on your last message…") and retires orphaned sub-agent runs as `interrupted`; scheduled tasks recover separately via `recover_running_tasks` + the DLQ.
+- If the process dies mid-turn, startup recovery (`crates/microclaw/src/engine/turn_recovery.rs`) notifies each chat whose interactive turn was killed ("I was restarted while working on your last message…") and retires orphaned sub-agent runs as `interrupted`; scheduled tasks recover separately via `recover_running_tasks` + the DLQ.
 - Most chat adapters still handle one inbound message as one primary run, even if they keep typing indicators or progress pings alive.
 - Subagent concurrency is intentionally bounded by `subagents.max_concurrent`, `subagents.max_active_per_chat`, timeout settings, and spawn-depth limits.
 - Parallel tool execution stops at the wave boundary: a ReadOnly wave runs in parallel, but the model is still called once per tool-loop iteration.
@@ -117,9 +117,9 @@ Issue #307 was kept open as an umbrella for the broader concurrency direction. T
 
 | Roadmap bullet | Status | Reference |
 |---|---|---|
-| Safer parallelism within a single turn | Shipped | `src/tool_executor.rs`, PR #320 |
-| Mid-turn responsiveness (the nanobot midturn suggestion) | Shipped, default on | `src/agent_engine.rs` mid-turn injection, PR #330 |
-| Stronger parent/child contracts for orchestration-heavy subagent flows | Shipped | `subagents_orchestrate`, `subagents_focus`, `subagents_send` in `src/tools/subagents.rs` |
+| Safer parallelism within a single turn | Shipped | `crates/microclaw/src/engine/tool_executor.rs`, PR #320 |
+| Mid-turn responsiveness (the nanobot midturn suggestion) | Shipped, default on | `crates/microclaw/src/engine/agent_engine.rs` mid-turn injection, PR #330 |
+| Stronger parent/child contracts for orchestration-heavy subagent flows | Shipped | `subagents_orchestrate`, `subagents_focus`, `subagents_send` in `crates/microclaw/src/engine/tools/subagents.rs` |
 | Richer progress events outside the web channel | Shipped: concurrent event tap + mid-turn injection ack on Telegram, Discord, Slack, Feishu, WeChat; opt-in progress heartbeats (edit-in-place "⏳ Working…") on Telegram, Discord, Slack (`src/channels/event_tap.rs`). Feishu/Matrix/WeChat heartbeats deferred. | `docs/roadmap/non-web-channel-progress-events-plan.md` |
 | Deeper thread-bound routing and fan-out/fan-in for subagents | Partially in place via subagent orchestrate; further work folded into the progress-events plan above | same plan doc |
 

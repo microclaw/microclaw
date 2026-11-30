@@ -98,7 +98,6 @@ pub const WEB_PASSWORD_ENV_VAR: &str = WEB_PASSWORD_ENV;
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[allow(unused_imports)]
     use crate::web::test_prelude::*;
 
     #[tokio::test]

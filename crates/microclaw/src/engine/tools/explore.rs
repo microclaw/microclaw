@@ -80,13 +80,6 @@ fn tool_names(spec: &str) -> Vec<String> {
     tools
 }
 
-/// Find a project agent by name in `dir`.
-pub fn find_project_agent(dir: Option<&str>, name: &str) -> Option<ProjectAgent> {
-    load_project_agents(Path::new(dir?))
-        .into_iter()
-        .find(|agent| agent.name == name)
-}
-
 /// The project agents and those of `extra_agents_dirs` (plugins); the first
 /// definition of a name wins.
 pub fn config_agents(config: &Config) -> Vec<ProjectAgent> {
@@ -407,6 +400,12 @@ async fn run_explore(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn find_project_agent(dir: Option<&str>, name: &str) -> Option<ProjectAgent> {
+        load_project_agents(Path::new(dir?))
+            .into_iter()
+            .find(|agent| agent.name == name)
+    }
 
     #[test]
     fn parses_agent_front_matter() {

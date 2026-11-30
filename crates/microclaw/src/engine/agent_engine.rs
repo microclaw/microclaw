@@ -132,14 +132,6 @@ pub fn send_turn_event(channel: &str, chat_id: i64, event: AgentEvent) -> bool {
 
 #[async_trait]
 pub trait AgentEngine: Send + Sync {
-    async fn process(
-        &self,
-        state: &AppState,
-        context: AgentRequestContext<'_>,
-        override_prompt: Option<&str>,
-        image_data: Option<(String, String)>,
-    ) -> anyhow::Result<String>;
-
     async fn process_with_events(
         &self,
         state: &AppState,
@@ -154,17 +146,6 @@ pub struct DefaultAgentEngine;
 
 #[async_trait]
 impl AgentEngine for DefaultAgentEngine {
-    async fn process(
-        &self,
-        state: &AppState,
-        context: AgentRequestContext<'_>,
-        override_prompt: Option<&str>,
-        image_data: Option<(String, String)>,
-    ) -> anyhow::Result<String> {
-        self.process_with_events(state, context, override_prompt, image_data, None)
-            .await
-    }
-
     async fn process_with_events(
         &self,
         state: &AppState,
@@ -4407,8 +4388,6 @@ fn format_mid_turn_injection(pending: &[PendingMessage]) -> String {
     text
 }
 
-/// Exposed for testing.
-#[allow(dead_code)]
 /// Strip `<think>...</think>` and `<thought>...</thought>` blocks from model output.
 /// Handles multiline content and multiple blocks.
 pub fn strip_thinking(text: &str) -> String {
@@ -4619,27 +4598,6 @@ impl CompactionOutcome {
             duration_ms: self.duration_ms,
         }
     }
-}
-
-pub(crate) async fn compact_messages(
-    state: &AppState,
-    caller_channel: &str,
-    chat_id: i64,
-    messages: &[Message],
-    keep_recent: usize,
-) -> Vec<Message> {
-    compact_conversation(
-        state,
-        caller_channel,
-        chat_id,
-        messages,
-        CompactOptions {
-            keep_recent,
-            ..Default::default()
-        },
-    )
-    .await
-    .messages
 }
 
 /// Reduce a conversation: clear older tool outputs first, then (if still

@@ -156,19 +156,6 @@ impl Database {
         Ok(affected > 0)
     }
 
-    pub fn message_exists(&self, chat_id: i64, message_id: &str) -> Result<bool, MicroClawError> {
-        let conn = self.lock_conn();
-        let exists = conn
-            .query_row(
-                "SELECT 1 FROM messages WHERE chat_id = ?1 AND id = ?2 LIMIT 1",
-                params![chat_id, message_id],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some();
-        Ok(exists)
-    }
-
     pub fn get_recent_messages(
         &self,
         chat_id: i64,
@@ -223,47 +210,6 @@ impl Database {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(messages)
-    }
-
-    pub fn get_chats_by_type(
-        &self,
-        chat_type: &str,
-        limit: usize,
-    ) -> Result<Vec<ChatSummary>, MicroClawError> {
-        let conn = self.lock_conn();
-        let mut stmt = conn.prepare(
-            "SELECT
-                c.chat_id,
-                c.chat_title,
-                s.label,
-                c.chat_type,
-                c.last_message_time,
-                (
-                    SELECT m.content
-                    FROM messages m
-                    WHERE m.chat_id = c.chat_id
-                    ORDER BY m.timestamp DESC
-                    LIMIT 1
-                ) AS last_message_preview
-             FROM chats c
-             LEFT JOIN sessions s ON s.chat_id = c.chat_id
-             WHERE c.chat_type = ?1
-             ORDER BY c.last_message_time DESC
-             LIMIT ?2",
-        )?;
-        let chats = stmt
-            .query_map(params![chat_type, limit as i64], |row| {
-                Ok(ChatSummary {
-                    chat_id: row.get(0)?,
-                    chat_title: row.get(1)?,
-                    session_label: row.get(2)?,
-                    chat_type: row.get(3)?,
-                    last_message_time: row.get(4)?,
-                    last_message_preview: row.get(5)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(chats)
     }
 
     pub fn get_recent_chats(&self, limit: usize) -> Result<Vec<ChatSummary>, MicroClawError> {
@@ -842,27 +788,6 @@ mod tests {
         let messages = db.get_recent_messages(100, 10).unwrap();
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].content, "updated");
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn test_message_exists() {
-        let (db, dir) = test_db();
-        assert!(!db.message_exists(100, "msg1").unwrap());
-
-        db.store_message(&StoredMessage {
-            id: "msg1".into(),
-            chat_id: 100,
-            sender_name: "alice".into(),
-            content: "hello".into(),
-            is_from_bot: false,
-            timestamp: "2024-01-01T00:00:00Z".into(),
-        })
-        .unwrap();
-
-        assert!(db.message_exists(100, "msg1").unwrap());
-        assert!(!db.message_exists(100, "msg2").unwrap());
-        assert!(!db.message_exists(200, "msg1").unwrap());
         cleanup(&dir);
     }
 
