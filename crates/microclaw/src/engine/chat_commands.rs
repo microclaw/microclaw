@@ -80,6 +80,7 @@ pub fn build_help_response() -> String {
         "                       Inspect, correct or delete what I remember",
         "  /user [clear]        View or clear your USER.md profile",
         "  /usage [detail]      Today's usage, this chat, remaining budget",
+        "  /timezone [Area/City|reset]  This chat's timezone for reminders and the clock",
         "  /learning [run_id|journal] Show run evidence or the self-learning journal",
         "  /rewind [id]         List or restore conversation checkpoints",
         "",
@@ -672,6 +673,16 @@ pub async fn handle_chat_command(
             return Some(format!("Archived {} messages.", messages.len()));
         }
         return Some("No session to archive.".to_string());
+    }
+
+    if trimmed == "/timezone" || trimmed.starts_with("/timezone ") {
+        let args = trimmed.strip_prefix("/timezone").unwrap_or_default();
+        return Some(crate::engine::chat_timezone::handle_timezone_command(
+            &state.db,
+            chat_id,
+            &state.config.timezone,
+            args,
+        ));
     }
 
     if trimmed == "/usage" {
@@ -2426,6 +2437,7 @@ mod slash_command_tests {
             "/learn",
             "/user",
             "/usage",
+            "/timezone",
             "/learning",
             "/rewind",
             "/log",

@@ -47,6 +47,7 @@ pub mod alerts;
 pub mod approval_broker;
 pub mod budget;
 pub mod chat_commands;
+pub mod chat_timezone;
 pub mod chat_turn_queue;
 pub mod checkpoint;
 pub mod clawhub;

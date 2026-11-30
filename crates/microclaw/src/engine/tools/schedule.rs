@@ -246,7 +246,7 @@ impl Tool for ScheduleTaskTool {
                     },
                     "timezone": {
                         "type": "string",
-                        "description": "Optional IANA timezone name (e.g. 'US/Eastern', 'Europe/London'). Defaults to server timezone setting."
+                        "description": "Optional IANA timezone name (e.g. 'Asia/Shanghai', 'Europe/London'). Defaults to the chat's timezone (configured_timezone in the turn context). When the user says they live somewhere else, pass their timezone; it is then remembered for this chat."
                     },
                     "max_runs": {
                         "type": "integer",
@@ -324,9 +324,32 @@ impl Tool for ScheduleTaskTool {
             Some(v) => v,
             None => return ToolResult::error("Missing required parameter: schedule_value".into()),
         };
-        let tz_name = input
+        // Default: the chat's own timezone, else the server's. An explicit
+        // timezone in a chat without one is remembered for the chat, so the
+        // next reminder and the turn clock use it too.
+        let chat_tz = crate::engine::chat_timezone::chat_timezone(&self.db, chat_id);
+        let explicit_tz = input
             .get("timezone")
             .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+        let mut saved_chat_tz = None;
+        if let (Some(tz), None) = (explicit_tz, chat_tz.as_deref()) {
+            if let Some(canonical) = crate::engine::chat_timezone::normalize_timezone(tz) {
+                if canonical != self.default_timezone
+                    && crate::engine::chat_timezone::set_chat_timezone(
+                        &self.db,
+                        chat_id,
+                        Some(&canonical),
+                    )
+                    .is_ok()
+                {
+                    saved_chat_tz = Some(canonical);
+                }
+            }
+        }
+        let tz_name = explicit_tz
+            .or(chat_tz.as_deref())
             .unwrap_or(&self.default_timezone);
 
         let next_run = match first_run_for_schedule(schedule_type, schedule_value, tz_name) {
@@ -427,6 +450,11 @@ impl Tool for ScheduleTaskTool {
                 };
                 let mut message =
                     format!("Task #{id} scheduled (tz: {tz_name}). Next run: {next_run}");
+                if let Some(tz) = &saved_chat_tz {
+                    message.push_str(&format!(
+                        "\n{tz} is now this chat's timezone (the user can change it with /timezone)."
+                    ));
+                }
                 if is_exec {
                     message.push_str(
                         "\nKind: exec — the command runs in the sandboxed shell and its output is posted without an LLM call.",
@@ -1421,6 +1449,59 @@ mod tests {
         assert!(!result.is_error, "Error: {}", result.content);
         assert!(result.content.contains("scheduled"));
         assert!(result.content.contains("US/Eastern"));
+        cleanup(&dir);
+    }
+
+    /// Server in UTC, user in Beijing: once the chat has said where it is,
+    /// "8 every morning" means 08:00 in Beijing, now and for later reminders.
+    #[tokio::test]
+    async fn a_chat_timezone_is_remembered_and_used_by_later_tasks() {
+        let (db, dir) = test_db();
+        let tool = ScheduleTaskTool::new(test_registry(), db.clone(), "UTC".into());
+        let first = tool
+            .execute(json!({
+                "chat_id": 100,
+                "prompt": "drink water",
+                "schedule_type": "cron",
+                "schedule_value": "0 0 8 * * *",
+                "timezone": "Asia/Shanghai"
+            }))
+            .await;
+        assert!(!first.is_error, "{}", first.content);
+        assert!(
+            first.content.contains("now this chat's timezone"),
+            "{}",
+            first.content
+        );
+        assert_eq!(
+            crate::engine::chat_timezone::chat_timezone(&db, 100).as_deref(),
+            Some("Asia/Shanghai")
+        );
+        // No timezone given: the chat's is used, not the server's.
+        let second = tool
+            .execute(json!({
+                "chat_id": 100,
+                "prompt": "stretch",
+                "schedule_type": "cron",
+                "schedule_value": "0 0 9 * * *"
+            }))
+            .await;
+        assert!(
+            second.content.contains("tz: Asia/Shanghai"),
+            "{}",
+            second.content
+        );
+        let next = db
+            .get_tasks_for_chat(100)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.prompt == "stretch")
+            .unwrap()
+            .next_run;
+        // 09:00 in Shanghai is 01:00 UTC.
+        assert!(next.contains("T01:00:00"), "{next}");
+        // Another chat still follows the server.
+        assert_eq!(crate::engine::chat_timezone::chat_timezone(&db, 101), None);
         cleanup(&dir);
     }
 

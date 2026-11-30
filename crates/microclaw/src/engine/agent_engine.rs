@@ -1975,7 +1975,11 @@ async fn process_with_agent_logic(
         &memory_context,
         chat_id,
         &skills_catalog,
-        &state.config.timezone,
+        &crate::engine::chat_timezone::effective_timezone(
+            &state.db,
+            chat_id,
+            &state.config.timezone,
+        ),
         state.config.system_prompt_time_detail,
         soul_content.as_deref(),
         project_context.as_deref(),
@@ -2373,7 +2377,13 @@ async fn process_with_agent_logic(
     // with the session, so later turns replay this message byte for byte and
     // the provider's cached prefix covers the whole earlier conversation.
     // Always built: the live clock alone is worth delivering.
-    let mut turn_context_block = turn_context.render_for_history(&state.config.timezone, &messages);
+    // The chat's own timezone wins over the server's for the turn clock.
+    let chat_tz = crate::engine::chat_timezone::effective_timezone(
+        &state.db,
+        chat_id,
+        &state.config.timezone,
+    );
+    let mut turn_context_block = turn_context.render_for_history(&chat_tz, &messages);
     freeze_turn_context(&mut messages, &turn_context_block);
     debug!(
         chat_id,
@@ -2532,7 +2542,7 @@ async fn process_with_agent_logic(
                 refreeze_turn_context(
                     &mut messages,
                     &turn_context,
-                    &state.config.timezone,
+                    &chat_tz,
                     &mut turn_context_block,
                 );
                 context_checkpoints.clear();
@@ -2708,7 +2718,7 @@ async fn process_with_agent_logic(
                     refreeze_turn_context(
                         &mut messages,
                         &turn_context,
-                        &state.config.timezone,
+                        &chat_tz,
                         &mut turn_context_block,
                     );
                     context_checkpoints.clear();
