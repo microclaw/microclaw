@@ -54,7 +54,7 @@ The user wants *audio*: "make a podcast about…", "give me today's AI news as a
 
 ## Recurring episodes
 
-For "a podcast every morning", pair this with the `schedule` tool: schedule a task whose
+For "a podcast every morning", pair this with the `schedule_task` tool: schedule a task whose
 prompt re-runs this skill (e.g. "make today's AI news digest podcast"). Each run produces
 and delivers a fresh episode — the one-shot equivalent of a daily show.
 

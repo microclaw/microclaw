@@ -33,6 +33,8 @@ Built-in skills live under `skills/built-in/<name>/SKILL.md`, are embedded into 
 | Creative & diagrams | `mermaid` · `color-tools` · `algorithmic-art` · `qrcode` |
 | Writing & productivity | `writing-editor` · `summarize` · `email-drafting` · `translate` |
 
+Built-ins are installed (and updated) by `microclaw start`, `microclaw run` and `microclaw skill available`. MicroClaw records the hash of every built-in file it writes in `<skills dir>/.builtin-manifest.json`. When a newer release ships a changed built-in file, the installed copy is replaced only if it still matches the recorded hash; a file you edited is kept (logged once) and a deleted file is restored. Files installed before 1.1.1 have no recorded hash: one that is byte-identical to a released built-in version is updated, any other is kept as edited (delete it to get the current version). Skills that are no longer built in are never removed.
+
 Skills that need an external command (`git` / `jq` / `curl` / `qrencode` / `sqlite3`) carry fallback logic in their body, so they degrade gracefully rather than failing when the command is missing. Adding a new built-in skill is a "drop a folder in `skills/built-in/`" operation — auto-discovered, auto-embedded, auto-installed, no Rust changes.
 
 ## Selected skills in detail
@@ -147,3 +149,6 @@ Example tool input:
 - Apple-related skills are macOS-only.
 - First use may require granting Terminal automation/privacy permissions in macOS System Settings.
 - You can add your own skills by creating a new subdirectory under `~/.microclaw/skills/` with a `SKILL.md` file.
+- Skills are read from disk on every turn, so a new or edited `SKILL.md` applies from the next message; `/reload-skills` only re-runs the ClawHub integrity check.
+- A `SKILL.md` that cannot be parsed (no `---` frontmatter, invalid YAML, no `name:`) is skipped with a warning in the log and listed with the reason under "Skills that failed to load" in `/skills` and as unavailable in `microclaw skill available --all`.
+- The system prompt lists up to 64 skills, sorted by name. Above 20 skills each description is clipped to 80 characters; above 64 the list ends with a "+N more" line and the agent can still load any skill by name with `activate_skill`.

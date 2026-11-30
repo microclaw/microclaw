@@ -591,7 +591,7 @@ fn available_commands() -> Vec<AvailableCommand> {
         AvailableCommand::new("/usage", "Show token usage for this session."),
         AvailableCommand::new("/timezone", "Show or set this chat's timezone."),
         AvailableCommand::new("/skills", "List installed skills."),
-        AvailableCommand::new("/reload-skills", "Reload skills from disk."),
+        AvailableCommand::new("/reload-skills", "Re-check installed skills."),
         AvailableCommand::new("/archive", "Archive the current session transcript."),
         AvailableCommand::new("/reset", "Clear session state and chat history."),
         AvailableCommand::new("/clear", "Clear session state but keep scheduled tasks."),
