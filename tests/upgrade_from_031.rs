@@ -201,7 +201,7 @@ fn upgrade_031_data_dir_dry_run_migrate_start_and_roll_back() {
     let (code, out) = run(&install, &["upgrade", "--dry-run"]);
     assert_eq!(code, 1, "action needed:\n{out}");
     for expected in [
-        "database: schema v44 -> v45",
+        "database: schema v44 -> v46",
         "[database-migration]",
         "[config-keys] 3 config key(s) removed or renamed",
         "`timezone` (top level)",
@@ -420,7 +420,7 @@ fn upgrade_031_data_dir_dry_run_migrate_start_and_roll_back() {
     // The restored directory is a 0.31 directory again: same preview.
     let (code, out) = run(&install, &["upgrade", "--dry-run"]);
     assert_eq!(code, 1);
-    assert!(out.contains("database: schema v44 -> v45"), "{out}");
+    assert!(out.contains("database: schema v44 -> v46"), "{out}");
 }
 
 #[test]

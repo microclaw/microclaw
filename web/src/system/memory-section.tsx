@@ -78,6 +78,14 @@ const SOURCE_LABELS: Record<string, string> = {
   mcp_memory: 'external provider',
 }
 
+// The origin detail is the more specific; reflector runs keep both.
+function writtenBy(item: MemoryItem): string {
+  const label = SOURCE_LABELS[item.source] || item.source
+  const detail = item.origin_detail?.trim()
+  if (!detail) return label
+  return item.source.startsWith('reflector') ? `${label} (${detail})` : detail
+}
+
 function scopeBadge(item: MemoryItem): { label: string; tone: Tone; title: string } {
   if (item.scope === 'global') return { label: 'global', tone: 'warn', title: 'Shared by every chat' }
   if (item.scope === 'sender' && item.sender)
@@ -106,7 +114,7 @@ function MemoryWhy({ item }: { item: MemoryItem }) {
   const origin = data.origin_message
   const recall = data.last_recall
   const rows: [string, ReactNode][] = [
-    ['Written by', `${SOURCE_LABELS[item.source] || item.source}${item.origin_detail ? ` — ${item.origin_detail}` : ''}`],
+    ['Written by', writtenBy(item)],
     [
       'From message',
       origin ? (

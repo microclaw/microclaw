@@ -80,6 +80,40 @@ fn find_person_section_range(lines: &[&str], header: &str) -> Option<(usize, usi
     Some((start, end))
 }
 
+/// Replace (or add) the `## Shared` section of a chat AGENTS.md: facts about
+/// the group as a whole, shown to every member of a shared chat.
+fn upsert_chat_shared_memory(existing: &str, content: &str) -> String {
+    const HEADER: &str = "## Shared";
+    let content = content.trim();
+    let block = format!("{HEADER}\n{content}\n");
+    let trimmed = existing.trim();
+    if trimmed.is_empty() {
+        return block;
+    }
+    let lines: Vec<&str> = trimmed.lines().collect();
+    if let Some(start) = lines.iter().position(|l| l.trim() == HEADER) {
+        let end = lines
+            .iter()
+            .enumerate()
+            .skip(start + 1)
+            .find(|(_, l)| l.trim_start().starts_with("## "))
+            .map(|(i, _)| i)
+            .unwrap_or(lines.len());
+        let mut out = String::new();
+        for line in &lines[..start] {
+            out.push_str(line);
+            out.push('\n');
+        }
+        out.push_str(&block);
+        for line in &lines[end..] {
+            out.push_str(line);
+            out.push('\n');
+        }
+        return out;
+    }
+    format!("{trimmed}\n\n{block}")
+}
+
 fn upsert_chat_person_memory(existing: &str, sender: &str, content: &str) -> String {
     let sender = sender.trim();
     let content = content.trim();
@@ -388,7 +422,9 @@ impl Tool for WriteMemoryTool {
                 .and_then(|t| t.sender.clone())
                 .or_else(|| latest_sender_for_chat(&self.db, chat_id));
             let existing = std::fs::read_to_string(&path).unwrap_or_default();
-            if let Some(sender) = sender {
+            if chat_wide && turn.as_ref().is_some_and(|t| t.shared) {
+                upsert_chat_shared_memory(&existing, content)
+            } else if let Some(sender) = sender {
                 upsert_chat_person_memory(&existing, &sender, content)
             } else {
                 content.to_string()
@@ -444,6 +480,17 @@ impl Tool for WriteMemoryTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_section_is_replaced_in_place() {
+        let text = "## Person: alice\nlikes tea\n## Shared\nold\n## Person: bob\nlikes coffee\n";
+        let out = upsert_chat_shared_memory(text, "dinner on Sunday");
+        assert!(out.contains("## Shared\ndinner on Sunday\n## Person: bob"));
+        assert!(!out.contains("old"));
+        assert!(out.contains("likes tea"));
+        let fresh = upsert_chat_shared_memory("## Person: alice\nx\n", "y");
+        assert!(fresh.ends_with("## Shared\ny\n"));
+    }
     use serde_json::json;
     use std::sync::Arc;
 

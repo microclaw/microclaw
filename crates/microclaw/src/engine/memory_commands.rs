@@ -280,12 +280,8 @@ async fn why(state: &AppState, caller: &Caller, id: i64) -> Result<String, Micro
     };
     out.push_str(&format!("Chat: {chat}\n"));
     out.push_str(&format!(
-        "Written by: {}{}\n",
-        source_label(&m.source),
-        m.origin_detail
-            .as_deref()
-            .map(|d| format!(" ({d})"))
-            .unwrap_or_default()
+        "Written by: {}\n",
+        written_by(&m.source, m.origin_detail.as_deref())
     ));
     match (&origin, m.origin_message_id.as_deref()) {
         (Some(msg), _) => out.push_str(&format!(
@@ -399,6 +395,16 @@ async fn fix(
         clip(&record.memory.content, 300),
         clip(&content, 300)
     ))
+}
+
+/// The origin detail when there is one (it is the more specific), the
+/// source otherwise; reflector runs keep both.
+fn written_by(source: &str, detail: Option<&str>) -> String {
+    match (source, detail.map(str::trim).filter(|d| !d.is_empty())) {
+        ("reflector" | "reflector_conflict", Some(d)) => format!("{} ({d})", source_label(source)),
+        (_, Some(d)) => d.to_string(),
+        (_, None) => source_label(source).to_string(),
+    }
 }
 
 fn source_label(source: &str) -> &str {
