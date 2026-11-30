@@ -13,8 +13,8 @@
   --ifm-heading-font-family: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
   --ifm-font-family-monospace: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
   --ifm-code-font-size: 92%;
-  --ifm-font-color-base: #2d3440;
-  --ifm-heading-color: #19202b;
+  --ifm-font-color-base: #333333;
+  --ifm-heading-color: #1f1f1f;
   --ifm-link-color: #0a6fa8;
   --ifm-link-hover-color: #075a89;
   --ifm-toc-border-color: #eadfca;
@@ -27,7 +27,7 @@
   --mc-surface: #fffdf8;
   --mc-surface-alt: #fff6e4;
   --mc-card: #ffffff;
-  --mc-ink: #19202b;
+  --mc-ink: #1f1f1f;
   --mc-muted: #586272;
   --mc-hairline: #eee2c9;
   --mc-card-shadow: 0 14px 34px rgba(176, 124, 38, 0.1);
@@ -56,15 +56,15 @@
   --ifm-heading-color: #f1f0e9;
   --ifm-link-color: #8fb5c5;
   --ifm-link-hover-color: #b2ced8;
-  --ifm-toc-border-color: #343a36;
-  --docusaurus-highlighted-code-line-bg: rgba(143, 181, 197, 0.1);
+  --ifm-toc-border-color: #383838;
+  --docusaurus-highlighted-code-line-bg: rgba(174, 174, 174, 0.1);
 
   --mc-surface: #141715;
-  --mc-surface-alt: #1a1e1b;
-  --mc-card: #202521;
+  --mc-surface-alt: #1d1d1d;
+  --mc-card: #242424;
   --mc-ink: #e4e5df;
   --mc-muted: #b5bbb6;
-  --mc-hairline: #363c38;
+  --mc-hairline: #3a3a3a;
   /* Inset top highlight is what actually reads as a card edge on a dark page;
      a drop shadow alone is nearly invisible against near-black. */
   --mc-card-shadow: 0 14px 32px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.07);
@@ -76,7 +76,7 @@ body {
 }
 
 ::selection {
-  color: #19202b;
+  color: #1f1f1f;
   background: #ffd98a;
 }
 
@@ -155,7 +155,7 @@ a {
 }
 
 [data-theme='dark'] .menu__link--active:not(.menu__link--sublist) {
-  background: rgba(143, 181, 197, 0.1);
+  background: rgba(174, 174, 174, 0.1);
   box-shadow: inset 2px 0 0 #8fb5c5;
 }
 
