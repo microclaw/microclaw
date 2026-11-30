@@ -1,3 +1,4 @@
+use super::builtin_legacy_hashes::LEGACY_BUILTIN_HASHES;
 use include_dir::{include_dir, Dir, DirEntry, File};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -11,6 +12,10 @@ static BUILTIN_SKILLS_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/skills/bu
 /// recorded hash was not edited by the user and is replaced when the
 /// embedded version changes.
 const BUILTIN_MANIFEST_FILENAME: &str = ".builtin-manifest.json";
+
+/// `(manifest key, sha256)` of built-in files as shipped in released
+/// versions (see `builtin_legacy_hashes.rs`).
+type LegacyHashes<'a> = &'a [(&'a str, &'a str)];
 
 #[derive(Debug, Serialize, Deserialize)]
 struct BuiltinManifest {
@@ -57,7 +62,7 @@ struct BuiltinSyncReport {
 /// copies up to date with the embedded versions. Files the user edited are
 /// kept; skills that are no longer built in are never removed.
 pub fn ensure_builtin_skills(skills_root: &Path) -> std::io::Result<()> {
-    let report = sync_builtin_skills(&BUILTIN_SKILLS_DIR, skills_root)?;
+    let report = sync_builtin_skills(&BUILTIN_SKILLS_DIR, skills_root, LEGACY_BUILTIN_HASHES)?;
     if !report.added.is_empty() {
         tracing::debug!("Installed {} built-in skill file(s)", report.added.len());
     }
@@ -82,12 +87,13 @@ pub fn ensure_builtin_skills(skills_root: &Path) -> std::io::Result<()> {
 fn sync_builtin_skills(
     embedded: &Dir<'_>,
     skills_root: &Path,
+    legacy: LegacyHashes,
 ) -> std::io::Result<BuiltinSyncReport> {
     std::fs::create_dir_all(skills_root)?;
     let manifest_path = skills_root.join(BUILTIN_MANIFEST_FILENAME);
     let mut manifest = read_manifest(&manifest_path);
     let mut report = BuiltinSyncReport::default();
-    copy_compatible_skills(embedded, skills_root, &mut manifest, &mut report)?;
+    copy_compatible_skills(embedded, skills_root, &mut manifest, &mut report, legacy)?;
     write_manifest(&manifest_path, &manifest)?;
     Ok(report)
 }
@@ -124,6 +130,7 @@ fn copy_compatible_skills(
     destination: &Path,
     manifest: &mut BuiltinManifest,
     report: &mut BuiltinSyncReport,
+    legacy: LegacyHashes,
 ) -> std::io::Result<()> {
     for entry in embedded.entries() {
         let DirEntry::Dir(skill_dir) = entry else {
@@ -150,7 +157,7 @@ fn copy_compatible_skills(
         }
         let next_dest = destination.join(skill_name);
         std::fs::create_dir_all(&next_dest)?;
-        sync_entries(skill_dir, &next_dest, manifest, report)?;
+        sync_entries(skill_dir, &next_dest, manifest, report, legacy)?;
     }
     Ok(())
 }
@@ -171,6 +178,7 @@ fn sync_entries(
     destination: &Path,
     manifest: &mut BuiltinManifest,
     report: &mut BuiltinSyncReport,
+    legacy: LegacyHashes,
 ) -> std::io::Result<()> {
     for entry in embedded.entries() {
         match entry {
@@ -180,13 +188,13 @@ fn sync_entries(
                 };
                 let next_dest = destination.join(name);
                 std::fs::create_dir_all(&next_dest)?;
-                sync_entries(dir, &next_dest, manifest, report)?;
+                sync_entries(dir, &next_dest, manifest, report, legacy)?;
             }
             DirEntry::File(file) => {
                 let Some(name) = file.path().file_name() else {
                     continue;
                 };
-                sync_file(file, &destination.join(name), manifest, report)?;
+                sync_file(file, &destination.join(name), manifest, report, legacy)?;
             }
         }
     }
@@ -198,6 +206,7 @@ fn sync_file(
     out_path: &Path,
     manifest: &mut BuiltinManifest,
     report: &mut BuiltinSyncReport,
+    legacy: LegacyHashes,
 ) -> std::io::Result<()> {
     let key = manifest_key(file);
     let embedded_hash = content_hash(file.contents());
@@ -217,16 +226,23 @@ fn sync_file(
     if current_hash == embedded_hash {
         manifest.kept.remove(&key);
         manifest.files.insert(key, embedded_hash);
-    } else if manifest.files.get(&key) == Some(&current_hash) {
-        // Still exactly what MicroClaw wrote last time: safe to update.
+    } else if manifest.files.get(&key) == Some(&current_hash)
+        || (!manifest.files.contains_key(&key)
+            && legacy
+                .iter()
+                .any(|(path, hash)| *path == key && *hash == current_hash))
+    {
+        // Still exactly what MicroClaw wrote last time, or (installed
+        // before the manifest existed) a copy as some release shipped it:
+        // safe to update.
         std::fs::write(out_path, file.contents())?;
         manifest.kept.remove(&key);
         manifest.files.insert(key.clone(), embedded_hash);
         report.updated.push(key);
     } else {
-        // Edited by the user, or installed before the manifest existed:
-        // keep it. The recorded hash stays, so reverting the edit brings
-        // updates back.
+        // Edited by the user (or an unknown pre-manifest copy): keep it.
+        // The recorded hash stays, so reverting the edit brings updates
+        // back.
         if manifest.kept.get(&key) != Some(&current_hash) {
             manifest.kept.insert(key.clone(), current_hash);
             report.newly_kept.push(key.clone());
@@ -438,14 +454,14 @@ mod tests {
     #[test]
     fn builtin_update_replaces_unmodified_files_and_keeps_edited_ones() {
         let root = temp_root();
-        let first = sync_builtin_skills(&EMBEDDED_V1, &root).unwrap();
+        let first = sync_builtin_skills(&EMBEDDED_V1, &root, &[]).unwrap();
         assert_eq!(first.added, vec!["demo/SKILL.md", "demo/refs/notes.md"]);
         assert!(root.join(BUILTIN_MANIFEST_FILENAME).exists());
 
         // The user edits the reference file but leaves SKILL.md alone.
         std::fs::write(root.join("demo/refs/notes.md"), "my own notes\n").unwrap();
 
-        let second = sync_builtin_skills(&EMBEDDED_V2, &root).unwrap();
+        let second = sync_builtin_skills(&EMBEDDED_V2, &root, &[]).unwrap();
         assert_eq!(second.updated, vec!["demo/SKILL.md"]);
         assert_eq!(second.added, vec!["demo/extra.md"]);
         assert_eq!(second.kept, vec!["demo/refs/notes.md"]);
@@ -457,14 +473,14 @@ mod tests {
         );
 
         // A later pass keeps the edit again but does not report it again.
-        let third = sync_builtin_skills(&EMBEDDED_V2, &root).unwrap();
+        let third = sync_builtin_skills(&EMBEDDED_V2, &root, &[]).unwrap();
         assert_eq!(third.kept, vec!["demo/refs/notes.md"]);
         assert!(third.newly_kept.is_empty());
         assert!(third.updated.is_empty() && third.added.is_empty());
 
         // Reverting the edit to the recorded version brings updates back.
         std::fs::write(root.join("demo/refs/notes.md"), REF_V1).unwrap();
-        let fourth = sync_builtin_skills(&EMBEDDED_V2, &root).unwrap();
+        let fourth = sync_builtin_skills(&EMBEDDED_V2, &root, &[]).unwrap();
         assert_eq!(fourth.updated, vec!["demo/refs/notes.md"]);
         assert_eq!(
             std::fs::read(root.join("demo/refs/notes.md")).unwrap(),
@@ -480,9 +496,45 @@ mod tests {
         let root = temp_root();
         std::fs::create_dir_all(root.join("demo")).unwrap();
         std::fs::write(root.join("demo/SKILL.md"), DEMO_V1).unwrap();
-        let report = sync_builtin_skills(&EMBEDDED_V2, &root).unwrap();
+        let report = sync_builtin_skills(&EMBEDDED_V2, &root, &[]).unwrap();
         assert_eq!(report.kept, vec!["demo/SKILL.md"]);
         assert_eq!(std::fs::read(root.join("demo/SKILL.md")).unwrap(), DEMO_V1);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn pre_manifest_files_matching_a_released_version_are_updated() {
+        let root = temp_root();
+        std::fs::create_dir_all(root.join("demo/refs")).unwrap();
+        // SKILL.md is exactly as an old release shipped it; the reference
+        // file was edited by the user.
+        std::fs::write(root.join("demo/SKILL.md"), DEMO_V1).unwrap();
+        std::fs::write(root.join("demo/refs/notes.md"), "my own notes\n").unwrap();
+        let v1_hash = content_hash(DEMO_V1);
+        let ref_v1_hash = content_hash(REF_V1);
+        let edited_hash = content_hash(b"my own notes\n");
+        let legacy = [
+            ("demo/SKILL.md", v1_hash.as_str()),
+            ("demo/refs/notes.md", ref_v1_hash.as_str()),
+            // A shipped hash for another path must not match this file.
+            ("other/SKILL.md", edited_hash.as_str()),
+        ];
+
+        let report = sync_builtin_skills(&EMBEDDED_V2, &root, &legacy).unwrap();
+        assert_eq!(report.updated, vec!["demo/SKILL.md"]);
+        assert_eq!(report.kept, vec!["demo/refs/notes.md"]);
+        assert_eq!(std::fs::read(root.join("demo/SKILL.md")).unwrap(), DEMO_V2);
+        let manifest = read_manifest(&root.join(BUILTIN_MANIFEST_FILENAME));
+        assert_eq!(
+            manifest.files.get("demo/SKILL.md"),
+            Some(&content_hash(DEMO_V2))
+        );
+
+        // Once the manifest has an entry it wins over the legacy table: a
+        // user who later restores the old shipped text has edited the file.
+        std::fs::write(root.join("demo/SKILL.md"), DEMO_V1).unwrap();
+        let again = sync_builtin_skills(&EMBEDDED_V2, &root, &legacy).unwrap();
+        assert!(again.kept.contains(&"demo/SKILL.md".to_string()));
         cleanup(&root);
     }
 
@@ -490,8 +542,8 @@ mod tests {
     fn removed_builtin_skills_leave_user_copies_alone() {
         static EMPTY: Dir<'static> = Dir::new("", &[]);
         let root = temp_root();
-        sync_builtin_skills(&EMBEDDED_V1, &root).unwrap();
-        let report = sync_builtin_skills(&EMPTY, &root).unwrap();
+        sync_builtin_skills(&EMBEDDED_V1, &root, &[]).unwrap();
+        let report = sync_builtin_skills(&EMPTY, &root, &[]).unwrap();
         assert_eq!(report, BuiltinSyncReport::default());
         assert_eq!(std::fs::read(root.join("demo/SKILL.md")).unwrap(), DEMO_V1);
         cleanup(&root);

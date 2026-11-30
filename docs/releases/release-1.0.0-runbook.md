@@ -46,6 +46,17 @@ git tag --list 'v0.32*' 'v1*'  # must print nothing: no stale tag may sit betwee
 cargo deny check advisories    # new RustSec advisories land between releases; fix before merging
 ```
 
+Built-in skill hashes: `crates/microclaw/src/engine/internal/app/builtin_legacy_hashes.rs`
+lists every built-in skill file as shipped by the releases before 1.1.1, so their installs
+(which have no `.builtin-manifest.json`) still get updated built-ins. Later releases write
+the manifest, so the table does not grow per release. Check it is intact, and once the
+`v1.1.0` tag is fetched, switch the second ref from `42aca872` to `v1.1.0` (same built-in
+content, so the file only changes in its header line):
+
+```sh
+scripts/generate_builtin_legacy_hashes.sh --check v1.0.0 42aca872
+```
+
 The crates.io token is the one thing that cannot be tested without publishing. Check it
 now (see [The crates.io token](#the-cratesio-token)); a token scoped to the three old
 crate names fails step 4 with `403`.
