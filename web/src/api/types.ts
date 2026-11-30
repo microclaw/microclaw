@@ -157,6 +157,62 @@ export type UsageResponse = {
   memory_observability?: { total?: number; active?: number; archived?: number } | null
 }
 
+export type UsageTotals = {
+  requests?: number
+  input_tokens?: number
+  output_tokens?: number
+  cached_tokens?: number
+  total_tokens?: number
+  /** Estimated; null when no model in the window has a known price. */
+  cost_usd?: number | null
+  fully_priced?: boolean
+}
+
+export type BudgetLine = {
+  scope: 'daily' | 'chat_daily' | 'session' | 'task_run' | string
+  unit: 'tokens' | 'cost_usd' | string
+  used: number
+  limit: number
+  remaining: number
+  exceeded: boolean
+}
+
+export type UsageSummaryResponse = {
+  day_start?: string
+  timezone?: string
+  usage_footer?: string
+  today?: UsageTotals
+  chat?: { chat_id: number; today: UsageTotals } | null
+  top_chats?: { chat_id: number; title?: string | null; channel?: string | null; total_tokens: number }[]
+  budgets?: { configured?: boolean; lines?: BudgetLine[] }
+  tool_calls_today?: { outcome: string; count: number }[]
+}
+
+export type ToolCallAudit = {
+  id: number
+  created_at: string
+  channel: string
+  chat_id: number
+  session_key?: string | null
+  sender_id?: string | null
+  principal?: string
+  tool: string
+  risk: string
+  outcome: string
+  detail?: string | null
+  duration_ms?: number
+}
+
+export type ToolCallAuditResponse = {
+  calls?: ToolCallAudit[]
+  next_before_id?: number | null
+  retention_days?: number
+  enabled?: boolean
+}
+
+/** Per-reply usage the Server attaches to a finished web run. */
+export type ReplyUsage = UsageTotals & { footer?: string }
+
 export const DOCS_BASE = 'https://microclaw.org/docs'
 
 export function warningDocUrl(code?: string): string {
@@ -165,6 +221,7 @@ export function warningDocUrl(code?: string): string {
     case 'sandbox_runtime_unavailable':
     case 'sandbox_mount_allowlist_missing':
       return `${DOCS_BASE}/configuration#sandbox`
+    case 'channel_operators_missing':
     case 'auth_password_not_configured':
     case 'web_host_not_loopback':
       return `${DOCS_BASE}/permissions`

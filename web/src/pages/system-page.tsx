@@ -8,10 +8,12 @@ import type { ConfigPayload, ConfigResponse, ConfigSelfCheck, SkillItem, UsageRe
 import { PasswordFields } from '../auth/auth-screens'
 import type { AuthState } from '../auth/use-auth'
 import type { ThemeMode } from '../lib/theme'
+import { ActivityCard } from '../system/activity'
 import { ApiKeysCard } from '../system/api-keys'
 import { PairedDevicesCard } from '../system/paired-devices'
 import { ReadonlySettings } from '../system/readonly-settings'
 import { StatusCard } from '../system/status-card'
+import { UsageBudgetCard } from '../system/usage-budget'
 import { Button, Card, Disclosure, KeyValues, Notice, PageHeader, SelectField } from '../ui'
 import { ThemeToggle, useThemeContext } from '../ui/theme-toggle'
 
@@ -138,6 +140,8 @@ export function SystemPage({ auth, version, sessionKey, hasSession }: {
         <PairedDevicesCard />
         <ApiKeysCard />
         <UsageCard sessionKey={sessionKey} hasSession={hasSession} />
+        <UsageBudgetCard sessionKey={hasSession ? sessionKey : undefined} />
+        <ActivityCard />
         <ReadonlySettings
           config={config}
           path={configPath}
