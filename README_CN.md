@@ -76,7 +76,7 @@ microclaw start
 
 然后打开 [http://127.0.0.1:10961](http://127.0.0.1:10961)。
 
-最新发布版本为 **v1.1.0**（[版本下载](https://github.com/microclaw/microclaw/releases/tag/v1.1.0)）：让常驻 agent 更聪明、更省、共享更安全。跨轮提示缓存保持稳定（DeepSeek 上约 95% 的输入命中缓存，回放评测费用降低 25–40%）；记忆可以用 `/memory` 和 Web 控制台查看来源、修改、删除；群聊里的记忆只属于它说的那个人；可选的用量脚注和按 token 或费用的预算；operator 名单让共享 bot 里的其他人用不了 shell 和写文件；每次工具调用都有审计记录。Rust 库为 [`microclaw`](https://crates.io/crates/microclaw) 1.1.0。从 0.31 升级请看[升级指南](https://microclaw.org/docs/upgrade-1.0)。详情见[更新日志](CHANGELOG.md)。
+最新发布版本为 **v1.1.1**（[版本下载](https://github.com/microclaw/microclaw/releases/tag/v1.1.1)），是 1.1.0 基于真机渠道测试的补丁：每个对话可以有自己的时区（提醒按当地时间），sub-agent 的结果交回主 agent 再回复，任务进行中发来的消息会立即收到回执，各类等待都有上限，审批名单覆盖同一渠道的每个 bot 账户，本地沙箱更严格。1.1.0 让常驻 agent 更聪明、更省、共享更安全：稳定的跨轮提示缓存、可用 `/memory` 查看和修改的记忆、群聊里按人隔离的记忆、用量脚注和预算、operator 名单和工具调用审计。Rust 库为 [`microclaw`](https://crates.io/crates/microclaw) 1.1.1。从 0.31 升级请看[升级指南](https://microclaw.org/docs/upgrade-1.0)。详情见[更新日志](CHANGELOG.md)。
 
 Homebrew、Docker、源码构建、Linux 兼容性、升级和常驻服务安装请查看[快速上手指南](docs/getting-started.md)。
 
@@ -124,7 +124,7 @@ Web 控制台或具体渠道适配器。
 
 ```toml
 [dependencies]
-microclaw = { version = "1.1.0" }
+microclaw = { version = "1.1.1" }
 ```
 
 ```rust

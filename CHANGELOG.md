@@ -4,6 +4,34 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## 1.1.1 - 2026-11-30
+
+A patch from live testing on Telegram, Discord, Slack, Web, the webhook
+channel (two bots at once) and IRC. Config only gains keys; the SDK API and
+`/api/v1` are unchanged.
+
+### Security
+
+- `approval_channels` and `read_only_subagent_channels` now cover a channel's extra bot accounts (`webhook.alpha`, `telegram.support`). They were matched exactly, so `approval_channels: [webhook]` let a second webhook account run high-risk tools without a human.
+- Local OS sandbox (`sandbox.backend: local`): `~/.microclaw` stays hidden when the workspace is inside it (the default layout exposed the config file and database); commands no longer inherit credential-like environment variables or `MICROCLAW_*` (`credential_env_allowlist` still passes names through); more credential files are hidden (`~/.config/gh`, `~/.npmrc`, `~/.pypirc`, `~/.cargo/credentials.toml`, `~/Library/Keychains`, …); with the network off, Seatbelt also blocks DNS.
+- Workers started by `subagents_orchestrate` carry the caller's sender and operator restriction instead of running unrestricted.
+
+### Added
+
+- Per-chat timezone: `/timezone [Area/City|reset]`; a reminder scheduled with an explicit timezone remembers it for the chat; the web console adopts the browser's timezone for a chat that has none. The turn clock, the system prompt's time and `schedule_task` use the chat's timezone before the server's.
+- Sub-agent results return through the main agent: when a `sessions_spawn` run ends, its result goes into the chat as a follow-up and the main agent writes the reply (`subagents.report_to_parent`, default on). Before, results were dropped unless `subagents.announce_to_chat` was on.
+- A message sent while a turn is running gets an immediate notice (`queued_message_ack`, default on), in Chinese for Chinese chats.
+- Bounds on waiting: `max_bash_timeout_secs` (600) caps a model-chosen bash timeout; `llm_connect_timeout_secs` (30), `llm_stream_idle_timeout_secs` (180) and `llm_request_timeout_secs` (600) end a hung provider call with a retryable error.
+- `/stop` also cancels the chat's running sub-agents.
+- Telegram's command menu lists `/memory` and `/timezone`.
+
+### Changed
+
+- `sandbox.backend: auto` falls back to the local OS sandbox when Docker is missing; with `require_runtime: false` a command that runs unsandboxed says so in its result. On Windows, a sandbox that cannot be provided refuses to start instead of running commands on the host.
+- Built-in skills update on existing installs when the installed file is unmodified (tracked in `.builtin-manifest.json`; pre-1.1.1 files are matched against released versions); edited files are kept. The skills catalog lists up to 64 skills with short descriptions, and a SKILL.md that fails to parse is listed as unavailable with the reason. `microclaw skill available` installs the built-ins first.
+- The model reads the time from the turn clock instead of running `date`.
+- About 1,300 lines of unused code and 14 unused Server dependencies were removed.
+
 ## 1.1.0 - 2026-11-30
 
 Smarter, cheaper and visible, safer to share. No breaking change: the

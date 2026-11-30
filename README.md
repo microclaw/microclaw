@@ -76,7 +76,7 @@ microclaw start
 
 Then open [http://127.0.0.1:10961](http://127.0.0.1:10961).
 
-The latest release is **v1.1.0** ([downloads](https://github.com/microclaw/microclaw/releases/tag/v1.1.0)). It makes the always-on agent smarter, cheaper and safer to share: a stable cross-turn prompt cache (about 95% of input from cache on DeepSeek, 25–40% lower cost on the replay suite), memories you can inspect, fix and forget with `/memory` and in the Web console, memories that belong to the person they are about in group chats, an optional usage footer and token or cost budgets, operator lists that keep shell and file tools away from everyone else in a shared bot, and an audit trail of every tool call. The Rust library is [`microclaw`](https://crates.io/crates/microclaw) 1.1.0. Coming from 0.31, read the [upgrade guide](https://microclaw.org/docs/upgrade-1.0). See the [changelog](CHANGELOG.md).
+The latest release is **v1.1.1** ([downloads](https://github.com/microclaw/microclaw/releases/tag/v1.1.1)), a patch on 1.1.0 from live channel testing: per-chat timezones for reminders, sub-agent results that come back through the main agent, an immediate notice when you write during a running task, bounded waits, approval lists that cover every bot account, and a tighter local sandbox. 1.1.0 made the always-on agent smarter, cheaper and safer to share: a stable cross-turn prompt cache, memories you can inspect, fix and forget with `/memory`, sender-scoped memories in group chats, an optional usage footer and budgets, operator lists and a tool-call audit trail. The Rust library is [`microclaw`](https://crates.io/crates/microclaw) 1.1.1. Coming from 0.31, read the [upgrade guide](https://microclaw.org/docs/upgrade-1.0). See the [changelog](CHANGELOG.md).
 
 For Homebrew, Docker, source builds, Linux compatibility, upgrades, and service installation, see the [getting-started guide](docs/getting-started.md).
 
@@ -124,7 +124,7 @@ and Local Worker support without pulling in the Server, Web console, or concrete
 
 ```toml
 [dependencies]
-microclaw = { version = "1.1.0" }
+microclaw = { version = "1.1.1" }
 ```
 
 ```rust

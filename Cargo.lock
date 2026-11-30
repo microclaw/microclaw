@@ -2714,7 +2714,7 @@ dependencies = [
 
 [[package]]
 name = "microclaw"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -2771,7 +2771,7 @@ dependencies = [
 
 [[package]]
 name = "microclaw-server"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "aes",
  "agent-client-protocol",
