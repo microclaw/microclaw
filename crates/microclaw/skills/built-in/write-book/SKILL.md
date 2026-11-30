@@ -29,8 +29,8 @@ report on…", "出一本关于…的小册子". The deliverable is a PDF produc
    key facts against a second source. If search yields little, fall back to your own
    knowledge but don't fabricate specifics (names, numbers, dates).
 4. **Write chapter by chapter**, in order. Feed yourself the tail of the previous chapter
-   so voice and terminology stay consistent. For a long book you may spawn a `sub_agent`
-   per chapter to draft in parallel, then stitch. Write real prose with Markdown
+   so voice and terminology stay consistent. For a long book you may call `sessions_spawn`
+   (one sub-agent per chapter) to draft in parallel, then stitch. Write real prose with Markdown
    structure (`##` sub-headings, `-` lists, `` `code` ``) — the renderer understands it.
 5. **Edit once** for a single consistent voice, terminology, and no repetition.
 6. **Render** by calling `render_pdf` (see below). Then tell the user what you produced
