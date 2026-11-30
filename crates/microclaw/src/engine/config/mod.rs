@@ -31,6 +31,7 @@ pub mod media;
 pub mod subagents;
 #[cfg(test)]
 pub(crate) mod test_prelude;
+pub mod usage;
 pub mod versioning;
 
 pub use self::autonomy::*;
@@ -41,6 +42,7 @@ pub use self::integrations::*;
 pub use self::llm_profiles::*;
 pub use self::media::*;
 pub use self::subagents::*;
+pub use self::usage::*;
 pub use self::versioning::*;
 
 #[cfg(test)]

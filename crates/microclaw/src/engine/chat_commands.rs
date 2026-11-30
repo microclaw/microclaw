@@ -77,7 +77,7 @@ pub fn build_help_response() -> String {
         "",
         "Memory & usage",
         "  /user [clear]        View or clear your USER.md profile",
-        "  /usage               Token usage report for this chat",
+        "  /usage [detail]      Today's usage, this chat, remaining budget",
         "  /learning [run_id|journal] Show run evidence or the self-learning journal",
         "  /rewind [id]         List or restore conversation checkpoints",
         "",
@@ -631,6 +631,12 @@ pub async fn handle_chat_command(
     }
 
     if trimmed == "/usage" {
+        return Some(
+            crate::engine::budget::usage_report(&state.config, state.db.clone(), chat_id).await,
+        );
+    }
+
+    if trimmed == "/usage detail" {
         let text = match build_usage_report(state.db.clone(), chat_id).await {
             Ok(v) => v,
             Err(e) => format!("Failed to query usage statistics: {e}"),

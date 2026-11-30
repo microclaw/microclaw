@@ -346,6 +346,18 @@ pub(super) async fn api_config_self_check(
     });
     let memory_backend_health = state.app_state.memory_backend.provider_health_snapshot();
 
+    let open_channels = state.app_state.config.channels_without_operators();
+    if !open_channels.is_empty() {
+        warnings.push(ConfigWarning {
+            code: "channel_operators_missing",
+            severity: "medium",
+            message: format!(
+                "No `operators` list on {}: every sender, in groups too, can trigger shell \
+                 commands and file writes. Set `channels.<name>.operators` to your sender ids.",
+                open_channels.join(", ")
+            ),
+        });
+    }
     if !has_password {
         warnings.push(ConfigWarning {
             code: "auth_password_not_configured",
