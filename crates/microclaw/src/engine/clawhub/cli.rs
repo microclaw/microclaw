@@ -30,6 +30,26 @@ where
         .unwrap_or_else(|| MicroClawError::Config("Unexpected error during retry".to_string())))
 }
 
+/// `microclaw skill available [--all]`: installs (or updates) the built-in
+/// skills first, as `start` and `run` do, so a fresh data directory lists
+/// them instead of nothing.
+fn available_skills_report(config: &Config, all: bool) -> Result<String, MicroClawError> {
+    let skills_dir = config.skills_data_dir();
+    crate::engine::builtin_skills::ensure_builtin_skills(std::path::Path::new(&skills_dir))
+        .map_err(|e| {
+            MicroClawError::Config(format!(
+                "cannot install built-in skills into {skills_dir}: {e}"
+            ))
+        })?;
+    let manager = SkillManager::from_skills_and_runtime(&skills_dir, &config.runtime_data_dir())
+        .with_config_verification(config);
+    Ok(if all {
+        manager.list_skills_formatted_all()
+    } else {
+        manager.list_skills_formatted()
+    })
+}
+
 pub async fn handle_skill_cli(args: &[String], config: &Config) -> Result<(), MicroClawError> {
     let cli = match SkillCli::try_parse_from(
         std::iter::once("skill").chain(args.iter().map(std::string::String::as_str)),
@@ -168,16 +188,7 @@ pub async fn handle_skill_cli(args: &[String], config: &Config) -> Result<(), Mi
             Ok(())
         }
         Some(SkillCommand::Available { all }) => {
-            let manager = SkillManager::from_skills_and_runtime(
-                &config.skills_data_dir(),
-                &config.runtime_data_dir(),
-            )
-            .with_config_verification(config);
-            if all {
-                println!("{}", manager.list_skills_formatted_all());
-            } else {
-                println!("{}", manager.list_skills_formatted());
-            }
+            println!("{}", available_skills_report(config, all)?);
             Ok(())
         }
         Some(SkillCommand::Inspect { slug }) => {
@@ -291,4 +302,27 @@ enum SkillCommand {
         #[arg(long)]
         strict: bool,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn available_skills_on_a_fresh_data_dir_lists_the_built_ins() {
+        let root = std::env::temp_dir().join(format!("mc_skill_cli_{}", uuid::Uuid::new_v4()));
+        let mut config = Config::test_defaults();
+        config.data_dir = root.to_string_lossy().into_owned();
+        config.skills_dir = Some(root.join("skills").to_string_lossy().into_owned());
+        config.embedder.ignore_env = true;
+
+        let listed = available_skills_report(&config, false).unwrap();
+        assert!(listed.starts_with("Available skills ("), "{listed}");
+        assert!(listed.contains("• pdf — "), "{listed}");
+        assert!(root.join("skills").join("pdf").join("SKILL.md").exists());
+
+        let all = available_skills_report(&config, true).unwrap();
+        assert!(all.contains("Unavailable skills ("), "{all}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
