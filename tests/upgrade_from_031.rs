@@ -243,7 +243,7 @@ fn upgrade_031_data_dir_dry_run_migrate_start_and_roll_back() {
     let (code, out) = run(&install, &["upgrade", "--migrate"]);
     assert_eq!(code, 1, "manual items remain:\n{out}");
     assert!(
-        out.contains("Database: migrated schema v44 -> v45"),
+        out.contains("Database: migrated schema v44 -> v46"),
         "{out}"
     );
     assert!(out.contains("Config: version: 1 added"), "{out}");
@@ -253,7 +253,7 @@ fn upgrade_031_data_dir_dry_run_migrate_start_and_roll_back() {
     );
     assert!(out.contains("[removed-channels]"), "{out}");
     assert!(!out.contains("[config-keys]"), "{out}");
-    assert_eq!(schema_version(&install.db), 45);
+    assert_eq!(schema_version(&install.db), 46);
 
     let backups: Vec<PathBuf> = std::fs::read_dir(install.root.join("microclaw.data/backups"))
         .unwrap()
@@ -442,7 +442,7 @@ fn starting_on_031_data_takes_a_backup_before_migrating() {
 
     drop(start_server(&install, port));
 
-    assert_eq!(schema_version(&install.db), 45);
+    assert_eq!(schema_version(&install.db), 46);
     let backups: Vec<PathBuf> = std::fs::read_dir(install.root.join("microclaw.data/backups"))
         .unwrap()
         .map(|e| e.unwrap().path())

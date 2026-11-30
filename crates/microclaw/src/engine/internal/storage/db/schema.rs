@@ -7,7 +7,7 @@
 
 use super::*;
 
-pub(crate) const SCHEMA_VERSION_CURRENT: i64 = 45;
+pub(crate) const SCHEMA_VERSION_CURRENT: i64 = 46;
 
 /// Oldest schema this binary upgrades from: the one MicroClaw 0.31.0 shipped.
 /// An older data directory must be opened by 0.31.0 first (see
@@ -18,11 +18,18 @@ pub(crate) const SCHEMA_VERSION_BASELINE: i64 = 44;
 pub(crate) const SCHEMA_BASELINE_RELEASE: &str = "0.31.0";
 
 /// One line per schema version after the baseline, for `upgrade --dry-run`.
-pub(crate) const MIGRATION_NOTES: &[(i64, &str)] = &[(
-    45,
-    "scheduled tasks: task kind (agent/exec), per-run status, delivery status, \
-     token counts and failure-notice counters",
-)];
+pub(crate) const MIGRATION_NOTES: &[(i64, &str)] = &[
+    (
+        45,
+        "scheduled tasks: task kind (agent/exec), per-run status, delivery status, \
+         token counts and failure-notice counters",
+    ),
+    (
+        46,
+        "memory transparency: memory sender scope and provenance, recall tracking, \
+         compaction records",
+    ),
+];
 
 pub(crate) fn table_has_column(
     conn: &Connection,
@@ -1843,6 +1850,83 @@ pub(crate) fn apply_schema_migrations(conn: &Connection) -> Result<(), MicroClaw
         )?;
         set_schema_version(conn, 45)?;
         version = 45;
+    }
+    if version < 46 {
+        // Memory transparency (1.1). `sender` is the group member a memory
+        // belongs to (NULL = chat-wide; every older row stays chat-wide).
+        for (table, column, ddl) in [
+            (
+                "memories",
+                "sender",
+                "ALTER TABLE memories ADD COLUMN sender TEXT",
+            ),
+            (
+                "memories",
+                "origin_message_id",
+                "ALTER TABLE memories ADD COLUMN origin_message_id TEXT",
+            ),
+            (
+                "memories",
+                "origin_detail",
+                "ALTER TABLE memories ADD COLUMN origin_detail TEXT",
+            ),
+            (
+                "memories",
+                "last_recalled_at",
+                "ALTER TABLE memories ADD COLUMN last_recalled_at TEXT",
+            ),
+            (
+                "memories",
+                "last_recall_id",
+                "ALTER TABLE memories ADD COLUMN last_recall_id INTEGER",
+            ),
+            (
+                "memories",
+                "recall_count",
+                "ALTER TABLE memories ADD COLUMN recall_count INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "memory_injection_logs",
+                "memory_ids",
+                "ALTER TABLE memory_injection_logs ADD COLUMN memory_ids TEXT",
+            ),
+            (
+                "memory_injection_logs",
+                "message_id",
+                "ALTER TABLE memory_injection_logs ADD COLUMN message_id TEXT",
+            ),
+            (
+                "memory_injection_logs",
+                "sender",
+                "ALTER TABLE memory_injection_logs ADD COLUMN sender TEXT",
+            ),
+        ] {
+            if !table_has_column(conn, table, column)? {
+                conn.execute(ddl, [])?;
+            }
+        }
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_memories_chat_sender
+                ON memories(chat_id, sender);
+             CREATE TABLE IF NOT EXISTS compaction_records (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id INTEGER NOT NULL,
+                channel TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                method TEXT NOT NULL,
+                messages_summarized INTEGER NOT NULL DEFAULT 0,
+                messages_kept INTEGER NOT NULL DEFAULT 0,
+                tokens_before INTEGER NOT NULL DEFAULT 0,
+                tokens_after INTEGER NOT NULL DEFAULT 0,
+                summary TEXT NOT NULL,
+                summarized_json TEXT NOT NULL DEFAULT '[]',
+                reinjected_json TEXT NOT NULL DEFAULT '{}'
+             );
+             CREATE INDEX IF NOT EXISTS idx_compaction_records_chat_created
+                ON compaction_records(chat_id, created_at);",
+        )?;
+        set_schema_version(conn, 46)?;
+        version = 46;
     }
     if version != SCHEMA_VERSION_CURRENT {
         set_schema_version(conn, SCHEMA_VERSION_CURRENT)?;
