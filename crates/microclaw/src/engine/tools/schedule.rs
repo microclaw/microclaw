@@ -380,8 +380,27 @@ impl Tool for ScheduleTaskTool {
         let tz_name_owned = tz_name.to_string();
         let next_run_owned = next_run.clone();
         let not_after_owned = not_after.clone();
+        // Who asked for it: the unattended runs keep the creator's
+        // per-sender tool policy (`operators`).
+        let creator =
+            crate::engine::internal::tool_runtime::runtime::auth_context_from_input(&input)
+                .and_then(|auth| {
+                    if auth.restricted {
+                        Some(crate::engine::internal::storage::db::TaskCreator {
+                            sender_id: auth.sender_id,
+                            operator: Some(false),
+                        })
+                    } else {
+                        auth.sender_id.map(|sender| {
+                            crate::engine::internal::storage::db::TaskCreator {
+                                sender_id: Some(sender),
+                                operator: Some(true),
+                            }
+                        })
+                    }
+                });
         match call_blocking(self.db.clone(), move |db| {
-            db.create_scheduled_task_of_kind(
+            let id = db.create_scheduled_task_of_kind(
                 kind,
                 chat_id,
                 &prompt_owned,
@@ -392,7 +411,11 @@ impl Tool for ScheduleTaskTool {
                 exit_criteria_json.as_deref(),
                 max_runs,
                 not_after_owned.as_deref(),
-            )
+            )?;
+            if let Some(creator) = &creator {
+                db.set_task_creator(id, creator)?;
+            }
+            Ok(id)
         })
         .await
         {

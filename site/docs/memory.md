@@ -206,18 +206,93 @@ Runtime outcomes:
 - `sqlite-vec` disabled: keyword retrieval + Jaccard dedup (stable baseline)
 - MCP memory backend enabled: retrieval order comes from MCP query results; local sqlite-vec KNN ranking is skipped
 
+## Shared chats: memories belong to people
+
+In a group chat several people talk to the same bot, and what one member
+tells it about themselves is theirs. Since 1.1 every structured memory
+written in a shared chat records its **owner** (the member it is about):
+
+- A memory with an owner is only recalled when that member is the one being
+  answered. When Bob asks something, Alice's memories are not in the prompt.
+- A **chat-wide** memory (no owner) is recalled for everyone in the chat:
+  "the standup is at 10:00". The reflector marks a fact chat-wide when it is
+  about the group (`"shared": true`); `write_memory` takes `shared: true`
+  for the same; the Web console can switch a memory to chat-wide.
+- The chat's `AGENTS.md` keeps per-person `## Person: <name>` sections; a
+  turn only sees the general part and the section of the member being
+  answered.
+- The reflector attributes each fact to the member it is about, never
+  deduplicates or supersedes one member's memory with another's, drops a
+  personal (PROFILE) fact it cannot attribute rather than sharing it, and
+  does not fold a group conversation into `USER.md`.
+- Knowledge-graph recall is skipped in shared chats (triples have no owner).
+- Scheduled and system turns in a shared chat only see chat-wide memories.
+- Private chats are unchanged: everything in the chat is recalled.
+
+A chat counts as shared when its chat type is a group type (Telegram group,
+Slack channel, Feishu group, IRC channel, webhook `group`), the turn runs as
+a group turn (Discord guild channels), or more than one person has written in
+it (a renamed member counts once).
+
+**Owners are platform sender ids, not display names.** Display names are
+not unique and anyone can change theirs, so a memory is owned by
+`<channel>:<sender id>` (for example `telegram:123456`); the display name is
+kept only as a label for replies and the console. Two members called
+"alice" never see each other's memories, and renaming keeps your memories.
+In the chat `AGENTS.md`, per-person sections are headed
+`## Person: <name> [<channel>:<sender id>]`; sections with only a name
+(written by 1.0) are no longer shown in shared chats.
+
+Channels without a stable sender id cannot own memories, so everything there
+is **chat-wide**: IRC (nicks can be taken by anyone), the Web console and
+ACP (their callers are operators), and any message whose platform sent no
+sender id. In a shared IRC channel, personal facts are therefore visible to
+the whole channel; keep private things out of shared IRC channels.
+
+Memories from before 1.1 have no owner, so they stay chat-wide. A group's
+`USER.md` (the narrative profile, which describes one person) is not
+injected in shared chats and is no longer updated there.
+
+## Inspecting and correcting memory
+
+Every structured memory can be inspected: its text and kind, the chat it
+belongs to and its owner, how it was written (`write_memory` call, reflector
+run, "remember that …" request, user correction) and the message that led to
+it, when it was created and updated, its confidence, how often it has been
+recalled and when it was last injected into a turn (and for whom).
+
+- **In any chat:** `/memory`, `/memory search <text>`, `/memory why <id>`,
+  `/memory fix <id> <text>`, `/memory forget <id>` (see
+  [Commands](commands.md)). A chat sees its own and global memories; in a
+  group, your own and the chat-wide ones. Global memories are changed only
+  from a control chat, which may also address any memory by id.
+- **Web console:** System → **Memory** searches every chat's memories, shows
+  the provenance under **Why**, edits text, kind and owner, and deletes.
+- **API:** `GET/PATCH/DELETE /api/v1/memory…`
+  (see the [route map](https://github.com/microclaw/microclaw/blob/main/docs/operations/api-v1-route-map.md#memory-11)).
+
+## Compaction records
+
+When a long conversation is compacted, the older messages are replaced by a
+summary. Each compaction now leaves a record: how many messages were
+summarized and kept, tokens before and after, the summary itself, an excerpt
+of every summarized message, and what was re-injected verbatim next to the
+summary (your earlier messages and the files changed). Read them in the Web
+console (System → Memory → **Recent compactions**) or with
+`GET /api/v1/memory/compactions`. Records are removed with the chat.
+
 ## Memory observability
 
 MicroClaw records memory operations for diagnostics:
 
 - `memory_reflector_runs`: per-run extracted/inserted/updated/skipped counts
-- `memory_injection_logs`: candidate/selected/omitted counts during prompt injection
+- `memory_injection_logs`: candidate/selected/omitted counts during prompt injection, and (1.1) which memory ids were injected, for which message and member
 
 You can inspect these from:
 
 - `/usage` output (text summary)
 - Web UI → **System** → **Usage** card (memory pool counts and the same text summary)
-- `GET /api/memory_observability` (time series)
+- `GET /api/v1/memory/observability` (time series)
 
 The API series cover:
 

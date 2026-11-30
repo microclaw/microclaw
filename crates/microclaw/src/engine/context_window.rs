@@ -214,15 +214,104 @@ pub fn is_summary_message(message: &Message) -> bool {
         && matches!(&message.content, MessageContent::Text(text) if text.starts_with(SUMMARY_MARKER))
 }
 
-/// The summary text carried by a leading summary message, if any.
+/// The summary text carried by a leading summary message, if any: the
+/// model-written part, without the sections the engine re-injects
+/// mechanically (those are carried forward by [`summary_message_text`]).
 pub fn previous_summary(messages: &[Message]) -> Option<String> {
+    let text = leading_summary_text(messages)?;
+    Some(split_reinjected(text).0.trim().to_string())
+}
+
+/// Text after the marker of a leading summary message.
+fn leading_summary_text(messages: &[Message]) -> Option<&str> {
     let first = messages.first()?;
     if !is_summary_message(first) {
         return None;
     }
     match &first.content {
-        MessageContent::Text(text) => Some(text[SUMMARY_MARKER.len()..].trim().to_string()),
+        MessageContent::Text(text) => Some(&text[SUMMARY_MARKER.len()..]),
         MessageContent::Blocks(_) => None,
+    }
+}
+
+/// Heading of the user's words re-injected verbatim into a summary message.
+pub const USER_WORDS_HEADING: &str = "## The user's earlier messages (verbatim, most recent last)";
+/// Heading of the assistant proposals the user confirmed.
+pub const AGREED_HEADING: &str =
+    "## Agreed with the user (the assistant's proposal, then the user's confirmation; most recent last)";
+/// Heading of the files changed through file tools.
+pub const FILES_HEADING: &str = "## Files changed earlier in this session";
+const REINJECTED_HEADINGS: [&str; 3] = [AGREED_HEADING, USER_WORDS_HEADING, FILES_HEADING];
+/// Token budget of the re-injected user words.
+const USER_WORDS_BUDGET: usize = 3_000;
+/// Token budget of the re-injected confirmed proposals.
+const AGREED_BUDGET: usize = 1_500;
+
+/// `(model-written part, re-injected part)` of a summary message's text.
+fn split_reinjected(text: &str) -> (&str, &str) {
+    let start = REINJECTED_HEADINGS
+        .iter()
+        .filter_map(|heading| text.find(&format!("\n{heading}\n")))
+        .min();
+    match start {
+        Some(index) => (&text[..index], &text[index..]),
+        None => (text, ""),
+    }
+}
+
+/// The body of one re-injected section (up to the next re-injected heading).
+fn reinjected_section<'a>(reinjected: &'a str, heading: &str) -> &'a str {
+    let marker = format!("\n{heading}\n");
+    let Some(start) = reinjected.find(&marker) else {
+        return "";
+    };
+    let body = &reinjected[start + marker.len()..];
+    let end = REINJECTED_HEADINGS
+        .iter()
+        .filter_map(|other| body.find(&format!("\n{other}\n")))
+        .min()
+        .unwrap_or(body.len());
+    &body[..end]
+}
+
+/// Quoted items (`> …` lines, items separated by a blank line).
+fn quoted_items(section: &str) -> Vec<String> {
+    section
+        .split("\n\n")
+        .filter_map(|item| {
+            let lines: Vec<&str> = item
+                .lines()
+                .filter_map(|line| line.strip_prefix("> ").or_else(|| line.strip_prefix('>')))
+                .collect();
+            let text = lines.join("\n");
+            (!text.trim().is_empty()).then(|| text.trim_end().to_string())
+        })
+        .collect()
+}
+
+/// What a previous summary message re-injected: user words, confirmed
+/// proposals and changed files, oldest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reinjected {
+    pub user_words: Vec<String>,
+    pub agreed: Vec<String>,
+    pub files: Vec<String>,
+}
+
+pub fn previous_reinjected(messages: &[Message]) -> Reinjected {
+    let Some(text) = leading_summary_text(messages) else {
+        return Reinjected::default();
+    };
+    let reinjected = split_reinjected(text).1;
+    Reinjected {
+        user_words: quoted_items(reinjected_section(reinjected, USER_WORDS_HEADING)),
+        agreed: quoted_items(reinjected_section(reinjected, AGREED_HEADING)),
+        files: reinjected_section(reinjected, FILES_HEADING)
+            .lines()
+            .filter_map(|line| line.strip_prefix("- "))
+            .map(|line| line.trim().to_string())
+            .filter(|line| !line.is_empty())
+            .collect(),
     }
 }
 
@@ -517,7 +606,10 @@ pub fn truncate_chars(text: &str, max: usize) -> String {
 pub fn render_for_summary(messages: &[Message]) -> String {
     let calls = tool_calls_by_id(messages);
     let mut out = String::new();
-    for message in messages {
+    // Frozen `<turn_context>` blocks (clock, ranked skills, recalled
+    // memories) are runtime context, not conversation: leave them out.
+    let messages = crate::engine::turn_context::strip_turn_context_messages(messages);
+    for message in &messages {
         if is_summary_message(message) {
             continue;
         }
@@ -599,7 +691,7 @@ pub fn chunk_text(text: &str, max_chars: usize) -> Vec<String> {
 
 /// Instructions for the summarizer. The sections are what a coding (or any
 /// long-running) session needs to continue without the original history.
-pub const SUMMARY_SYSTEM_PROMPT: &str = "You write handoff summaries of an AI assistant's working session. Another instance of the assistant will continue the work from your summary alone, so keep every fact it needs and drop chatter. Be specific: exact file paths, function names, commands, error messages and numbers. Never invent anything.";
+pub const SUMMARY_SYSTEM_PROMPT: &str = "You write handoff summaries of an AI assistant's working session. Another instance of the assistant will continue the work from your summary alone, so keep every fact it needs and drop chatter. Be specific: exact file paths, function names, commands, error messages and numbers. Never invent anything, and never infer a status nobody stated (such as overdue, done or approved).";
 
 pub fn summary_request(
     previous: Option<&str>,
@@ -610,7 +702,9 @@ pub fn summary_request(
     let mut prompt = String::from(
         "Update the handoff summary of this session. Write these sections, in this order, as Markdown headings (omit a section only when it has nothing):\n\
          ## Goal and constraints — what the user wants and every requirement, preference or prohibition they stated (quote short ones verbatim)\n\
-         ## Decisions — what was decided and why\n\
+         ## Decisions — what was decided and why, including proposals of the assistant that the user accepted (\"yes\", \"do that\", \"go with that\")\n\
+         ## Facts and figures — every exact value that may be asked about later: dates and times, amounts and totals, identifiers (order, PO, ticket numbers), phone numbers, addresses, file names, names and who is responsible for what; when a value changed, give the current one and the one it replaced\n\
+         ## Open items — what the user or the assistant still has to do, with due dates exactly as stated\n\
          ## Files and state — files read, created or changed, with what changed and their current state\n\
          ## Errors and fixes — failures seen (commands, tests, checks) and how they were resolved or why they are still open\n\
          ## Plan — the current task list with each item's status\n\
@@ -631,7 +725,7 @@ pub fn summary_request(
     }
     match previous.filter(|p| !p.trim().is_empty()) {
         Some(previous) => prompt.push_str(&format!(
-            "\nThe summary so far (keep everything that still matters, merge in the new history):\n<summary>\n{}\n</summary>\n",
+            "\nThe summary so far (keep every fact, figure, decision and open item from it unless the new history changes it; never drop something only because it is old; merge in the new history):\n<summary>\n{}\n</summary>\n",
             previous.trim()
         )),
         None => prompt.push_str("\nThere is no earlier summary.\n"),
@@ -695,40 +789,139 @@ pub fn touched_files(messages: &[Message]) -> Vec<String> {
     files
 }
 
-/// The user's own words in `messages` (newest last), excluding tool results
-/// and summaries, capped to `budget_tokens` counting from the newest.
-pub fn recent_user_requests(messages: &[Message], budget_tokens: usize) -> Vec<String> {
+/// The text of a message's text content (tool blocks left out).
+fn plain_text(message: &Message) -> String {
+    match &message.content {
+        MessageContent::Text(text) => text.clone(),
+        MessageContent::Blocks(blocks) => blocks
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
+/// The words inside a `<user_message …>…</user_message>` wrapper (the whole
+/// text when it is not one wrapped message).
+fn inner_user_text(text: &str) -> &str {
+    let text = text.trim();
+    if !text.starts_with("<user_message") || text.matches("<user_message").count() != 1 {
+        return text;
+    }
+    let Some(open_end) = text.find('>') else {
+        return text;
+    };
+    text[open_end + 1..]
+        .strip_suffix("</user_message>")
+        .unwrap_or(&text[open_end + 1..])
+        .trim()
+}
+
+/// Words that, on their own, only accept or acknowledge something.
+const ACK_WORDS: &[&str] = &[
+    "agree", "agreed", "alright", "approve", "approved", "as", "awesome", "cool", "correct",
+    "deal", "do", "done", "exactly", "fine", "go", "good", "great", "is", "it", "let's", "lets",
+    "lock", "nice", "ok", "okay", "perfect", "please", "right", "send", "sign", "sounds", "sure",
+    "thank", "thanks", "that", "then", "this", "ty", "with", "yeah", "yep", "yes", "you", "yup",
+];
+
+/// A short reply that only acknowledges or accepts ("Yes, lock it.", "Do
+/// that.", "Ok, go with that."): it means nothing without the message it
+/// answers, so it is not worth re-injecting on its own.
+pub fn is_acknowledgement(text: &str) -> bool {
+    let words: Vec<String> = inner_user_text(text)
+        .split_whitespace()
+        .map(|w| {
+            w.chars()
+                .filter(|c| c.is_alphanumeric() || *c == '\'')
+                .collect::<String>()
+                .to_lowercase()
+        })
+        .filter(|w| !w.is_empty())
+        .collect();
+    !words.is_empty() && words.len() <= 6 && words.iter().all(|w| ACK_WORDS.contains(&w.as_str()))
+}
+
+/// Items picked newest first within `budget_tokens` (at least one), returned
+/// oldest first, without exact duplicates.
+fn newest_within(items: Vec<String>, budget_tokens: usize) -> Vec<String> {
     let mut picked: Vec<String> = Vec::new();
     let mut used = 0usize;
-    for message in messages.iter().rev() {
-        if message.role != "user" || is_summary_message(message) {
+    for item in items.into_iter().rev() {
+        if picked.contains(&item) {
             continue;
         }
-        let text = match &message.content {
-            MessageContent::Text(text) => text.clone(),
-            MessageContent::Blocks(blocks) => blocks
-                .iter()
-                .filter_map(|b| match b {
-                    ContentBlock::Text { text } => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
-        };
-        let text = text.trim();
-        if text.is_empty() {
-            continue;
-        }
-        let text = truncate_chars(text, 2_000);
-        let tokens = estimate_text_tokens(&text);
+        let tokens = estimate_text_tokens(&item);
         if used + tokens > budget_tokens && !picked.is_empty() {
             break;
         }
         used += tokens;
-        picked.push(text);
+        picked.push(item);
     }
     picked.reverse();
     picked
+}
+
+/// Characters kept of one re-injected user message. The directives worth
+/// quoting (preferences, prohibitions, numbers, names) are short; a pasted
+/// document is the summary's job, and quoting it whole would use up the
+/// budget and push the older short directives out.
+const USER_WORDS_ITEM_CHARS: usize = 600;
+
+/// Every substantive user message in `messages`, oldest first: tool
+/// results, summaries, frozen turn contexts and bare acknowledgements left
+/// out, each capped at [`USER_WORDS_ITEM_CHARS`].
+fn user_words(messages: &[Message]) -> Vec<String> {
+    messages
+        .iter()
+        .filter(|m| m.role == "user" && !is_summary_message(m))
+        .filter_map(|message| {
+            let message = crate::engine::turn_context::strip_turn_context_message(message);
+            let text = plain_text(&message);
+            let text = text.trim();
+            (!text.is_empty() && !is_acknowledgement(text))
+                .then(|| truncate_chars(text, USER_WORDS_ITEM_CHARS))
+        })
+        .collect()
+}
+
+/// The user's own words in `messages` (newest last), excluding tool results,
+/// summaries and bare acknowledgements, capped to `budget_tokens` counting
+/// from the newest.
+pub fn recent_user_requests(messages: &[Message], budget_tokens: usize) -> Vec<String> {
+    newest_within(user_words(messages), budget_tokens)
+}
+
+/// Assistant proposals the user accepted with a bare acknowledgement ("Yes,
+/// lock it.", "Do that."), oldest first: the decision lives in the
+/// assistant's message, so it is kept next to the confirmation.
+pub fn confirmed_proposals(messages: &[Message]) -> Vec<String> {
+    let mut out = Vec::new();
+    for pair in messages.windows(2) {
+        let (proposal, reply) = (&pair[0], &pair[1]);
+        if proposal.role != "assistant" || reply.role != "user" || is_summary_message(reply) {
+            continue;
+        }
+        let reply = crate::engine::turn_context::strip_turn_context_message(reply);
+        let reply_text = plain_text(&reply);
+        if !is_acknowledgement(&reply_text) {
+            continue;
+        }
+        let proposal_text = plain_text(proposal);
+        let proposal_text = proposal_text.trim();
+        if proposal_text.is_empty() {
+            continue;
+        }
+        out.push(format!(
+            "{}\n(confirmed by the user: \"{}\")",
+            truncate_chars(proposal_text, 800),
+            inner_user_text(&reply_text)
+        ));
+    }
+    out
 }
 
 /// Summary written without a model, used when summarization fails: it keeps
@@ -782,22 +975,44 @@ pub fn fallback_summary(messages: &[Message]) -> String {
 }
 
 /// The user message that replaces summarized history: the summary plus the
-/// facts re-injected verbatim (the user's own requests and the files changed).
+/// facts re-injected mechanically — the assistant proposals the user
+/// confirmed, the user's own words and the files changed. What an earlier
+/// summary message re-injected is carried forward (it is older than the new
+/// history and goes first), so these facts survive repeated compactions even
+/// when the model's summary drops them; the newest items win when a section
+/// is over its budget.
 pub fn summary_message_text(summary: &str, summarized: &[Message]) -> String {
     let mut text = format!(
         "{SUMMARY_MARKER}\nThis is a handoff summary of the earlier part of this conversation. Continue the work from here; do not restart it or redo finished steps.\n\n{}\n",
         summary.trim()
     );
-    let requests = recent_user_requests(summarized, 3_000);
+    let carried = previous_reinjected(summarized);
+    let mut agreed = carried.agreed;
+    agreed.extend(confirmed_proposals(summarized));
+    let agreed = newest_within(agreed, AGREED_BUDGET);
+    if !agreed.is_empty() {
+        text.push_str(&format!("\n{AGREED_HEADING}\n"));
+        for item in agreed {
+            text.push_str(&format!("> {}\n\n", item.replace('\n', "\n> ")));
+        }
+    }
+    let mut requests = carried.user_words;
+    requests.extend(user_words(summarized));
+    let requests = newest_within(requests, USER_WORDS_BUDGET);
     if !requests.is_empty() {
-        text.push_str("\n## The user's earlier messages (verbatim, most recent last)\n");
+        text.push_str(&format!("\n{USER_WORDS_HEADING}\n"));
         for request in requests {
             text.push_str(&format!("> {}\n\n", request.replace('\n', "\n> ")));
         }
     }
-    let files = touched_files(summarized);
+    let mut files = carried.files;
+    for file in touched_files(summarized) {
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
     if !files.is_empty() {
-        text.push_str("\n## Files changed earlier in this session\n");
+        text.push_str(&format!("\n{FILES_HEADING}\n"));
         for file in files {
             text.push_str(&format!("- {file}\n"));
         }
@@ -1084,6 +1299,93 @@ mod tests {
         let message = user(&text);
         let previous = previous_summary(&[message]).unwrap();
         assert!(previous.contains("fix it"), "{previous}");
+    }
+
+    #[test]
+    fn acknowledgements_are_recognized_inside_the_message_wrapper() {
+        for ack in [
+            "Yes, lock it.",
+            "Do that.",
+            "Ok, go with that.",
+            "Sounds good, do that.",
+            "<user_message sender=\"maya\" ts=\"2026-11-29T05:42:29Z\">Good, sign it.</user_message>",
+        ] {
+            assert!(is_acknowledgement(ack), "{ack}");
+        }
+        for not_ack in [
+            "Yes to coffee.",
+            "Fine, approve the €420.",
+            "Yes, Joana MCs.",
+            "Use pnpm, never npm.",
+            "",
+        ] {
+            assert!(!is_acknowledgement(not_ack), "{not_ack}");
+        }
+    }
+
+    #[test]
+    fn confirmed_proposals_keep_the_assistant_decision_with_the_yes() {
+        let history = vec![
+            user("Doors open when, if the keynote is at 19:15?"),
+            assistant("- Doors at 18:30 gives 45 minutes for check-in"),
+            user("<user_message sender=\"maya\">Sounds good, do that.</user_message>"),
+            assistant("- Doors: 18:30"),
+            user("Thanks!"),
+        ];
+        let agreed = confirmed_proposals(&history);
+        assert_eq!(agreed.len(), 2, "{agreed:?}");
+        assert!(agreed[0].contains("Doors at 18:30"));
+        assert!(agreed[0].contains("(confirmed by the user: \"Sounds good, do that.\")"));
+        // The bare acknowledgement is not re-injected as user words.
+        let words = recent_user_requests(&history, 3_000);
+        assert_eq!(words, vec!["Doors open when, if the keynote is at 19:15?"]);
+        let text = summary_message_text("## Goal\nlaunch", &history);
+        assert!(text.contains(AGREED_HEADING));
+        assert!(text.contains("> - Doors at 18:30 gives 45 minutes"));
+    }
+
+    #[test]
+    fn reinjected_facts_survive_a_second_compaction_without_the_model() {
+        // First compaction: user words, an accepted proposal and a file.
+        let first = vec![
+            user("Our budget cap is €42,500, all in."),
+            assistant("- Catering for 180 at €95 = €17,100"),
+            user("Ok, go with that."),
+            call(
+                "a",
+                "write_file",
+                json!({"path": "plan.md", "content": "x"}),
+            ),
+            result("a", "ok"),
+        ];
+        let summary_one = user(&summary_message_text("## Goal\nplan the launch", &first));
+        // The model-written part excludes the mechanical sections.
+        let previous = previous_summary(std::slice::from_ref(&summary_one)).unwrap();
+        assert!(previous.contains("plan the launch"));
+        assert!(!previous.contains("42,500"), "{previous}");
+        let carried = previous_reinjected(std::slice::from_ref(&summary_one));
+        assert_eq!(
+            carried.user_words,
+            vec!["Our budget cap is €42,500, all in."]
+        );
+        assert_eq!(carried.files, vec!["plan.md"]);
+        assert!(carried.agreed[0].contains("€17,100"));
+
+        // Second compaction: the summarizer returns nothing useful, yet the
+        // earlier re-injected facts are carried forward, oldest first.
+        let second = vec![
+            summary_one,
+            assistant("Understood."),
+            user("New week: the cap is now €45,000."),
+            assistant("- Cap: €45,000"),
+        ];
+        let text = summary_message_text("## Goal\n(nothing)", &second);
+        let earlier = text.find("€42,500").expect(&text);
+        let later = text.find("now €45,000").expect(&text);
+        assert!(earlier < later, "{text}");
+        assert!(text.contains("€17,100"));
+        assert!(text.contains("- plan.md"));
+        assert_eq!(text.matches(USER_WORDS_HEADING).count(), 1);
     }
 
     #[test]

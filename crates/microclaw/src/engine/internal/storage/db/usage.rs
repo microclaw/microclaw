@@ -18,6 +18,41 @@ pub struct LlmModelUsageSummary {
     pub total_tokens: i64,
 }
 
+/// Token totals of one `(provider, model)` pair inside a usage window. Cost
+/// is computed from these by the caller (prices live in the config).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UsageBucket {
+    pub provider: String,
+    pub model: String,
+    pub requests: i64,
+    /// Whole prompt, cached part included.
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    /// The part of `input_tokens` served from the provider's prompt cache.
+    pub cache_read_tokens: i64,
+}
+
+/// One chat's usage total inside a window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatUsage {
+    pub chat_id: i64,
+    pub total_tokens: i64,
+    pub title: Option<String>,
+    pub channel: Option<String>,
+}
+
+/// Which usage rows to add up. Every field narrows the window; all `None`
+/// means every row.
+#[derive(Debug, Clone, Default)]
+pub struct UsageWindow {
+    pub chat_id: Option<i64>,
+    /// Inclusive RFC 3339 lower bound on `created_at`.
+    pub since: Option<String>,
+    /// Only rows with `id` greater than this (a watermark taken before a
+    /// turn or task run started).
+    pub after_id: Option<i64>,
+}
+
 impl Database {
     #[allow(clippy::too_many_arguments)]
     pub fn log_llm_usage(
@@ -30,13 +65,39 @@ impl Database {
         output_tokens: i64,
         request_kind: &str,
     ) -> Result<i64, MicroClawError> {
+        self.log_llm_usage_with_cache(
+            chat_id,
+            caller_channel,
+            provider,
+            model,
+            input_tokens,
+            output_tokens,
+            0,
+            request_kind,
+        )
+    }
+
+    /// [`Self::log_llm_usage`] with the cached part of the prompt, which the
+    /// usage footer and the cost estimate price separately.
+    #[allow(clippy::too_many_arguments)]
+    pub fn log_llm_usage_with_cache(
+        &self,
+        chat_id: i64,
+        caller_channel: &str,
+        provider: &str,
+        model: &str,
+        input_tokens: i64,
+        output_tokens: i64,
+        cache_read_tokens: i64,
+        request_kind: &str,
+    ) -> Result<i64, MicroClawError> {
         let conn = self.lock_conn();
         let now = chrono::Utc::now().to_rfc3339();
         let total_tokens = input_tokens.saturating_add(output_tokens);
         conn.execute(
             "INSERT INTO llm_usage_logs
-                (chat_id, caller_channel, provider, model, input_tokens, output_tokens, total_tokens, request_kind, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                (chat_id, caller_channel, provider, model, input_tokens, output_tokens, total_tokens, request_kind, created_at, cache_read_tokens)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 chat_id,
                 caller_channel,
@@ -47,9 +108,87 @@ impl Database {
                 total_tokens,
                 request_kind,
                 now,
+                cache_read_tokens.max(0),
             ],
         )?;
         Ok(conn.last_insert_rowid())
+    }
+
+    /// Usage inside a window, one bucket per `(provider, model)`.
+    pub fn usage_buckets(&self, window: &UsageWindow) -> Result<Vec<UsageBucket>, MicroClawError> {
+        let conn = self.lock_conn();
+        let mut sql = String::from(
+            "SELECT provider, model, COUNT(*),
+                    COALESCE(SUM(input_tokens), 0),
+                    COALESCE(SUM(output_tokens), 0),
+                    COALESCE(SUM(cache_read_tokens), 0)
+               FROM llm_usage_logs WHERE 1 = 1",
+        );
+        let mut args: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(chat_id) = window.chat_id {
+            args.push(chat_id.into());
+            sql.push_str(&format!(" AND chat_id = ?{}", args.len()));
+        }
+        if let Some(since) = &window.since {
+            args.push(since.clone().into());
+            sql.push_str(&format!(" AND created_at >= ?{}", args.len()));
+        }
+        if let Some(after_id) = window.after_id {
+            args.push(after_id.into());
+            sql.push_str(&format!(" AND id > ?{}", args.len()));
+        }
+        sql.push_str(" GROUP BY provider, model ORDER BY provider, model");
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args), |row| {
+            Ok(UsageBucket {
+                provider: row.get(0)?,
+                model: row.get(1)?,
+                requests: row.get(2)?,
+                input_tokens: row.get(3)?,
+                output_tokens: row.get(4)?,
+                cache_read_tokens: row.get(5)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    /// Whether a chat has a stored session (a per-session budget restarts
+    /// when it does not).
+    pub fn session_exists(&self, chat_id: i64) -> Result<bool, MicroClawError> {
+        let conn = self.lock_conn();
+        Ok(conn
+            .query_row(
+                "SELECT 1 FROM sessions WHERE chat_id = ?1",
+                params![chat_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// Chats with usage inside a window, busiest first.
+    pub fn usage_top_chats(
+        &self,
+        since: &str,
+        limit: usize,
+    ) -> Result<Vec<ChatUsage>, MicroClawError> {
+        let conn = self.lock_conn();
+        let mut stmt = conn.prepare(
+            "SELECT u.chat_id, COALESCE(SUM(u.total_tokens), 0) AS tokens,
+                    MAX(c.chat_title), MAX(c.channel)
+               FROM llm_usage_logs u LEFT JOIN chats c ON c.chat_id = u.chat_id
+              WHERE u.created_at >= ?1
+              GROUP BY u.chat_id ORDER BY tokens DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![since, limit as i64], |row| {
+            Ok(ChatUsage {
+                chat_id: row.get(0)?,
+                total_tokens: row.get(1)?,
+                title: row.get(2)?,
+                channel: row.get(3)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
     /// Input tokens and model of the most recent main-loop request of a chat.
@@ -379,6 +518,69 @@ mod tests {
         assert_eq!(by_model[1].requests, 1);
         assert_eq!(by_model[1].total_tokens, 10);
 
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn usage_buckets_split_by_model_and_honour_the_window() {
+        let (db, dir) = test_db();
+        let before = db
+            .log_llm_usage_with_cache(
+                1,
+                "web",
+                "deepseek",
+                "deepseek-chat",
+                100,
+                10,
+                60,
+                "agent_loop",
+            )
+            .unwrap();
+        db.log_llm_usage_with_cache(
+            1,
+            "web",
+            "deepseek",
+            "deepseek-chat",
+            200,
+            20,
+            150,
+            "agent_loop",
+        )
+        .unwrap();
+        db.log_llm_usage(1, "web", "openai", "gpt-x", 5, 5, "subagent")
+            .unwrap();
+        db.log_llm_usage(2, "web", "openai", "gpt-x", 7, 7, "agent_loop")
+            .unwrap();
+
+        let chat_1 = db
+            .usage_buckets(&super::UsageWindow {
+                chat_id: Some(1),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(chat_1.len(), 2);
+        let ds = &chat_1[0];
+        assert_eq!(ds.model, "deepseek-chat");
+        assert_eq!(ds.requests, 2);
+        assert_eq!(ds.input_tokens, 300);
+        assert_eq!(ds.cache_read_tokens, 210);
+
+        let after = db
+            .usage_buckets(&super::UsageWindow {
+                chat_id: Some(1),
+                after_id: Some(before),
+                ..Default::default()
+            })
+            .unwrap();
+        let total_in: i64 = after.iter().map(|b| b.input_tokens).sum();
+        assert_eq!(total_in, 205);
+
+        let all = db.usage_buckets(&super::UsageWindow::default()).unwrap();
+        let total: i64 = all.iter().map(|b| b.input_tokens + b.output_tokens).sum();
+        assert_eq!(total, 354);
+
+        let top = db.usage_top_chats("2000-01-01T00:00:00Z", 5).unwrap();
+        assert_eq!(top[0].chat_id, 1);
         cleanup(&dir);
     }
 }

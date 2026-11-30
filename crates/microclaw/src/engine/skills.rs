@@ -523,7 +523,7 @@ impl SkillManager {
             return (Vec::new(), Vec::new());
         }
 
-        let query_tokens = crate::engine::memory_service::tokenize_for_relevance(query);
+        let query_tokens = skill_ranking_tokens(query);
         // Score by description-token overlap. Name is also factored in so
         // a query like "tokyo-deploy" matches a skill literally named
         // `tokyo-deploy`.
@@ -531,7 +531,7 @@ impl SkillManager {
             .drain(..)
             .map(|s| {
                 let blob = format!("{} {}", s.name, s.description);
-                let blob_tokens = crate::engine::memory_service::tokenize_for_relevance(&blob);
+                let blob_tokens = skill_ranking_tokens(&blob);
                 let score = blob_tokens
                     .iter()
                     .filter(|t| query_tokens.contains(*t))
@@ -562,6 +562,23 @@ impl SkillManager {
     /// every user question, so it belongs in the per-turn context block rather
     /// than in the cached system-prompt prefix. Returns an empty string when
     /// the query matched nothing.
+    /// The skills [`Self::build_skills_hot_bodies_for_query`] would inline, one
+    /// `(name, rendered section)` per skill, so a caller can leave out a
+    /// section it already sent earlier in the conversation.
+    pub fn build_skills_hot_sections_for_query(
+        &self,
+        query: &str,
+        top_k: usize,
+    ) -> Vec<(String, String)> {
+        if top_k == 0 || query.trim().is_empty() {
+            return Vec::new();
+        }
+        let (hot, _cold) = self.rank_skills_for_query(query, top_k);
+        hot.iter()
+            .map(|meta| (meta.name.clone(), render_hot_skill_body(meta)))
+            .collect()
+    }
+
     pub fn build_skills_hot_bodies_for_query(&self, query: &str, top_k: usize) -> String {
         if top_k == 0 || query.trim().is_empty() {
             return String::new();
@@ -837,27 +854,57 @@ fn strip_frontmatter(content: &str) -> &str {
 }
 
 /// Render query-matched skills with their full instruction bodies inlined.
+/// Words too common to say anything about which skill a message needs.
+/// Without this, "the", "with" or "and" in a question matched almost every
+/// skill description, so every turn inlined `skills_catalog_top_k` full
+/// skill bodies (several KB of uncached input per turn).
+const SKILL_RANKING_STOPWORDS: &[&str] = &[
+    "a", "about", "after", "all", "also", "an", "and", "any", "are", "as", "at", "be", "been",
+    "before", "but", "by", "can", "could", "did", "do", "does", "for", "from", "get", "had", "has",
+    "have", "he", "her", "here", "his", "how", "if", "in", "into", "is", "it", "its", "just",
+    "let", "like", "make", "me", "more", "my", "no", "not", "now", "of", "on", "one", "or", "our",
+    "out", "over", "please", "she", "should", "so", "some", "than", "that", "the", "their", "them",
+    "then", "there", "these", "they", "this", "to", "up", "us", "use", "used", "using", "very",
+    "was", "we", "were", "what", "when", "where", "which", "while", "who", "why", "will", "with",
+    "would", "you", "your",
+];
+
+/// Tokens used to rank skills against a message: the relevance tokenizer's
+/// output without stop words, so only content words score.
+fn skill_ranking_tokens(text: &str) -> std::collections::HashSet<String> {
+    let mut tokens = crate::engine::memory_service::tokenize_for_relevance(text);
+    tokens.retain(|token| !SKILL_RANKING_STOPWORDS.contains(&token.as_str()));
+    tokens
+}
+
 fn render_hot_skill_bodies(hot: &[SkillMetadata]) -> String {
     let mut out =
         String::from("<!-- Hot matches: full body inlined for the most relevant skills. -->\n");
     for meta in hot {
-        out.push_str(&format!("## {}\n", meta.name));
-        out.push_str(&format!("Description: {}\n", meta.description));
-        if let Some(version) = &meta.version {
-            out.push_str(&format!("Version: {}\n", version));
-        }
-        let skill_md = meta.dir_path.join("SKILL.md");
-        if let Ok(content) = std::fs::read_to_string(&skill_md) {
-            let body = strip_frontmatter(&content);
-            let body = truncate_chars(body, MAX_INLINED_SKILL_BODY_CHARS);
-            out.push_str("Instructions:\n");
-            out.push_str(&body);
-            if !body.ends_with('\n') {
-                out.push('\n');
-            }
-        }
-        out.push('\n');
+        out.push_str(&render_hot_skill_body(meta));
     }
+    out
+}
+
+/// One skill of [`render_hot_skill_bodies`]: heading, description and the
+/// (capped) instructions.
+fn render_hot_skill_body(meta: &SkillMetadata) -> String {
+    let mut out = format!("## {}\n", meta.name);
+    out.push_str(&format!("Description: {}\n", meta.description));
+    if let Some(version) = &meta.version {
+        out.push_str(&format!("Version: {}\n", version));
+    }
+    let skill_md = meta.dir_path.join("SKILL.md");
+    if let Ok(content) = std::fs::read_to_string(&skill_md) {
+        let body = strip_frontmatter(&content);
+        let body = truncate_chars(body, MAX_INLINED_SKILL_BODY_CHARS);
+        out.push_str("Instructions:\n");
+        out.push_str(&body);
+        if !body.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out.push('\n');
     out
 }
 
@@ -1660,6 +1707,29 @@ ok
         // Remaining 3 should be in the cold list with name+description.
         let cold = out.matches("- deploy-").count();
         assert_eq!(cold, 3, "expected 3 cold entries; got: {out}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stop_words_alone_never_inline_a_skill_body() {
+        let dir =
+            std::env::temp_dir().join(format!("mc_skills_stopwords_{}", uuid::Uuid::new_v4()));
+        write_skill(
+            &dir,
+            "tea-helper",
+            "Brew the tea with care and patience",
+            "boil water",
+        );
+        let sm = SkillManager::from_skills_dir(dir.to_str().unwrap());
+        // Only "the", "with", "and" overlap: no hot section.
+        assert!(sm
+            .build_skills_hot_sections_for_query("what is the plan with the budget and team?", 3)
+            .is_empty());
+        // A content word still ranks it.
+        let hot = sm.build_skills_hot_sections_for_query("how do I brew oolong?", 3);
+        assert_eq!(hot.len(), 1);
+        assert_eq!(hot[0].0, "tea-helper");
+        assert!(hot[0].1.contains("boil water"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

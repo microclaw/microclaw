@@ -5,7 +5,10 @@ use tracing::info;
 
 use crate::engine::agent_engine::is_slash_command_text;
 use crate::engine::embedding::EmbeddingProvider;
-use crate::engine::internal::storage::db::{call_blocking, Database, KgTriple, Memory};
+use crate::engine::internal::storage::db::{
+    call_blocking, stable_sender_key, Database, KgTriple, Memory, MemoryProvenance, MemoryScope,
+    NewCompactionRecord,
+};
 use crate::engine::internal::storage::memory_quality;
 use crate::engine::memory_backend::MemoryBackend;
 use crate::engine::runtime::AppState;
@@ -15,6 +18,385 @@ pub struct ReflectorApplyOutcome {
     pub updated: usize,
     pub skipped: usize,
     pub dedup_method: &'static str,
+    /// Memories this run inserted or rewrote (for provenance).
+    pub memory_ids: Vec<i64>,
+    /// Personal facts dropped because a shared chat gave no owner for them.
+    pub unattributed: usize,
+}
+
+/// Who a turn answers, for memory scoping and provenance.
+///
+/// Recorded once per turn by [`begin_memory_turn`] (runtime meta
+/// `memory_turn:<chat_id>`) so memory tools that run during the turn write
+/// with the same owner and origin message, even when another member's
+/// message is stored while the turn runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MemoryTurn {
+    /// The chat is shared by several people (group).
+    pub shared: bool,
+    /// Stable key of the person being answered (`<channel>:<sender id>`;
+    /// `None` for scheduled and system turns and for channels without a
+    /// stable sender id).
+    pub sender: Option<String>,
+    /// Their display name (label only, never used for access).
+    #[serde(default)]
+    pub sender_name: Option<String>,
+    /// The user message being answered.
+    pub message_id: Option<String>,
+}
+
+impl MemoryTurn {
+    /// The recall scope for this turn.
+    pub fn scope(&self) -> MemoryScope {
+        if self.shared {
+            MemoryScope::shared_for(self.sender.as_deref())
+        } else {
+            MemoryScope::unscoped()
+        }
+    }
+
+    /// Provenance for a memory written during this turn. Only a shared
+    /// chat gives a memory an owner; `chat_wide` writes never do.
+    pub fn provenance(&self, detail: impl Into<String>, chat_wide: bool) -> MemoryProvenance {
+        MemoryProvenance {
+            sender: if chat_wide || !self.shared {
+                None
+            } else {
+                self.sender.clone()
+            },
+            sender_name: self.sender_name.clone(),
+            origin_message_id: self.message_id.clone(),
+            origin_detail: Some(detail.into()),
+        }
+    }
+
+    /// The person filter for per-person file memory (`## Person:` sections
+    /// of a chat AGENTS.md, matched on the stable key): only in shared chats.
+    pub fn person_filter(&self) -> Option<Option<&str>> {
+        self.shared.then_some(self.sender.as_deref())
+    }
+}
+
+fn memory_turn_key(chat_id: i64) -> String {
+    format!("memory_turn:{chat_id}")
+}
+
+/// Work out who the turn answers and remember it for the memory tools.
+/// `user_turn` is false for scheduled / system turns, which answer nobody
+/// in particular (in a shared chat they only see chat-wide memories).
+pub(crate) async fn begin_memory_turn(
+    db: &Arc<Database>,
+    caller_channel: &str,
+    chat_id: i64,
+    chat_type: &str,
+    user_turn: bool,
+) -> MemoryTurn {
+    let group_turn = chat_type == "group";
+    // The channel pipeline records the platform sender id of the turn.
+    let scope_sender = crate::engine::turn_scope::current(caller_channel, chat_id)
+        .and_then(|scope| scope.actor.sender_id)
+        .and_then(|id| stable_sender_key(caller_channel, Some(&id)));
+    let turn = call_blocking(db.clone(), move |db| {
+        let shared = group_turn || db.chat_is_shared(chat_id)?;
+        let mut turn = if user_turn {
+            turn_from_latest_message(db, chat_id, shared)?
+        } else {
+            MemoryTurn {
+                shared,
+                ..Default::default()
+            }
+        };
+        if user_turn && scope_sender.is_some() {
+            turn.sender = scope_sender;
+        }
+        if let Ok(json) = serde_json::to_string(&turn) {
+            db.set_runtime_meta(&memory_turn_key(chat_id), &json)?;
+        }
+        Ok::<_, crate::protocol::error::MicroClawError>(turn)
+    })
+    .await;
+    turn.unwrap_or_else(|_| MemoryTurn {
+        shared: group_turn,
+        ..Default::default()
+    })
+}
+
+/// The turn a memory write belongs to: the one [`begin_memory_turn`]
+/// recorded, or (outside a turn) the latest user message of the chat.
+pub fn current_memory_turn(db: &Database, chat_id: i64) -> MemoryTurn {
+    if let Ok(Some(json)) = db.get_runtime_meta(&memory_turn_key(chat_id)) {
+        if let Ok(turn) = serde_json::from_str::<MemoryTurn>(&json) {
+            return turn;
+        }
+    }
+    let shared = db.chat_is_shared(chat_id).unwrap_or(false);
+    turn_from_latest_message(db, chat_id, shared).unwrap_or(MemoryTurn {
+        shared,
+        ..Default::default()
+    })
+}
+
+/// The turn answering the latest user message: its stable sender key (from
+/// `message_senders`; none for channels without a stable id) and name.
+fn turn_from_latest_message(
+    db: &Database,
+    chat_id: i64,
+    shared: bool,
+) -> Result<MemoryTurn, crate::protocol::error::MicroClawError> {
+    let latest = db.latest_user_message(chat_id)?;
+    let key = match latest.as_ref() {
+        Some(m) => db
+            .message_sender_keys(chat_id, std::slice::from_ref(&m.id))?
+            .remove(&m.id),
+        None => None,
+    };
+    Ok(MemoryTurn {
+        shared,
+        sender: key,
+        sender_name: latest
+            .as_ref()
+            .map(|m| m.sender_name.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        message_id: latest.map(|m| m.id),
+    })
+}
+
+/// One person in a reflected batch.
+#[derive(Debug, Clone, Default)]
+pub struct ReflectorSpeaker {
+    /// Unique label the reflector model sees (`alice`, or `alice (2)` when
+    /// two people share a display name).
+    pub label: String,
+    /// Display name.
+    pub name: String,
+    /// Stable sender key; `None` for channels without stable ids.
+    pub key: Option<String>,
+    /// Their latest message in the batch.
+    pub latest_message_id: String,
+}
+
+/// How the reflector attributes extracted facts to people.
+#[derive(Debug, Clone, Default)]
+pub struct ReflectorAttribution {
+    /// Distinct people who wrote in the reflected batch, in order.
+    pub speakers: Vec<ReflectorSpeaker>,
+    /// Message id -> index into `speakers`.
+    by_message: std::collections::HashMap<String, usize>,
+    /// Latest message id in the batch.
+    pub latest_message_id: Option<String>,
+    /// The chat is shared (group type or several writers).
+    pub shared: bool,
+}
+
+impl ReflectorAttribution {
+    /// Attribution from the batch of messages the reflector read and the
+    /// stable sender keys of those messages (`message id -> key`).
+    pub fn from_messages(
+        messages: &[crate::engine::internal::storage::db::StoredMessage],
+        sender_keys: &std::collections::HashMap<String, String>,
+        shared_chat: bool,
+    ) -> Self {
+        let mut out = Self::default();
+        for m in messages {
+            if m.is_from_bot {
+                continue;
+            }
+            let name = m.sender_name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let key = sender_keys.get(&m.id).cloned();
+            let idx = match out.speakers.iter().position(|sp| match (&sp.key, &key) {
+                (Some(a), Some(b)) => a == b,
+                (None, None) => sp.name == name,
+                _ => false,
+            }) {
+                Some(idx) => idx,
+                None => {
+                    let same_name = out.speakers.iter().filter(|sp| sp.name == name).count();
+                    out.speakers.push(ReflectorSpeaker {
+                        label: if same_name == 0 {
+                            name.to_string()
+                        } else {
+                            format!("{name} ({})", same_name + 1)
+                        },
+                        name: name.to_string(),
+                        key,
+                        latest_message_id: m.id.clone(),
+                    });
+                    out.speakers.len() - 1
+                }
+            };
+            out.speakers[idx].latest_message_id = m.id.clone();
+            out.by_message.insert(m.id.clone(), idx);
+            out.latest_message_id = Some(m.id.clone());
+        }
+        out.shared = shared_chat || out.speakers.len() > 1;
+        out
+    }
+
+    /// Labels of the speakers, for the reflector prompt.
+    pub fn labels(&self) -> Vec<String> {
+        self.speakers.iter().map(|sp| sp.label.clone()).collect()
+    }
+
+    /// The label a message's author is shown under.
+    pub fn label_for_message(&self, message_id: &str, fallback: &str) -> String {
+        self.by_message
+            .get(message_id)
+            .map(|idx| self.speakers[*idx].label.clone())
+            .unwrap_or_else(|| fallback.to_string())
+    }
+
+    /// Owner for one extracted item: `Ok(Some(speaker))` personal,
+    /// `Ok(None)` chat-wide, `Err(())` a personal fact in a shared chat
+    /// with no usable owner (dropped rather than shared with everyone).
+    /// A speaker without a stable id (IRC) cannot own a memory, so facts
+    /// about them are chat-wide.
+    #[allow(clippy::result_unit_err)]
+    pub fn owner_for(
+        &self,
+        item: &serde_json::Value,
+        category: &str,
+    ) -> Result<Option<&ReflectorSpeaker>, ()> {
+        // A one-to-one chat has nobody to keep a memory from.
+        if !self.shared {
+            return Ok(None);
+        }
+        let shared_flag = item.get("shared").and_then(|v| v.as_bool()) == Some(true)
+            || item.get("scope").and_then(|v| v.as_str()).is_some_and(|s| {
+                s.eq_ignore_ascii_case("chat") || s.eq_ignore_ascii_case("shared")
+            });
+        if shared_flag {
+            return Ok(None);
+        }
+        let named = item
+            .get("sender")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let speaker = match named {
+            Some(named) => self
+                .speakers
+                .iter()
+                .find(|sp| sp.label == named)
+                .or_else(|| {
+                    let mut by_name = self
+                        .speakers
+                        .iter()
+                        .filter(|sp| sp.label.eq_ignore_ascii_case(named));
+                    match (by_name.next(), by_name.next()) {
+                        (Some(one), None) => Some(one),
+                        _ => None,
+                    }
+                }),
+            None => None,
+        }
+        .or_else(|| (self.speakers.len() == 1).then(|| &self.speakers[0]));
+        match speaker {
+            Some(sp) if sp.key.is_some() => Ok(Some(sp)),
+            Some(_) => Ok(None),
+            None if category == "PROFILE" => Err(()),
+            None => Ok(None),
+        }
+    }
+
+    fn origin_for(&self, owner: Option<&ReflectorSpeaker>) -> Option<String> {
+        owner
+            .map(|sp| sp.latest_message_id.clone())
+            .or_else(|| self.latest_message_id.clone())
+    }
+}
+
+fn same_owner(a: Option<&str>, b: Option<&str>) -> bool {
+    fn norm(v: Option<&str>) -> Option<&str> {
+        v.map(str::trim).filter(|s| !s.is_empty())
+    }
+    norm(a) == norm(b)
+}
+
+/// Store what a compaction summarized so it can be inspected later
+/// (`GET /api/v1/memory/compactions`). Best-effort: a failure is logged.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn record_compaction(
+    db: &Arc<Database>,
+    caller_channel: &str,
+    chat_id: i64,
+    summarized: &[crate::protocol::llm_types::Message],
+    messages_kept: usize,
+    summary: &str,
+    method: &str,
+    tokens_before: usize,
+    tokens_after: usize,
+) {
+    let record = compaction_record(
+        caller_channel,
+        chat_id,
+        summarized,
+        messages_kept,
+        summary,
+        method,
+        tokens_before,
+        tokens_after,
+    );
+    if let Err(e) = call_blocking(db.clone(), move |db| db.insert_compaction_record(&record)).await
+    {
+        tracing::warn!("could not store the compaction record for chat {chat_id}: {e}");
+    }
+}
+
+/// The record [`record_compaction`] stores (pure, for tests).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compaction_record(
+    caller_channel: &str,
+    chat_id: i64,
+    summarized: &[crate::protocol::llm_types::Message],
+    messages_kept: usize,
+    summary: &str,
+    method: &str,
+    tokens_before: usize,
+    tokens_after: usize,
+) -> NewCompactionRecord {
+    use crate::engine::context_window as cw;
+    const EXCERPT_CHARS: usize = 160;
+    const MAX_LISTED: usize = 400;
+    let mut listed: Vec<serde_json::Value> = summarized
+        .iter()
+        .map(|m| {
+            let text = crate::engine::agent_engine::message_to_text(m);
+            let mut excerpt: String = text.chars().take(EXCERPT_CHARS).collect();
+            if text.chars().count() > EXCERPT_CHARS {
+                excerpt.push('…');
+            }
+            serde_json::json!({ "role": m.role, "excerpt": excerpt })
+        })
+        .collect();
+    if listed.len() > MAX_LISTED {
+        let dropped = listed.len() - MAX_LISTED;
+        listed.drain(..dropped);
+        listed.insert(
+            0,
+            serde_json::json!({ "role": "note", "excerpt": format!("{dropped} older messages not listed") }),
+        );
+    }
+    let reinjected = serde_json::json!({
+        "user_messages": cw::recent_user_requests(summarized, 3_000),
+        "files": cw::touched_files(summarized),
+    });
+    NewCompactionRecord {
+        chat_id,
+        channel: caller_channel.to_string(),
+        method: method.to_string(),
+        messages_summarized: summarized.len(),
+        messages_kept,
+        tokens_before,
+        tokens_after,
+        summary: crate::protocol::redact::redact(summary.trim()),
+        summarized_json: crate::protocol::redact::redact(
+            &serde_json::Value::Array(listed).to_string(),
+        ),
+        reinjected_json: crate::protocol::redact::redact(&reinjected.to_string()),
+    }
 }
 
 fn jaccard_similarity_ratio(a: &str, b: &str) -> f64 {
@@ -220,7 +602,135 @@ async fn upsert_memory_embedding_with_provider(
     .map_err(|_| ())
 }
 
+/// The "remember that …" shortcut: save the fact without a model call and
+/// answer in the user's language. The exchange (the user's message and this
+/// reply) is written into the chat's session like a normal turn, so the next
+/// turn does not see the message as unanswered.
 pub(crate) async fn maybe_handle_explicit_memory_command(
+    state: &AppState,
+    chat_id: i64,
+    override_prompt: Option<&str>,
+    image_data: Option<(String, String)>,
+) -> Result<Option<String>> {
+    let reply = explicit_memory_reply(state, chat_id, override_prompt, image_data).await?;
+    if let Some(reply) = reply.as_deref() {
+        record_shortcut_exchange(&state.db, chat_id, reply).await;
+    }
+    Ok(reply)
+}
+
+/// Localized replies of the "remember" shortcut: Chinese when the user wrote
+/// in a CJK script, English otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShortcutLang {
+    Zh,
+    En,
+}
+
+impl ShortcutLang {
+    pub(crate) fn of(text: &str) -> Self {
+        if text.chars().any(is_cjk) {
+            Self::Zh
+        } else {
+            Self::En
+        }
+    }
+
+    fn saved(self, id: i64, content: &str) -> String {
+        match self {
+            Self::Zh => format!("记住了（#{id}）：{content}"),
+            Self::En => format!("Noted. Saved memory #{id}: {content}"),
+        }
+    }
+
+    fn updated(self, id: i64, content: &str) -> String {
+        match self {
+            Self::Zh => format!("记住了，已更新（#{id}）：{content}"),
+            Self::En => format!("Noted. Updated memory #{id}: {content}"),
+        }
+    }
+
+    fn superseded(self, from: i64, id: i64, content: &str) -> String {
+        match self {
+            Self::Zh => format!("记住了，已替换 #{from}（#{id}）：{content}"),
+            Self::En => format!("Noted. Superseded memory #{from} with #{id}: {content}"),
+        }
+    }
+
+    fn too_vague(self) -> String {
+        match self {
+            Self::Zh => "这条太笼统，我没有记下。请说一个具体的事实。".to_string(),
+            Self::En => {
+                "I skipped saving that memory because it looked too vague. Please send a specific fact."
+                    .to_string()
+            }
+        }
+    }
+}
+
+/// Append the shortcut exchange to the session: every user message stored
+/// since the session was saved, then `reply` as the assistant's answer. A
+/// chat without a session is left alone: its next turn is built from the
+/// stored history, which already holds both messages.
+pub(crate) async fn record_shortcut_exchange(db: &Arc<Database>, chat_id: i64, reply: &str) {
+    use crate::protocol::llm_types::{Message, MessageContent};
+    let reply = reply.to_string();
+    let result = call_blocking(db.clone(), move |db| {
+        let Some((json, updated_at)) = db.load_session(chat_id)? else {
+            return Ok(());
+        };
+        let mut messages: Vec<Message> = serde_json::from_str(&json).unwrap_or_default();
+        if messages.is_empty() {
+            return Ok(());
+        }
+        let mut user_text = String::new();
+        for m in db.get_new_user_messages_since(chat_id, &updated_at)? {
+            if is_slash_command_text(&m.content) {
+                continue;
+            }
+            if !user_text.is_empty() {
+                user_text.push('\n');
+            }
+            user_text.push_str(&crate::engine::agent_engine::format_user_message(
+                &m.sender_name,
+                &m.content,
+                Some(&m.timestamp),
+            ));
+        }
+        if user_text.is_empty() {
+            return Ok(());
+        }
+        match messages.last_mut() {
+            Some(last) if last.role == "user" => {
+                if let MessageContent::Text(t) = &mut last.content {
+                    t.push('\n');
+                    t.push_str(&user_text);
+                } else {
+                    messages.push(Message {
+                        role: "user".into(),
+                        content: MessageContent::Text(user_text),
+                    });
+                }
+            }
+            _ => messages.push(Message {
+                role: "user".into(),
+                content: MessageContent::Text(user_text),
+            }),
+        }
+        messages.push(Message {
+            role: "assistant".into(),
+            content: MessageContent::Text(reply),
+        });
+        let json = serde_json::to_string(&messages)?;
+        db.save_session(chat_id, &json)
+    })
+    .await;
+    if let Err(e) = result {
+        tracing::warn!("could not record the memory shortcut in chat {chat_id}'s session: {e}");
+    }
+}
+
+async fn explicit_memory_reply(
     state: &AppState,
     chat_id: i64,
     override_prompt: Option<&str>,
@@ -234,29 +744,50 @@ pub(crate) async fn maybe_handle_explicit_memory_command(
         db.get_recent_messages(chat_id, 10)
     })
     .await?;
-    let Some(last_user_text) = latest_user
+    let Some(last_user) = latest_user
         .into_iter()
         .rev()
         .find(|m| !m.is_from_bot && !is_slash_command_text(&m.content))
-        .map(|m| m.content)
     else {
         return Ok(None);
     };
+    let last_user_text = last_user.content.clone();
+    let lang = ShortcutLang::of(&last_user_text);
 
     let Some(explicit_content) = memory_quality::extract_explicit_memory_command(&last_user_text)
     else {
         return Ok(None);
     };
     if !memory_quality::memory_quality_ok(&explicit_content) {
-        return Ok(Some(
-            "I skipped saving that memory because it looked too vague. Please send a specific fact.".to_string(),
-        ));
+        return Ok(Some(lang.too_vague()));
     }
 
-    let existing = state
+    // "Remember ..." is about the person who said it: in a shared chat the
+    // memory is theirs, and only their own memories are deduplicated or
+    // superseded by it.
+    let message_id = last_user.id.clone();
+    let (shared, sender_key) = call_blocking(state.db.clone(), move |db| {
+        let shared = db.chat_is_shared(chat_id)?;
+        let key = db
+            .message_sender_keys(chat_id, std::slice::from_ref(&message_id))?
+            .remove(&message_id);
+        Ok::<_, crate::protocol::error::MicroClawError>((shared, key))
+    })
+    .await
+    .unwrap_or((false, None));
+    let turn = MemoryTurn {
+        shared,
+        sender: sender_key,
+        sender_name: Some(last_user.sender_name.trim().to_string()).filter(|s| !s.is_empty()),
+        message_id: Some(last_user.id.clone()),
+    };
+    let existing: Vec<Memory> = state
         .memory_backend
         .get_all_memories_for_chat(Some(chat_id))
-        .await?;
+        .await?
+        .into_iter()
+        .filter(|m| !shared || same_owner(m.sender.as_deref(), turn.sender.as_deref()))
+        .collect();
     let explicit_topic = memory_quality::memory_topic_key(&explicit_content);
     if let Some(dup) = existing.iter().find(|m| {
         !m.is_archived
@@ -275,9 +806,15 @@ pub(crate) async fn maybe_handle_explicit_memory_command(
                 "explicit",
             )
             .await;
-        return Ok(Some(format!(
-            "Noted. Updated memory #{memory_id}: {explicit_content}"
-        )));
+        let _ = state
+            .memory_backend
+            .annotate_memory(
+                memory_id,
+                &turn.provenance("\"remember that …\" in chat (no model call)", false),
+                false,
+            )
+            .await;
+        return Ok(Some(lang.updated(memory_id, &explicit_content)));
     }
 
     if let Some(conflict) = existing.iter().find(|m| {
@@ -299,8 +836,21 @@ pub(crate) async fn maybe_handle_explicit_memory_command(
                 Some("explicit_topic_conflict"),
             )
             .await?;
-        return Ok(Some(format!(
-            "Noted. Superseded memory #{from_id} with #{superseded_id}: {explicit_content}"
+        let _ = state
+            .memory_backend
+            .annotate_memory(
+                superseded_id,
+                &turn.provenance(
+                    format!("\"remember that …\" in chat, replaced #{from_id}"),
+                    false,
+                ),
+                false,
+            )
+            .await;
+        return Ok(Some(lang.superseded(
+            from_id,
+            superseded_id,
+            &explicit_content,
         )));
     }
 
@@ -315,6 +865,14 @@ pub(crate) async fn maybe_handle_explicit_memory_command(
             0.95,
         )
         .await?;
+    let _ = state
+        .memory_backend
+        .annotate_memory(
+            inserted_id,
+            &turn.provenance("\"remember that …\" in chat (no model call)", false),
+            true,
+        )
+        .await;
 
     #[cfg(feature = "sqlite-vec")]
     {
@@ -329,9 +887,7 @@ pub(crate) async fn maybe_handle_explicit_memory_command(
         }
     }
 
-    Ok(Some(format!(
-        "Noted. Saved memory #{inserted_id}: {explicit_content}"
-    )))
+    Ok(Some(lang.saved(inserted_id, &explicit_content)))
 }
 
 /// Sanitize a query string for memory retrieval.
@@ -493,8 +1049,90 @@ pub(crate) async fn build_db_memory_context(
     graph_max_hops: usize,
     graph_max_triples: usize,
 ) -> String {
+    build_db_memory_context_for_turn(
+        memory_backend,
+        db,
+        embedding,
+        chat_id,
+        query,
+        &MemoryRecallBudget {
+            token_budget,
+            l0_identity_pct,
+            l1_essential_pct,
+            recency_half_life_days,
+            graph_recall_enabled,
+            graph_max_hops,
+            graph_max_triples,
+        },
+        &MemoryTurn::default(),
+    )
+    .await
+}
+
+/// Budget knobs of the layered memory recall (from the config).
+#[derive(Debug, Clone)]
+pub(crate) struct MemoryRecallBudget {
+    pub token_budget: usize,
+    pub l0_identity_pct: usize,
+    pub l1_essential_pct: usize,
+    pub recency_half_life_days: f64,
+    pub graph_recall_enabled: bool,
+    pub graph_max_hops: usize,
+    pub graph_max_triples: usize,
+}
+
+impl MemoryRecallBudget {
+    pub(crate) fn from_config(config: &crate::engine::config::Config) -> Self {
+        Self {
+            token_budget: config.memory_token_budget,
+            l0_identity_pct: config.memory_l0_identity_pct,
+            l1_essential_pct: config.memory_l1_essential_pct,
+            recency_half_life_days: config.memory_recency_half_life_days,
+            graph_recall_enabled: config.memory_graph_recall_enabled,
+            graph_max_hops: config.memory_graph_max_hops,
+            graph_max_triples: config.memory_graph_max_triples,
+        }
+    }
+}
+
+/// Scope label shown to the model next to a recalled memory.
+fn memory_scope_label(m: &Memory) -> String {
+    match (m.chat_id, m.sender.as_deref().map(str::trim)) {
+        (None, _) => "global".to_string(),
+        (Some(_), Some(owner)) if !owner.is_empty() => {
+            format!("about {}", m.sender_name.as_deref().unwrap_or(owner))
+        }
+        _ => "chat".to_string(),
+    }
+}
+
+/// The layered memory recall for one turn: only memories `turn` may see
+/// (sender scoping in shared chats), and the recall is logged with the ids
+/// and the message it answered.
+pub(crate) async fn build_db_memory_context_for_turn(
+    memory_backend: &Arc<MemoryBackend>,
+    db: &Arc<Database>,
+    embedding: Option<&Arc<dyn EmbeddingProvider>>,
+    chat_id: i64,
+    query: &str,
+    budget_cfg: &MemoryRecallBudget,
+    turn: &MemoryTurn,
+) -> String {
+    let MemoryRecallBudget {
+        token_budget,
+        l0_identity_pct,
+        l1_essential_pct,
+        recency_half_life_days,
+        graph_recall_enabled,
+        graph_max_hops,
+        graph_max_triples,
+    } = budget_cfg.clone();
+    let scope = turn.scope();
     let query = &sanitize_memory_query(query);
-    let memories = match memory_backend.get_memories_for_context(chat_id, 100).await {
+    let memories = match memory_backend
+        .get_memories_for_context_scoped(chat_id, 100, &scope)
+        .await
+    {
         Ok(m) => m,
         Err(_) => return String::new(),
     };
@@ -533,12 +1171,11 @@ pub(crate) async fn build_db_memory_context(
             }
             used_tokens += est;
             injected_ids.insert(m.id);
-            let scope = if m.chat_id.is_none() {
-                "global"
-            } else {
-                "chat"
-            };
-            out.push_str(&format!("[PROFILE] [{}] {}\n", scope, m.content));
+            out.push_str(&format!(
+                "[PROFILE] [{}] {}\n",
+                memory_scope_label(m),
+                m.content
+            ));
         }
     }
 
@@ -569,12 +1206,12 @@ pub(crate) async fn build_db_memory_context(
             used_tokens += est;
             injected_ids.insert(m.id);
             l1_count += 1;
-            let scope = if m.chat_id.is_none() {
-                "global"
-            } else {
-                "chat"
-            };
-            out.push_str(&format!("[{}] [{}] {}\n", m.category, scope, m.content));
+            out.push_str(&format!(
+                "[{}] [{}] {}\n",
+                m.category,
+                memory_scope_label(m),
+                m.content
+            ));
         }
     }
 
@@ -663,12 +1300,12 @@ pub(crate) async fn build_db_memory_context(
             used_tokens += est;
             injected_ids.insert(m.id);
             l2_count += 1;
-            let scope = if m.chat_id.is_none() {
-                "global"
-            } else {
-                "chat"
-            };
-            out.push_str(&format!("[{}] [{}] {}\n", m.category, scope, m.content));
+            out.push_str(&format!(
+                "[{}] [{}] {}\n",
+                m.category,
+                memory_scope_label(m),
+                m.content
+            ));
         }
 
         if l2_omitted > 0 {
@@ -686,7 +1323,7 @@ pub(crate) async fn build_db_memory_context(
     // Seed from entities the query mentions, expand a couple of hops over the KG,
     // and surface connected facts the flat L0-L2 layers miss (multi-hop context).
     // Local-only: no embeddings, no LLM, bounded by triple count and token budget.
-    if graph_recall_enabled && graph_max_triples > 0 && !query.trim().is_empty() {
+    if graph_recall_enabled && graph_max_triples > 0 && !query.trim().is_empty() && !scope.shared {
         let q = query.to_string();
         let entities = call_blocking(db.clone(), move |d| {
             d.kg_distinct_entities(Some(chat_id), 500)
@@ -719,16 +1356,22 @@ pub(crate) async fn build_db_memory_context(
     let candidate_count = memories.len();
     let selected_count = injected_ids.len();
     let omitted = candidate_count.saturating_sub(selected_count);
-    let retrieval_method = "layered";
-    let retrieval_method_owned = retrieval_method.to_string();
+    let mut recalled: Vec<i64> = injected_ids.iter().copied().collect();
+    recalled.sort_unstable();
+    let message_id = turn.message_id.clone();
+    let sender = turn.sender.clone();
+    let sender_name = turn.sender_name.clone();
     let _ = call_blocking(db.clone(), move |d| {
-        d.log_memory_injection(
+        d.record_memory_recall(
             chat_id,
-            &retrieval_method_owned,
+            "layered",
             candidate_count,
-            selected_count,
+            &recalled,
             omitted,
             used_tokens,
+            message_id.as_deref(),
+            sender.as_deref(),
+            sender_name.as_deref(),
         )
         .map(|_| ())
     })
@@ -791,6 +1434,30 @@ pub async fn apply_reflector_extractions(
     existing: &[Memory],
     extracted: &[serde_json::Value],
 ) -> ReflectorApplyOutcome {
+    apply_reflector_extractions_attributed(
+        state,
+        chat_id,
+        existing,
+        extracted,
+        &ReflectorAttribution::default(),
+    )
+    .await
+}
+
+/// Apply reflector output with each fact attributed to the person it is
+/// about. Deduplication and supersession only ever compare memories of the
+/// same owner, so one member's statement never rewrites another's memory.
+pub async fn apply_reflector_extractions_attributed(
+    state: &Arc<AppState>,
+    chat_id: i64,
+    existing: &[Memory],
+    extracted: &[serde_json::Value],
+    attribution: &ReflectorAttribution,
+) -> ReflectorApplyOutcome {
+    let mut memory_ids: Vec<i64> = Vec::new();
+    let mut unattributed = 0usize;
+    let mut owners: std::collections::HashMap<i64, Option<String>> =
+        existing.iter().map(|m| (m.id, m.sender.clone())).collect();
     let mut inserted = 0usize;
     let mut updated = 0usize;
     let mut skipped = 0usize;
@@ -807,10 +1474,21 @@ pub async fn apply_reflector_extractions(
         existing.iter().map(|m| (m.id, m.content.clone())).collect();
     let existing_by_id: std::collections::HashMap<i64, &Memory> =
         existing.iter().map(|m| (m.id, m)).collect();
-    let mut topic_latest: std::collections::HashMap<String, i64> = existing
+    // Topic keys are per owner: "likes tea" from one member and "likes
+    // coffee" from another are two memories, not a conflict.
+    let owner_key = |owner: Option<&str>| owner.map(str::trim).unwrap_or("").to_string();
+    let mut topic_latest: std::collections::HashMap<(String, String), i64> = existing
         .iter()
         .filter(|m| !m.is_archived)
-        .map(|m| (memory_quality::memory_topic_key(&m.content), m.id))
+        .map(|m| {
+            (
+                (
+                    owner_key(m.sender.as_deref()),
+                    memory_quality::memory_topic_key(&m.content),
+                ),
+                m.id,
+            )
+        })
         .collect();
 
     for item in extracted {
@@ -843,10 +1521,31 @@ pub async fn apply_reflector_extractions(
         if !memory_quality::memory_quality_ok(&content) {
             continue;
         }
+        let speaker = match attribution.owner_for(item, &category) {
+            Ok(speaker) => speaker,
+            Err(()) => {
+                unattributed += 1;
+                skipped += 1;
+                continue;
+            }
+        };
+        let owner: Option<String> = speaker.and_then(|sp| sp.key.clone());
+        let owner_ref = owner.as_deref();
+        let provenance = MemoryProvenance {
+            sender: owner.clone(),
+            sender_name: speaker.map(|sp| sp.name.clone()),
+            origin_message_id: attribution.origin_for(speaker),
+            origin_detail: Some("reflector".to_string()),
+        };
+        let same_owner_id = |id: i64, owners: &std::collections::HashMap<i64, Option<String>>| {
+            owners
+                .get(&id)
+                .is_some_and(|o| same_owner(o.as_deref(), owner_ref))
+        };
 
         let supersedes_id = item.get("supersedes_id").and_then(|v| v.as_i64());
         if let Some(sid) = supersedes_id {
-            if existing.iter().any(|m| m.id == sid) {
+            if existing.iter().any(|m| m.id == sid) && same_owner_id(sid, &owners) {
                 let content = content.to_string();
                 let category = category.to_string();
                 let db_content = content.clone();
@@ -857,6 +1556,11 @@ pub async fn apply_reflector_extractions(
                     .is_ok()
                 {
                     updated += 1;
+                    let _ = state
+                        .memory_backend
+                        .annotate_memory(sid, &provenance, false)
+                        .await;
+                    memory_ids.push(sid);
                     #[cfg(feature = "sqlite-vec")]
                     {
                         let _ = upsert_memory_embedding(state, sid, &content).await;
@@ -867,7 +1571,10 @@ pub async fn apply_reflector_extractions(
             }
         }
 
-        let topic_key = memory_quality::memory_topic_key(&content);
+        let topic_key = (
+            owner_key(owner_ref),
+            memory_quality::memory_topic_key(&content),
+        );
         if let Some(prev_id) = topic_latest.get(&topic_key).copied() {
             if let Some(prev) = existing_by_id.get(&prev_id) {
                 if !prev.content.eq_ignore_ascii_case(&content)
@@ -888,6 +1595,12 @@ pub async fn apply_reflector_extractions(
                         .await
                     {
                         updated += 1;
+                        let _ = state
+                            .memory_backend
+                            .annotate_memory(new_id, &provenance, true)
+                            .await;
+                        owners.insert(new_id, owner.clone());
+                        memory_ids.push(new_id);
                         #[cfg(feature = "sqlite-vec")]
                         {
                             let _ = upsert_memory_embedding(state, new_id, &content).await;
@@ -911,17 +1624,24 @@ pub async fn apply_reflector_extractions(
                         .await
                         .ok()
                         .and_then(|rows| rows.first().copied());
-                        nearest.and_then(|(id, dist)| if dist < 0.15 { Some(id) } else { None })
+                        nearest.and_then(|(id, dist)| {
+                            (dist < 0.15 && same_owner_id(id, &owners)).then_some(id)
+                        })
                     } else {
                         seen_contents
                             .iter()
-                            .find(|(_, existing)| jaccard_similar(existing, &content, 0.5))
+                            .find(|(id, existing)| {
+                                same_owner_id(*id, &owners)
+                                    && jaccard_similar(existing, &content, 0.5)
+                            })
                             .map(|(id, _)| *id)
                     }
                 } else {
                     seen_contents
                         .iter()
-                        .find(|(_, existing)| jaccard_similar(existing, &content, 0.5))
+                        .find(|(id, existing)| {
+                            same_owner_id(*id, &owners) && jaccard_similar(existing, &content, 0.5)
+                        })
                         .map(|(id, _)| *id)
                 }
             }
@@ -929,7 +1649,9 @@ pub async fn apply_reflector_extractions(
             {
                 seen_contents
                     .iter()
-                    .find(|(_, existing)| jaccard_similar(existing, &content, 0.5))
+                    .find(|(id, existing)| {
+                        same_owner_id(*id, &owners) && jaccard_similar(existing, &content, 0.5)
+                    })
                     .map(|(id, _)| *id)
             }
         };
@@ -951,6 +1673,11 @@ pub async fn apply_reflector_extractions(
                         .is_ok()
                     {
                         updated += 1;
+                        let _ = state
+                            .memory_backend
+                            .annotate_memory(dup_id, &provenance, false)
+                            .await;
+                        memory_ids.push(dup_id);
                     } else {
                         skipped += 1;
                     }
@@ -977,6 +1704,12 @@ pub async fn apply_reflector_extractions(
             .ok();
         if let Some(memory_id) = inserted_id {
             inserted += 1;
+            let _ = state
+                .memory_backend
+                .annotate_memory(memory_id, &provenance, true)
+                .await;
+            owners.insert(memory_id, owner.clone());
+            memory_ids.push(memory_id);
             #[cfg(feature = "sqlite-vec")]
             {
                 let _ = upsert_memory_embedding(state, memory_id, &content).await;
@@ -993,6 +1726,8 @@ pub async fn apply_reflector_extractions(
         updated,
         skipped,
         dedup_method,
+        memory_ids,
+        unattributed,
     }
 }
 
@@ -1068,6 +1803,7 @@ mod recency_tests {
             is_archived: false,
             archived_at: None,
             expires_at: None,
+            ..Default::default()
         }
     }
 

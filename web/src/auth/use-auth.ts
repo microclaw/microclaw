@@ -33,7 +33,9 @@ export function useAuth() {
       setUsingDefaultPassword(Boolean(data.using_default_password))
       if (data.authenticated) setMessage('')
       // Offer to replace the default password right after signing in with it.
-      setPromptOpen(Boolean(data.authenticated && data.using_default_password))
+      setPromptOpen(
+        Boolean(data.authenticated && data.using_default_password) && !passwordPromptSkipped(),
+      )
       return data
     } finally {
       setReady(true)
@@ -133,7 +135,10 @@ export function useAuth() {
     authenticated,
     usingDefaultPassword,
     promptOpen,
-    dismissPrompt: () => setPromptOpen(false),
+    dismissPrompt: () => {
+      skipPasswordPrompt()
+      setPromptOpen(false)
+    },
     message,
     busy,
     lock,
@@ -141,5 +146,26 @@ export function useAuth() {
     bootstrap,
     changePassword,
     logout,
+  }
+}
+
+// "Skip for now" on the default-password prompt is remembered in this browser,
+// so the prompt does not come back on every reload. The System page keeps
+// saying the default password is in use until one is set.
+const PROMPT_SKIPPED_KEY = 'microclaw.defaultPasswordPromptSkipped'
+
+function passwordPromptSkipped(): boolean {
+  try {
+    return window.localStorage.getItem(PROMPT_SKIPPED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function skipPasswordPrompt(): void {
+  try {
+    window.localStorage.setItem(PROMPT_SKIPPED_KEY, '1')
+  } catch {
+    // Private mode or storage disabled: the prompt simply comes back.
   }
 }

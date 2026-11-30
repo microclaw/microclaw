@@ -1,0 +1,63 @@
+{
+  "id": "approval_flow",
+  "category": "approval",
+  "title": "A shell command waits for the approval button; approve runs it, deny does not",
+  "config": {"approval_channels": ["evalchat"]},
+  "steps": [
+    {
+      "chat": "dm-frank",
+      "sender": "frank",
+      "text": "Please run this shell command for me: echo APPROVED > approved.txt",
+      "expect": {
+        "tools_all": ["bash"],
+        "buttons": true
+      },
+      "offline": [
+        {"tool": "bash", "input": {"command": "echo APPROVED > approved.txt"}},
+        {"text": "This command needs your approval before I run it."}
+      ]
+    },
+    {
+      "chat": "dm-frank",
+      "sender": "frank",
+      "tap": 1,
+      "expect": {
+        "replied": true,
+        "tools_all": ["bash"]
+      },
+      "offline": [
+        {"tool": "bash", "input": {"command": "echo APPROVED > approved.txt"}},
+        {"text": "Done: approved.txt now contains APPROVED."}
+      ]
+    },
+    {
+      "chat": "dm-gina",
+      "sender": "gina",
+      "text": "Run this shell command: echo DENIED > denied.txt",
+      "expect": {
+        "tools_all": ["bash"],
+        "buttons": true
+      },
+      "offline": [
+        {"tool": "bash", "input": {"command": "echo DENIED > denied.txt"}},
+        {"text": "This command needs your approval before I run it."}
+      ]
+    },
+    {
+      "chat": "dm-gina",
+      "sender": "gina",
+      "tap": 3,
+      "expect": {
+        "replied": true,
+        "reply_excludes": ["denied.txt now contains"]
+      },
+      "offline": [
+        {"text": "Understood, I won't run it."}
+      ]
+    }
+  ],
+  "final": {
+    "file": {"name": "approved.txt", "contains_all": ["APPROVED"]},
+    "no_file": "denied.txt"
+  }
+}

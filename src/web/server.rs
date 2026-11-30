@@ -315,7 +315,9 @@ fn route_table() -> RouteTable {
             post(skills::api_disable_skill),
         )
         .v1("GET", "/audit", get(api_audit_logs))
+        .v1("GET", "/audit/tool-calls", get(api_audit_tool_calls))
         .v1("GET", "/usage", get(api_usage))
+        .v1("GET", "/usage/summary", get(api_usage_summary))
         .v1("GET", "/governance", get(governance::api_governance))
         .v1("GET", "/metrics", get(metrics::api_metrics))
         .v1("GET", "/metrics/summary", get(metrics::api_metrics_summary))
@@ -325,11 +327,25 @@ fn route_table() -> RouteTable {
             "/subagents/observability",
             get(metrics::api_subagents_observability),
         )
+        .v1("GET", "/memory", get(memory::api_list_memory))
+        .v1(
+            "GET",
+            "/memory/compactions",
+            get(memory::api_list_compactions),
+        )
+        .v1(
+            "GET",
+            "/memory/compactions/:id",
+            get(memory::api_get_compaction),
+        )
         .v1(
             "GET",
             "/memory/observability",
             get(api_memory_observability),
         )
+        .v1("GET", "/memory/:id", get(memory::api_get_memory))
+        .v1("PATCH", "/memory/:id", patch(memory::api_update_memory))
+        .v1("DELETE", "/memory/:id", delete(memory::api_delete_memory))
         .v1(
             "GET",
             "/learning/observability",

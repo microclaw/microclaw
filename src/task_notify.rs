@@ -139,14 +139,22 @@ pub async fn notify_task_failure(
     .await
     .unwrap_or(FailureNotice::First);
     let error = clip(error, NOTICE_ERROR_CHARS);
+    let zh = chat_speaks_chinese(state, chat_id).await;
     let text = match &decision {
         FailureNotice::Suppressed => {
             info!("Scheduler: task #{task_id} failed again; notice suppressed by the hourly limit");
             return decision;
         }
+        FailureNotice::First if zh => format!(
+            "定时任务 #{task_id} 执行失败：{error}\n\
+             如果一直失败，我最多每小时提醒一次，恢复后会告诉你。"
+        ),
         FailureNotice::First => format!(
             "Scheduled task #{task_id} failed: {error}\n\
              If it keeps failing I will report at most once an hour, and tell you when it recovers."
+        ),
+        FailureNotice::Repeat { failures } if zh => format!(
+            "定时任务 #{task_id} 仍在失败：自上次提醒以来又失败了 {failures} 次。最近的错误：{error}"
         ),
         FailureNotice::Repeat { failures } => format!(
             "Scheduled task #{task_id} is still failing: {failures} failed run(s) since my last notice. \
@@ -164,7 +172,11 @@ pub async fn notify_task_recovered(state: &Arc<AppState>, task_id: i64, chat_id:
         .await
         .unwrap_or(0);
     if previous > 0 {
-        let text = format!("Scheduled task #{task_id} recovered after {previous} failed run(s).");
+        let text = if chat_speaks_chinese(state, chat_id).await {
+            format!("定时任务 #{task_id} 已恢复正常（此前连续失败 {previous} 次）。")
+        } else {
+            format!("Scheduled task #{task_id} recovered after {previous} failed run(s).")
+        };
         send_notice(state, task_id, chat_id, &text, false).await;
     }
     previous
@@ -197,8 +209,17 @@ pub async fn settle_task_run_deliveries(state: &Arc<AppState>) -> usize {
             change.last_error.as_deref().unwrap_or("unknown error"),
             NOTICE_ERROR_CHARS,
         );
+        let zh = chat_speaks_chinese(state, change.chat_id).await;
         let text = match decision {
             FailureNotice::Suppressed => continue,
+            FailureNotice::First if zh => format!(
+                "定时任务 #{task_id} 已执行，但多次尝试后仍无法把结果发到聊天 {}：{reason}",
+                change.chat_id
+            ),
+            FailureNotice::Repeat { failures } if zh => format!(
+                "定时任务 #{task_id}：结果仍无法发到聊天 {}（自上次提醒以来失败 {failures} 次）。最近的错误：{reason}",
+                change.chat_id
+            ),
             FailureNotice::First => format!(
                 "Scheduled task #{task_id} ran, but its reply could not be delivered to chat {} \
                  after repeated attempts: {reason}",
@@ -213,4 +234,22 @@ pub async fn settle_task_run_deliveries(state: &Arc<AppState>) -> usize {
         send_notice(state, task_id, change.chat_id, &text, true).await;
     }
     count
+}
+
+/// Whether the people in this chat write Chinese: the notices are written in
+/// the chat's language (Chinese or English), judged from its latest messages.
+async fn chat_speaks_chinese(state: &Arc<AppState>, chat_id: i64) -> bool {
+    let recent = call_blocking(state.db.clone(), move |db| {
+        db.get_recent_messages(chat_id, 20)
+    })
+    .await
+    .unwrap_or_default();
+    recent
+        .iter()
+        .filter(|m| !m.is_from_bot)
+        .any(|m| m.content.chars().any(is_cjk))
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(c, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}')
 }

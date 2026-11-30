@@ -5,8 +5,10 @@ use std::sync::Arc;
 use tracing::info;
 
 use crate::engine::internal::storage::db::Database;
+use crate::engine::internal::storage::db::MemoryProvenance;
 use crate::engine::internal::storage::memory_quality;
 use crate::engine::memory_backend::MemoryBackend;
+use crate::engine::memory_service::current_memory_turn;
 use crate::protocol::llm_types::ToolDefinition;
 
 use super::{auth_context_from_input, authorize_chat_access, schema_object, Tool, ToolResult};
@@ -67,7 +69,19 @@ fn latest_sender_for_chat(db: &Database, chat_id: i64) -> Option<String> {
 }
 
 fn find_person_section_range(lines: &[&str], header: &str) -> Option<(usize, usize)> {
-    let start = lines.iter().position(|line| line.trim() == header)?;
+    // A keyed header (`## Person: alice [tg:1]`) is found by its key, so a
+    // member who renamed keeps one section.
+    let key_suffix = header
+        .strip_suffix(']')
+        .and_then(|h| h.rsplit_once('['))
+        .map(|(_, key)| format!("[{key}]"));
+    let start = lines.iter().position(|line| {
+        let line = line.trim();
+        match &key_suffix {
+            Some(suffix) => line.starts_with("## Person:") && line.ends_with(suffix.as_str()),
+            None => line == header,
+        }
+    })?;
     let end = lines
         .iter()
         .enumerate()
@@ -76,6 +90,44 @@ fn find_person_section_range(lines: &[&str], header: &str) -> Option<(usize, usi
         .map(|(idx, _)| idx)
         .unwrap_or(lines.len());
     Some((start, end))
+}
+
+fn t_sender_name(turn: Option<&crate::engine::memory_service::MemoryTurn>) -> Option<String> {
+    turn.and_then(|t| t.sender_name.clone())
+}
+
+/// Replace (or add) the `## Shared` section of a chat AGENTS.md: facts about
+/// the group as a whole, shown to every member of a shared chat.
+fn upsert_chat_shared_memory(existing: &str, content: &str) -> String {
+    const HEADER: &str = "## Shared";
+    let content = content.trim();
+    let block = format!("{HEADER}\n{content}\n");
+    let trimmed = existing.trim();
+    if trimmed.is_empty() {
+        return block;
+    }
+    let lines: Vec<&str> = trimmed.lines().collect();
+    if let Some(start) = lines.iter().position(|l| l.trim() == HEADER) {
+        let end = lines
+            .iter()
+            .enumerate()
+            .skip(start + 1)
+            .find(|(_, l)| l.trim_start().starts_with("## "))
+            .map(|(i, _)| i)
+            .unwrap_or(lines.len());
+        let mut out = String::new();
+        for line in &lines[..start] {
+            out.push_str(line);
+            out.push('\n');
+        }
+        out.push_str(&block);
+        for line in &lines[end..] {
+            out.push_str(line);
+            out.push('\n');
+        }
+        return out;
+    }
+    format!("{trimmed}\n\n{block}")
 }
 
 fn upsert_chat_person_memory(existing: &str, sender: &str, content: &str) -> String {
@@ -217,16 +269,19 @@ impl WriteMemoryTool {
         &self,
         chat_id: Option<i64>,
         normalized: &str,
+        provenance: &MemoryProvenance,
     ) -> Option<(i64, bool)> {
         let existing = self
             .memory_backend
             .get_all_memories_for_chat(chat_id)
             .await
             .unwrap_or_default();
-        if let Some(dup) = existing
-            .iter()
-            .find(|m| !m.is_archived && m.content.eq_ignore_ascii_case(normalized))
-        {
+        let owner = provenance.sender.as_deref().map(str::trim);
+        if let Some(dup) = existing.iter().find(|m| {
+            !m.is_archived
+                && m.content.eq_ignore_ascii_case(normalized)
+                && m.sender.as_deref().map(str::trim) == owner
+        }) {
             let updated = self
                 .memory_backend
                 .update_memory_with_metadata(
@@ -237,9 +292,16 @@ impl WriteMemoryTool {
                     &dup.source,
                 )
                 .await;
+            if matches!(updated, Ok(true)) {
+                let _ = self
+                    .memory_backend
+                    .annotate_memory(dup.id, provenance, false)
+                    .await;
+            }
             return matches!(updated, Ok(true)).then_some((dup.id, true));
         }
-        self.memory_backend
+        let id = self
+            .memory_backend
             .insert_memory_with_metadata(
                 chat_id,
                 normalized,
@@ -248,8 +310,12 @@ impl WriteMemoryTool {
                 WRITE_MEMORY_CONFIDENCE,
             )
             .await
-            .ok()
-            .map(|id| (id, false))
+            .ok()?;
+        let _ = self
+            .memory_backend
+            .annotate_memory(id, provenance, true)
+            .await;
+        Some((id, false))
     }
 }
 
@@ -283,6 +349,10 @@ impl Tool for WriteMemoryTool {
                     "ttl_days": {
                         "type": "number",
                         "description": "Optional. If set, the structured memory row is auto-pruned after this many days. Use for time-bounded facts; omit for durable knowledge."
+                    },
+                    "shared": {
+                        "type": "boolean",
+                        "description": "Optional, chat scope in group chats: true when the fact is about the group as a whole (visible to every member). By default a chat memory belongs to the person you are answering and is only recalled for them."
                     }
                 }),
                 &["scope", "content"],
@@ -347,14 +417,40 @@ impl Tool for WriteMemoryTool {
             }
         }
 
+        let chat_wide = input
+            .get("shared")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let turn = memory_chat_id.map(|chat_id| current_memory_turn(&self.db, chat_id));
+        let provenance = match (&turn, memory_chat_id) {
+            (Some(turn), Some(_)) => {
+                turn.provenance(format!("write_memory tool call ({scope} scope)"), chat_wide)
+            }
+            _ => MemoryProvenance {
+                origin_detail: Some(format!("write_memory tool call ({scope} scope)")),
+                ..Default::default()
+            },
+        };
         let write_content = if scope == "chat" {
             let chat_id = memory_chat_id.unwrap_or_default();
-            let sender = latest_sender_for_chat(&self.db, chat_id);
             let existing = std::fs::read_to_string(&path).unwrap_or_default();
-            if let Some(sender) = sender {
-                upsert_chat_person_memory(&existing, &sender, content)
-            } else {
-                content.to_string()
+            match turn.as_ref() {
+                // Shared chat: a person's section is keyed by their stable
+                // sender id (display names can be copied); without one, or
+                // for a fact about the group, the shared section.
+                Some(t) if t.shared => match (chat_wide, t.sender.as_deref()) {
+                    (false, Some(key)) => {
+                        let name = t.sender_name.as_deref().unwrap_or("member");
+                        upsert_chat_person_memory(&existing, &format!("{name} [{key}]"), content)
+                    }
+                    _ => upsert_chat_shared_memory(&existing, content),
+                },
+                _ => match t_sender_name(turn.as_ref())
+                    .or_else(|| latest_sender_for_chat(&self.db, chat_id))
+                {
+                    Some(sender) => upsert_chat_person_memory(&existing, &sender, content),
+                    None => content.to_string(),
+                },
             }
         } else {
             content.to_string()
@@ -372,8 +468,9 @@ impl Tool for WriteMemoryTool {
                         memory_quality::normalize_memory_content(&memory_content, 180)
                     {
                         if memory_quality::memory_quality_ok(&normalized) {
-                            if let Some((memory_id, refreshed)) =
-                                self.upsert_memory_row(memory_chat_id, &normalized).await
+                            if let Some((memory_id, refreshed)) = self
+                                .upsert_memory_row(memory_chat_id, &normalized, &provenance)
+                                .await
                             {
                                 let expires_at = ttl_days.map(|days| {
                                     let secs = (days * 86_400.0) as i64;
@@ -406,6 +503,17 @@ impl Tool for WriteMemoryTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_section_is_replaced_in_place() {
+        let text = "## Person: alice\nlikes tea\n## Shared\nold\n## Person: bob\nlikes coffee\n";
+        let out = upsert_chat_shared_memory(text, "dinner on Sunday");
+        assert!(out.contains("## Shared\ndinner on Sunday\n## Person: bob"));
+        assert!(!out.contains("old"));
+        assert!(out.contains("likes tea"));
+        let fresh = upsert_chat_shared_memory("## Person: alice\nx\n", "y");
+        assert!(fresh.ends_with("## Shared\ny\n"));
+    }
     use serde_json::json;
     use std::sync::Arc;
 
@@ -435,6 +543,31 @@ mod tests {
             timestamp: chrono::Utc::now().to_rfc3339(),
         };
         db.store_message(&msg).unwrap();
+    }
+
+    /// A message stored the way the channel pipeline stores it, with the
+    /// sender's stable id.
+    fn store_user_message_with_id(
+        db: &Database,
+        chat_id: i64,
+        channel: &str,
+        sender_name: &str,
+        sender_id: &str,
+        content: &str,
+    ) {
+        let id = format!("{}-{}", sender_name, uuid::Uuid::new_v4());
+        db.store_message(&StoredMessage {
+            id: id.clone(),
+            chat_id,
+            sender_name: sender_name.to_string(),
+            content: content.to_string(),
+            is_from_bot: false,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+        })
+        .unwrap();
+        let key = crate::engine::internal::storage::db::stable_sender_key(channel, Some(sender_id))
+            .unwrap();
+        db.record_message_sender(chat_id, &id, &key).unwrap();
     }
 
     fn live_rows(
@@ -631,34 +764,44 @@ mod tests {
     async fn test_write_memory_chat_upserts_per_sender() {
         let dir = test_dir();
         let db = test_db(&dir);
-        db.resolve_or_create_chat_id("web", "42", Some("web-42"), "web")
+        let chat = db
+            .resolve_or_create_chat_id("telegram", "42", Some("group-42"), "group")
             .unwrap();
         let tool =
             WriteMemoryTool::new(dir.to_str().unwrap(), db.clone(), test_backend(db.clone()));
 
-        store_user_message(&db, 42, "alice", "remember profile");
+        store_user_message_with_id(&db, chat, "telegram", "alice", "11", "remember profile");
         let r1 = tool
-            .execute(json!({"scope": "chat", "chat_id": 42, "content": "昵称: 老板"}))
+            .execute(json!({"scope": "chat", "chat_id": chat, "content": "昵称: 老板"}))
             .await;
         assert!(!r1.is_error, "{}", r1.content);
 
-        store_user_message(&db, 42, "bob", "remember profile");
+        store_user_message_with_id(&db, chat, "telegram", "bob", "22", "remember profile");
         let r2 = tool
-            .execute(json!({"scope": "chat", "chat_id": 42, "content": "昵称: Bob哥"}))
+            .execute(json!({"scope": "chat", "chat_id": chat, "content": "昵称: Bob哥"}))
             .await;
         assert!(!r2.is_error, "{}", r2.content);
 
-        store_user_message(&db, 42, "alice", "update profile");
+        // alice renamed: her section (keyed by her id) is updated in place.
+        store_user_message_with_id(&db, chat, "telegram", "Ally", "11", "update profile");
         let r3 = tool
-            .execute(json!({"scope": "chat", "chat_id": 42, "content": "昵称: 大老板"}))
+            .execute(json!({"scope": "chat", "chat_id": chat, "content": "昵称: 大老板"}))
             .await;
         assert!(!r3.is_error, "{}", r3.content);
 
-        let content =
-            std::fs::read_to_string(dir.join("groups").join("web").join("42").join("AGENTS.md"))
-                .unwrap();
-        assert!(content.contains("## Person: alice"));
-        assert!(content.contains("## Person: bob"));
+        let content = std::fs::read_to_string(
+            dir.join("groups")
+                .join("telegram")
+                .join(chat.to_string())
+                .join("AGENTS.md"),
+        )
+        .unwrap();
+        assert!(content.contains("[telegram:11]"), "{content}");
+        assert!(
+            content.contains("## Person: bob [telegram:22]"),
+            "{content}"
+        );
+        assert_eq!(content.matches("[telegram:11]").count(), 1, "{content}");
         assert!(content.contains("昵称: 大老板"));
         assert!(content.contains("昵称: Bob哥"));
         assert!(!content.contains("昵称: 老板"));

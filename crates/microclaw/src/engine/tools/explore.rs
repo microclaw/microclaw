@@ -249,6 +249,8 @@ impl Tool for ExploreTool {
             principal: "subagent:explore".into(),
             control_chat_ids: Vec::new(),
             env_files: Vec::new(),
+            sender_id: parent.as_ref().and_then(|a| a.sender_id.clone()),
+            restricted: parent.as_ref().is_some_and(|a| a.restricted),
         };
         match run_explore(&self.config, self.db.clone(), &auth, task, agent.as_ref()).await {
             Ok(report) => ToolResult::success(report),

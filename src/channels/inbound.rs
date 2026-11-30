@@ -30,7 +30,8 @@ use crate::channels::startup_guard::{
     should_drop_pre_start_message, should_drop_recent_duplicate_message,
 };
 use crate::chat_commands::{
-    handle_chat_command, is_slash_command, maybe_handle_plugin_command, unknown_command_response,
+    handle_chat_command_from, is_slash_command, maybe_handle_plugin_command,
+    unknown_command_response,
 };
 use crate::chat_turn_queue::PendingMessage;
 use crate::runtime::AppState;
@@ -41,6 +42,49 @@ use microclaw::engine::channel_adapter::{
     OutboundContext,
 };
 use microclaw::engine::storage::db::{call_blocking, StoredMessage};
+use microclaw::engine::turn_scope::{TurnActor, TurnScope};
+
+/// Senders of messages queued behind a running turn, per chat: the rerun
+/// that answers them acts for the last sender, and as a non-operator when
+/// any of them is one (`operators`).
+static QUEUED_SENDERS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<(String, i64), TurnActor>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+fn note_queued_sender(channel: &str, chat_id: i64, actor: &TurnActor) {
+    let mut map = QUEUED_SENDERS.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = map
+        .entry((channel.to_string(), chat_id))
+        .or_insert_with(|| TurnActor::operator(None));
+    entry.sender_id = actor.sender_id.clone();
+    entry.operator = entry.operator && actor.operator;
+}
+
+fn take_queued_actor(channel: &str, chat_id: i64) -> Option<TurnActor> {
+    QUEUED_SENDERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&(channel.to_string(), chat_id))
+}
+
+/// Append the usage footer to a reply so that it stays in the last chunk
+/// when the channel splits long replies (`max_text_len`).
+fn with_usage_footer(reply: &str, footer: &str, max_text_len: Option<usize>) -> String {
+    let full = microclaw::engine::budget::append_footer(reply, footer);
+    let Some(max) = max_text_len else {
+        return full;
+    };
+    let chunks = microclaw::protocol::text::split_text(reply.trim_end(), max);
+    let last = chunks.last().map(String::len).unwrap_or(0);
+    let tail = full.len() - reply.trim_end().len();
+    if last + tail <= max {
+        full
+    } else {
+        // The last chunk is full: keep the footer on one line right after
+        // it rather than on a blank-line-separated chunk of its own.
+        format!("{}\n— {footer}", reply.trim_end())
+    }
+}
 
 /// Seconds between typing-indicator refreshes while a turn runs.
 const TYPING_REFRESH_SECS: u64 = 4;
@@ -312,6 +356,17 @@ impl Outbound {
         }
     }
 
+    /// Where the answer to a message goes. In a group it quotes the message it
+    /// answers, so people can tell which question it belongs to; in a private
+    /// chat that quote only repeats what the person just wrote, so it is left out.
+    fn answering(&self, kind: ConversationKind, message_id: Option<&str>) -> OutboundContext {
+        if kind == ConversationKind::Private {
+            self.in_thread()
+        } else {
+            self.replying_to(message_id)
+        }
+    }
+
     fn replying_to(&self, message_id: Option<&str>) -> OutboundContext {
         OutboundContext {
             thread: self.thread.clone(),
@@ -347,11 +402,19 @@ async fn deliver_final_reply(
     bot_username: &str,
     response: String,
     ctx: &OutboundContext,
+    footer: Option<&str>,
 ) -> bool {
     let delivery_id = format!("delivery-{}", uuid::Uuid::new_v4());
+    // The footer is shown, never stored: the model must not read it back.
+    let shown = match footer {
+        Some(footer) => {
+            with_usage_footer(&response, footer, out.adapter.capabilities().max_text_len)
+        }
+        None => response.clone(),
+    };
     match out
         .adapter
-        .send_reply_tracked(&out.external_chat_id, &response, ctx, &delivery_id)
+        .send_reply_tracked(&out.external_chat_id, &shown, ctx, &delivery_id)
         .await
     {
         Ok(()) => {
@@ -605,12 +668,13 @@ pub async fn process_inbound(state: Arc<AppState>, mut msg: InboundMessage) -> I
         let Some(chat_id) = resolve_chat(&state, &msg).await else {
             return InboundOutcome::Unroutable;
         };
-        let reply = match handle_chat_command(
+        let reply = match handle_chat_command_from(
             &state,
             chat_id,
             &msg.channel,
             &msg.text,
             msg.sender_id.as_deref(),
+            Some(&msg.sender_name),
         )
         .await
         {
@@ -672,9 +736,18 @@ pub async fn process_inbound(state: Arc<AppState>, mut msg: InboundMessage) -> I
         timestamp: chrono::Utc::now().to_rfc3339(),
     };
     let stored_id = stored.id.clone();
-    let inserted = call_blocking(state.db.clone(), move |db| db.store_message_if_new(&stored))
-        .await
-        .unwrap_or(false);
+    // The stable sender id owns this member's memories in a shared chat.
+    let sender_key =
+        microclaw::engine::storage::db::stable_sender_key(&msg.channel, msg.sender_id.as_deref());
+    let inserted = call_blocking(state.db.clone(), move |db| {
+        let inserted = db.store_message_if_new(&stored)?;
+        if let (true, Some(key)) = (inserted, sender_key.as_deref()) {
+            db.record_message_sender(stored.chat_id, &stored.id, key)?;
+        }
+        Ok::<_, microclaw::protocol::error::MicroClawError>(inserted)
+    })
+    .await
+    .unwrap_or(false);
     if !inserted {
         info!(
             "{}: skipping duplicate message chat_id={chat_id} message_id={}",
@@ -697,7 +770,7 @@ pub async fn process_inbound(state: Arc<AppState>, mut msg: InboundMessage) -> I
     } else {
         msg.bot_username.clone()
     };
-    let reply_ctx = out.replying_to(Some(&msg.message_id));
+    let reply_ctx = out.answering(msg.chat_kind, Some(&msg.message_id));
 
     // 6. A chat focused on a sub-agent run forwards the message to that run.
     if state.config.subagents.thread_bound_routing_enabled {
@@ -719,6 +792,10 @@ pub async fn process_inbound(state: Arc<AppState>, mut msg: InboundMessage) -> I
                 principal: format!("channel:{}", base_channel(&msg.channel)),
                 control_chat_ids: state.config.control_chat_ids.clone(),
                 env_files: Vec::new(),
+                sender_id: msg.sender_id.clone(),
+                restricted: !state
+                    .config
+                    .is_operator(&msg.channel, msg.sender_id.as_deref()),
             };
             let routed = state
                 .tools
@@ -753,6 +830,7 @@ pub async fn process_inbound(state: Arc<AppState>, mut msg: InboundMessage) -> I
 
     // 7. One turn per chat: start it, or queue the message behind the
     //    running one (it is already stored, so the rerun picks it up).
+    let actor = TurnActor::for_sender(&state.config, &msg.channel, msg.sender_id.as_deref());
     let turn_guard = match state
         .chat_turn_queue
         .try_start_or_enqueue(
@@ -773,6 +851,7 @@ pub async fn process_inbound(state: Arc<AppState>, mut msg: InboundMessage) -> I
                 "{}: message queued (chat busy): chat_id={chat_id}, message_id={}",
                 msg.channel, msg.message_id
             );
+            note_queued_sender(&msg.channel, chat_id, &actor);
             return InboundOutcome::Queued;
         }
     };
@@ -795,6 +874,7 @@ pub async fn process_inbound(state: Arc<AppState>, mut msg: InboundMessage) -> I
             .first()
             .map(|img| (img.base64.clone(), img.media_type.clone())),
         voice: msg.voice,
+        actor,
     };
     let outcome = run_turn_and_deliver(&state, &out, caps, &turn, Some(turn_guard)).await;
 
@@ -814,6 +894,8 @@ struct TurnRequest {
     image: Option<(String, String)>,
     /// The message was a voice message: answer with speech as well.
     voice: bool,
+    /// The sender the turn acts for (per-sender tool policy, audit).
+    actor: TurnActor,
 }
 
 /// Run one agent turn for a chat and deliver what it produced: typing
@@ -829,6 +911,22 @@ async fn run_turn_and_deliver(
     turn_guard: Option<crate::chat_turn_queue::TurnGuard>,
 ) -> InboundOutcome {
     let chat_id = turn.chat_id;
+    // Hold the chat's turn lock before opening the turn scope, so the scope
+    // can only belong to this turn.
+    let turn_guard = match turn_guard {
+        Some(guard) => Some(guard),
+        None => state.chat_turn_queue.acquire(&out.channel, chat_id).await,
+    };
+    let usage_watermark = microclaw::engine::budget::usage_watermark(state.db.clone()).await;
+    let _scope = microclaw::engine::turn_scope::enter(
+        &out.channel,
+        chat_id,
+        TurnScope {
+            actor: turn.actor.clone(),
+            usage_watermark,
+            ..Default::default()
+        },
+    );
     // Typing indicator for as long as the turn runs.
     let typing = caps.typing_indicator.then(|| {
         let out = out.clone();
@@ -879,16 +977,30 @@ async fn run_turn_and_deliver(
     let outcome = match result {
         Ok(response) => {
             let response_for_voice = response.clone();
+            // Usage footer (`usage_footer`): every model call of this turn.
+            let footer = microclaw::engine::budget::turn_footer(
+                &state.config,
+                state.db.clone(),
+                &out.channel,
+                chat_id,
+                usage_watermark,
+            )
+            .await
+            .map(|(line, _)| line);
 
             // Final reply. A channel with native streaming consumes the
             //     replayed events itself.
             let mut streamed = false;
             if !response.is_empty() {
+                let shown = match footer.as_deref() {
+                    Some(footer) => with_usage_footer(&response, footer, caps.max_text_len),
+                    None => response.clone(),
+                };
                 match out
                     .adapter
                     .send_reply_streaming(
                         &out.external_chat_id,
-                        &response,
+                        &shown,
                         &turn.reply_ctx,
                         &mut tap.replay_rx,
                     )
@@ -927,6 +1039,7 @@ async fn run_turn_and_deliver(
                     &turn.bot_username,
                     response,
                     &turn.reply_ctx,
+                    footer.as_deref(),
                 )
                 .await
                 {
@@ -1032,9 +1145,11 @@ fn spawn_rerun_for_pending(
                 chat_id,
                 chat_kind: first.chat_kind,
                 bot_username: first.bot_username.clone(),
-                reply_ctx: out.replying_to(Some(&last.message_id)),
+                reply_ctx: out.answering(first.chat_kind, Some(&last.message_id)),
                 image: None,
                 voice: false,
+                actor: take_queued_actor(&out.channel, chat_id)
+                    .unwrap_or_else(|| first.actor.clone()),
             };
             run_turn_and_deliver(&state, &out, caps, &turn, None).await;
         }
@@ -1048,6 +1163,9 @@ pub struct ButtonTap {
     /// The button id exactly as sent in `ChannelButton::id`.
     pub button_id: String,
     pub clicker_name: String,
+    /// Platform id of the person who tapped (the same id the adapter puts
+    /// in `InboundMessage::sender_id`). Only an operator may approve.
+    pub clicker_id: Option<String>,
     pub handle: ButtonTapHandle,
     pub thread: Option<String>,
     pub bot_username: String,
@@ -1074,6 +1192,22 @@ pub async fn process_button_tap(state: Arc<AppState>, tap: ButtonTap) -> bool {
     };
 
     let lang = state.config.user_message_language;
+    // Only an operator may answer an approval (`operators`).
+    let actor = TurnActor::for_sender(&state.config, &tap.channel, tap.clicker_id.as_deref());
+    if !actor.operator {
+        info!(
+            "{}: approval button tap by non-operator {:?} ignored",
+            tap.channel, tap.clicker_id
+        );
+        if let Err(e) = out
+            .adapter
+            .answer_button(&tap.handle, crate::messages::operator_only_approval(lang))
+            .await
+        {
+            warn!("{}: approval ack failed: {e}", tap.channel);
+        }
+        return true;
+    }
     let labels = crate::messages::approval_button_labels(lang);
     let ack = crate::messages::approval_choice_ack(lang, &labels[choice - 1]);
     if let Err(e) = out.adapter.answer_button(&tap.handle, &ack).await {
@@ -1088,7 +1222,16 @@ pub async fn process_button_tap(state: Arc<AppState>, tap: ButtonTap) -> bool {
         is_from_bot: false,
         timestamp: chrono::Utc::now().to_rfc3339(),
     };
-    let _ = call_blocking(state.db.clone(), move |db| db.store_message(&stored)).await;
+    let tap_key =
+        microclaw::engine::storage::db::stable_sender_key(&tap.channel, tap.clicker_id.as_deref());
+    let _ = call_blocking(state.db.clone(), move |db| {
+        db.store_message(&stored)?;
+        if let Some(key) = tap_key.as_deref() {
+            db.record_message_sender(stored.chat_id, &stored.id, key)?;
+        }
+        Ok::<_, microclaw::protocol::error::MicroClawError>(())
+    })
+    .await;
 
     let bot_username = if tap.bot_username.trim().is_empty() {
         state.config.bot_username_for_channel(&tap.channel)
@@ -1098,6 +1241,17 @@ pub async fn process_button_tap(state: Arc<AppState>, tap: ButtonTap) -> bool {
 
     // The engine consumes the pending-approval marker and reads the stored
     // reply.
+    let turn_guard = state.chat_turn_queue.acquire(&tap.channel, chat_id).await;
+    let usage_watermark = microclaw::engine::budget::usage_watermark(state.db.clone()).await;
+    let _scope = microclaw::engine::turn_scope::enter(
+        &tap.channel,
+        chat_id,
+        TurnScope {
+            actor,
+            usage_watermark,
+            ..Default::default()
+        },
+    );
     let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
     let mut event_tap = EventTap::spawn(event_rx, None);
     let result = process_with_agent_with_events_guarded(
@@ -1110,7 +1264,7 @@ pub async fn process_button_tap(state: Arc<AppState>, tap: ButtonTap) -> bool {
         None,
         None,
         Some(&event_tx),
-        None,
+        turn_guard,
     )
     .await;
     drop(event_tx);
@@ -1120,6 +1274,15 @@ pub async fn process_button_tap(state: Arc<AppState>, tap: ButtonTap) -> bool {
     match result {
         Ok(response) => {
             if !tap_result.used_send_message_tool && !response.is_empty() {
+                let footer = microclaw::engine::budget::turn_footer(
+                    &state.config,
+                    state.db.clone(),
+                    &tap.channel,
+                    chat_id,
+                    usage_watermark,
+                )
+                .await
+                .map(|(line, _)| line);
                 deliver_final_reply(
                     &state,
                     &out,
@@ -1127,6 +1290,7 @@ pub async fn process_button_tap(state: Arc<AppState>, tap: ButtonTap) -> bool {
                     &bot_username,
                     response,
                     &out.in_thread(),
+                    footer.as_deref(),
                 )
                 .await;
             }

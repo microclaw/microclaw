@@ -3033,6 +3033,7 @@ async fn handle_feishu_event(
             ButtonTap {
                 channel: runtime.channel_name.clone(),
                 button_id: action.button_id,
+                clicker_id: Some(action.operator_open_id.clone()),
                 clicker_name: action.operator_open_id,
                 handle: ButtonTapHandle {
                     external_chat_id: action.open_chat_id,

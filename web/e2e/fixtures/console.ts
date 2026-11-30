@@ -48,10 +48,16 @@ export async function send(page: Page, text: string): Promise<void> {
 }
 
 export async function skipPasswordPrompt(page: Page): Promise<void> {
+  // The prompt shows once per browser: after "Skip for now" the console
+  // remembers it, so a later reload or sign-in in the same test goes straight
+  // to the app. Wait for whichever appears first.
   const prompt = page.getByRole('dialog', { name: 'Change the default password' })
-  await expect(prompt).toBeVisible()
-  await prompt.getByRole('button', { name: 'Skip for now' }).click()
-  await expect(prompt).toBeHidden()
+  const nav = page.getByRole('navigation', { name: 'Pages' })
+  await expect(prompt.or(nav).first()).toBeVisible()
+  if (await prompt.isVisible()) {
+    await prompt.getByRole('button', { name: 'Skip for now' }).click()
+    await expect(prompt).toBeHidden()
+  }
 }
 
 export async function openPage(page: Page, name: (typeof PAGES)[number]['name']): Promise<void> {

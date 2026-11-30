@@ -1191,6 +1191,7 @@ async fn handle_callback_query(
             channel: ctx.channel_name.clone(),
             button_id,
             clicker_name,
+            clicker_id: Some(q.from.id.0.to_string()),
             handle: ButtonTapHandle {
                 external_chat_id: m.chat().id.0.to_string(),
                 message_id: Some(m.id().0.to_string()),
@@ -1327,9 +1328,34 @@ fn split_response_text(text: &str) -> Vec<String> {
 }
 
 fn should_prefer_plain_text(text: &str) -> bool {
-    // Telegram MarkdownV2 is especially fragile around fenced code blocks that get split
-    // across messages. Prefer plain text for those payloads to preserve delivery.
-    text.contains("```")
+    // A chunk whose code fences do not pair up (a long reply split inside a code
+    // block) cannot be rendered as MarkdownV2; send it as plain text instead.
+    !text
+        .split(char::from(10))
+        .filter(|line| line.trim_start().starts_with("```"))
+        .count()
+        .is_multiple_of(2)
+}
+
+/// Escape the two characters MarkdownV2 reserves inside `pre` and `code` entities.
+fn escape_markdown_v2_code(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch == '\\' || ch == '`' {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
+}
+
+/// Plain-text form of a reply: code fence lines are dropped so they never show
+/// up literally, the code itself is kept.
+fn strip_code_fences(text: &str) -> String {
+    text.split(char::from(10))
+        .filter(|line| !line.trim_start().starts_with("```"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn escape_markdown_v2(text: &str) -> String {
@@ -1423,13 +1449,26 @@ fn render_markdown_v2_safe(text: &str) -> String {
         let is_fence = trimmed.starts_with("```");
 
         if is_fence {
+            if in_fenced_code {
+                out.push_str("```");
+            } else {
+                // Keep a language tag only when it is a plain identifier.
+                let lang = trimmed.trim_start_matches('`').trim();
+                out.push_str("```");
+                if !lang.is_empty()
+                    && lang
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '+' || c == '-')
+                {
+                    out.push_str(lang);
+                }
+            }
             in_fenced_code = !in_fenced_code;
-            out.push_str(line);
             continue;
         }
 
         if in_fenced_code {
-            out.push_str(line);
+            out.push_str(&escape_markdown_v2_code(line));
             continue;
         }
 
@@ -1659,7 +1698,7 @@ async fn send_telegram_markdown_or_plain(
     reply_to_message_id: Option<MessageId>,
 ) -> bool {
     if should_prefer_plain_text(text) {
-        let mut plain_req = bot.send_message(chat_id, text);
+        let mut plain_req = bot.send_message(chat_id, strip_code_fences(text));
         if let Some(tid) = message_thread_id {
             plain_req = plain_req.message_thread_id(tid);
         }
@@ -1689,7 +1728,7 @@ async fn send_telegram_markdown_or_plain(
 
     if let Err(err) = req.await {
         warn!("Telegram MarkdownV2 send failed, falling back to plain text: {err}");
-        let mut plain_req = bot.send_message(chat_id, text);
+        let mut plain_req = bot.send_message(chat_id, strip_code_fences(text));
         if let Some(tid) = message_thread_id {
             plain_req = plain_req.message_thread_id(tid);
         }
@@ -2075,9 +2114,38 @@ mod tests {
     }
 
     #[test]
-    fn test_should_prefer_plain_text_for_fenced_code_blocks() {
+    fn test_balanced_fenced_code_renders_as_markdown() {
         let input = "Here is JSON:\n```json\n{\"ok\":true}\n```";
+        assert!(!should_prefer_plain_text(input));
+        assert_eq!(
+            render_markdown_v2_safe(input),
+            "Here is JSON:\n```json\n{\"ok\":true}\n```"
+        );
+    }
+
+    #[test]
+    fn test_unbalanced_fences_fall_back_to_plain_text_without_markers() {
+        let input = "```bash\nls ~ | head -3";
         assert!(should_prefer_plain_text(input));
+        assert_eq!(strip_code_fences(input), "ls ~ | head -3");
+    }
+
+    #[test]
+    fn test_code_block_escapes_backslash_and_backtick() {
+        let input = "```\necho `date` \\n\n```";
+        assert_eq!(
+            render_markdown_v2_safe(input),
+            "```\necho \\`date\\` \\\\n\n```"
+        );
+    }
+
+    #[test]
+    fn test_approval_prompt_renders_its_command_as_a_code_block() {
+        let prompt = "High-risk tool 'bash' is waiting for your confirmation.\n\n```\nls ~ | head -3\n```\n\n1. Approve once";
+        assert!(!should_prefer_plain_text(prompt));
+        let rendered = render_markdown_v2_safe(prompt);
+        assert!(rendered.contains("```\nls ~ | head -3\n```"), "{rendered}");
+        assert!(rendered.contains("confirmation\\."), "{rendered}");
     }
 
     #[test]

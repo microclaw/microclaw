@@ -121,6 +121,19 @@ impl MemoryManager {
     }
 
     pub fn build_memory_context(&self, channel: &str, chat_id: i64) -> String {
+        self.build_memory_context_for(channel, chat_id, None)
+    }
+
+    /// Like [`Self::build_memory_context`], but in a shared chat
+    /// (`person = Some(sender)`) the chat AGENTS.md keeps only its general
+    /// part and the `## Person:` section of the member being answered:
+    /// another member's section is never shown to the model.
+    pub fn build_memory_context_for(
+        &self,
+        channel: &str,
+        chat_id: i64,
+        person: Option<Option<&str>>,
+    ) -> String {
         let mut context = String::new();
 
         if let Some(global) = self.read_global_memory() {
@@ -140,6 +153,10 @@ impl MemoryManager {
         }
 
         if let Some(chat) = self.read_chat_memory(channel, chat_id) {
+            let chat = match person {
+                Some(sender) => filter_person_sections(&chat, sender),
+                None => chat,
+            };
             if !chat.trim().is_empty() {
                 context.push_str("<chat_memory>\n");
                 context.push_str(&chat);
@@ -156,9 +173,54 @@ impl MemoryManager {
     }
 }
 
+/// Keep the general part of a chat AGENTS.md and only the
+/// `## Person: <name> [<key>]` section of the member with stable sender key
+/// `keep` (none when `keep` is `None`). Sections without a key (written by
+/// older versions under a display name, which anyone can copy) are never
+/// shown in a shared chat.
+pub fn filter_person_sections(text: &str, keep: Option<&str>) -> String {
+    let keep = keep.map(str::trim).filter(|k| !k.is_empty());
+    let mut out = String::new();
+    let mut in_other_person = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if let Some(header) = trimmed.strip_prefix("## Person:") {
+            let header = header.trim();
+            let key = header
+                .strip_suffix(']')
+                .and_then(|h| h.rsplit_once('['))
+                .map(|(_, key)| key.trim());
+            in_other_person = keep.is_none() || key != keep;
+        } else if trimmed.starts_with("## ") || trimmed.starts_with("# ") {
+            in_other_person = false;
+        }
+        if !in_other_person {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn person_sections_of_other_members_are_left_out() {
+        let text = "Team notes\n## Person: alice [tg:1]\nvegetarian\n## Person: bob [tg:2]\nallergic to nuts\n## Person: bob\nlegacy name-only\n## Shared\nstandup at 10\n";
+        let for_bob = filter_person_sections(text, Some("tg:2"));
+        assert!(!for_bob.contains("legacy name-only"));
+        // Another member who renamed to "alice" has a different key.
+        assert!(!filter_person_sections(text, Some("tg:9")).contains("vegetarian"));
+        assert!(for_bob.contains("allergic to nuts"));
+        assert!(for_bob.contains("standup at 10"));
+        assert!(for_bob.contains("Team notes"));
+        assert!(!for_bob.contains("vegetarian"));
+        let for_nobody = filter_person_sections(text, None);
+        assert!(!for_nobody.contains("vegetarian") && !for_nobody.contains("nuts"));
+        assert!(for_nobody.contains("standup at 10"));
+    }
 
     fn test_memory_manager() -> (MemoryManager, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("microclaw_mem_test_{}", uuid::Uuid::new_v4()));

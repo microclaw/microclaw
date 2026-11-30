@@ -66,6 +66,24 @@ export const paths = {
 
   // --- usage ----------------------------------------------------------------
   usage: (sessionKey: string) => `${API_PREFIX}/usage${q({ session_key: sessionKey })}`,
+  usageSummary: (sessionKey?: string) => `${API_PREFIX}/usage/summary${q({ session_key: sessionKey })}`,
+
+  // --- audit ----------------------------------------------------------------
+  auditToolCalls: (filter: { sender?: string; tool?: string; outcome?: string; before_id?: number; limit?: number } = {}) =>
+    `${API_PREFIX}/audit/tool-calls${q(filter)}`,
+
+  // --- memory -----------------------------------------------------------------
+  memories: (params: { q?: string; category?: string; include_archived?: boolean; limit?: number; offset?: number } = {}) =>
+    `${API_PREFIX}/memory${q({
+      q: params.q,
+      category: params.category,
+      include_archived: params.include_archived ? 'true' : undefined,
+      limit: params.limit,
+      offset: params.offset,
+    })}`,
+  memory: (id: number) => `${API_PREFIX}/memory/${seg(id)}`,
+  memoryCompactions: (limit = 10) => `${API_PREFIX}/memory/compactions${q({ limit })}`,
+  memoryCompaction: (id: number) => `${API_PREFIX}/memory/compactions/${seg(id)}`,
 } as const
 
 // Static assets served next to the bundle (not part of the versioned API).

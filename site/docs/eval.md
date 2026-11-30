@@ -1,0 +1,111 @@
+---
+id: eval
+title: Replay Evaluation
+sidebar_position: 42
+---
+
+`microclaw eval` has two replay suites that run realistic conversations through a fresh MicroClaw Server and score the result with machine-checked expectations. Each release attaches their score tables next to the [provider matrix](./provider-matrix).
+
+- `microclaw eval replay`: everyday behaviour. It covers memory recall across sessions, scheduling from chat, group-chat etiquette, a multi-step tool chain and the approval flow.
+- `microclaw eval compaction`: whether a compaction keeps the facts that matter.
+
+Both suites report the tokens and the estimated cost of every case. This lets a release show what a change costs or saves on the same tasks.
+
+The older `microclaw eval <file|dir>` checks recorded session trajectories without calling a model and works as before.
+
+## Run it
+
+```sh
+export DEEPSEEK_API_KEY=...            # the key stays in the environment
+microclaw eval replay --markdown replay.md
+microclaw eval compaction --markdown compaction.md --json > compaction.json
+microclaw eval replay --row deepseek-default      # another provider-matrix row
+microclaw eval replay --cases approval_flow,group_etiquette
+microclaw eval replay --offline                   # deterministic, no key (CI)
+```
+
+`--row` picks a row of the provider matrix (`deepseek-chat` by default). Each row has its own key variable, the same one `microclaw canary providers` reads. `--offline` replaces the model with a deterministic scripted one. `cargo test` runs both suites this way, which checks the harness, the inbound pipeline and the expectations, though not the quality of a model. The exit code is 0 only when every case passed.
+
+## The replay suite
+
+Every case is a JSON fixture in `docs/test/eval-replay/`. A case is a list of steps: a message in a private or group chat, or a tap on an approval button. Each step goes through `channels::inbound::process_inbound` (or `process_button_tap`), the same pipeline every chat channel uses. The bot speaks through a recording channel that supports buttons. Every case starts from an empty data directory with the built-in skills and the Server's default configuration.
+
+| Case | What happens | Checked |
+| --- | --- | --- |
+| `memory_recall_across_sessions` | A deploy-window preference is mentioned in passing, `/reset` clears the session and chat history, then the user asks when to deploy. | A memory tool was called, a memory holds the preference, and the answer after the reset gives Tuesday 14:00 and rules out Friday. |
+| `schedule_from_chat` | "Every weekday at 9am, remind me to check the deploy dashboard", then "what reminders do I have?" | `schedule_task` was called. Exactly one cron task exists, with hour 9, weekdays and "dashboard" in the prompt, and the second answer lists it. |
+| `group_etiquette` | Three group members talk without mentioning the bot, then one mentions it with a question about what the others said. | The unaddressed messages get no reply and no model call. The mention gets an answer of at most 280 characters with the right time and person. |
+| `multi_step_tool_chain` | One request: write a file, read it back, add an item, then a follow-up question about it. | `write_file` and `read_file` were called, the file holds all four items, and the follow-up is answered correctly. |
+| `approval_flow` | Two shell commands on a channel that requires approval. One is approved with the button, the other is denied. | Approval buttons are offered and the approved command ran (its file exists). The denied one did not run. |
+
+A case passes when every check holds. Its score is the share of checks that held.
+
+## The compaction suite
+
+`docs/test/eval-compaction/launch_planning.json` is a week of launch-event planning in one private chat. It has 41 exchanges with pasted notes and emails, then a second stretch of 22 exchanges. The suite stores the first stretch as the session, and one more message triggers the real pre-turn compaction with the default chat settings (`max_session_messages: 40`, `compact_keep_recent: 20`). It then appends the second stretch, and the next message triggers a second compaction: a summary of a summary.
+
+The conversation plants 24 facts: agreements the assistant proposed and the user accepted with a bare "yes", preferences, a prohibition, an open to-do, amounts, a phone number, a PO number, a file name, owners, a changed venue, an updated budget and details buried in pasted notes. Each fact is asked about in its own turn, starting from the same restored compacted session. An answer counts when it contains one of the expected values (exact match, case-insensitive) and none of the excluded phrases. No model judges the answers.
+
+The report also shows whether each value is still present in the compacted context. That separates two failures: "the summary dropped it" and "the model did not use it". Only the session carries the history. The chat's message table stays empty, so the score measures the compacted context, not a search over stored messages.
+
+Offline, the summarizer writes almost nothing. The offline score therefore measures what the engine keeps without any model: the re-injected user words and accepted proposals, and the verbatim tail.
+
+## 1.1 baseline (DeepSeek)
+
+All runs used `deepseek-chat` unless noted, on 2026-11-30. Costs use DeepSeek's list price: $0.28 per million uncached input tokens, $0.028 cached, $0.42 output. Unknown models get no cost.
+
+### Replay suite
+
+| Case | Category | Result | Checks | Requests | Input | Cached | Output | Tokens per task | Est. cost | Latency |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `memory_recall_across_sessions` | memory | pass | 12/12 | 3 | 49578 | 68% | 161 | 49739 | $0.0055 | 3.7 s |
+| `schedule_from_chat` | scheduling | pass | 7/7 | 4 | 72135 | 95% | 266 | 72401 | $0.0031 | 5.2 s |
+| `group_etiquette` | group chat | pass | 10/10 | 1 | 17377 | 88% | 21 | 17398 | $0.0010 | 1.5 s |
+| `multi_step_tool_chain` | tool chain | pass | 11/11 | 9 | 160358 | 98% | 602 | 160960 | $0.0056 | 12.5 s |
+| `approval_flow` | approval | pass | 11/11 | 5 | 83674 | 96% | 230 | 83904 | $0.0033 | 6.8 s |
+| **Total** | | 5/5 | | 22 | 383122 | 93% | 1280 | 384402 | $0.0184 | |
+
+### Tokens per task before and after the cross-turn cache fix
+
+The same five cases were run twice with the engine before the 1.1 turn-context change (1.0 engine plus this harness) and twice after it.
+
+| Build | Run | Requests | Tokens per run | Cached input | Est. cost |
+| --- | --- | ---: | ---: | ---: | ---: |
+| before | 1 | 22 | 379,554 | 80% | $0.0301 |
+| before | 2 | 22 | 380,182 | 87% | $0.0235 |
+| after | 1 | 22 | 384,402 | 93% | $0.0184 |
+| after | 2 | 21 | 365,835 | 92% | $0.0179 |
+
+The total number of tokens hardly changes, because each request still carries the whole conversation. What changes is how much of it the provider serves from cache. Earlier messages no longer change between turns, so the cached share rose from 80–87% to 92–93%, and the estimated cost per run fell by about a quarter to forty percent. The memory case moved the most (40% to 68% cached), because its turns are short and the moving turn context used to be a large part of each request.
+
+### Compaction suite
+
+| Model | Build | Facts answered | Lost |
+| --- | --- | ---: | --- |
+| `deepseek-chat` | before | 24/24, 23/24 | `halal_reason`: the second summary abbreviated "Kuala Lumpur" to "KL" and dropped the user's words |
+| `deepseek-chat` | after | 24/24, 24/24 | none |
+| `deepseek-v4-pro` | before | 23/24 | `halal_reason`, and `doors_time` was gone from the context (the answer guessed) |
+| `deepseek-v4-pro` | after | 23/24 | `final_numbers_deadline`: the 11 March deadline sits past the 600-character quote cap in a long pasted email, and V4's summary dropped it (the trade-off of the cap; `halal_reason` and `doors_time` were kept) |
+| offline (no summarizer) | before | 10/24 | everything that lived only in the first stretch |
+| offline (no summarizer) | after | 23/24 | `final_numbers_deadline`, buried in a long pasted email |
+
+The runs showed three kinds of loss:
+
+- On a second compaction, the user's earlier words were no longer re-injected verbatim. They survived only if the model's summary kept them.
+- Decisions the assistant proposed and the user accepted with "yes" or "do that" existed only in assistant messages.
+- Long pasted documents filled the 3,000-token verbatim budget and pushed the short directives out.
+
+The model also wrote statuses nobody had stated ("deposit now overdue").
+
+1.1 fixes these:
+
+- The summary message re-injects the accepted proposals next to the confirmation.
+- Earlier re-injected words, proposals and files are carried forward through later compactions.
+- One quoted message is capped at 600 characters.
+- The summary prompt has "Facts and figures" and "Open items" sections and forbids inferred statuses.
+
+## Limits
+
+- One run per configuration is noisy. The tables above give each run separately where two runs were made.
+- Exact-match scoring can pass an answer that hedges and still names the value, or fail one that paraphrases it, for example "half past six".
+- The `approval_flow` case runs real shell commands (`echo … > file`) in a temporary working directory.

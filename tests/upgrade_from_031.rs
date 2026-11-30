@@ -201,7 +201,7 @@ fn upgrade_031_data_dir_dry_run_migrate_start_and_roll_back() {
     let (code, out) = run(&install, &["upgrade", "--dry-run"]);
     assert_eq!(code, 1, "action needed:\n{out}");
     for expected in [
-        "database: schema v44 -> v45",
+        "database: schema v44 -> v47",
         "[database-migration]",
         "[config-keys] 3 config key(s) removed or renamed",
         "`timezone` (top level)",
@@ -243,7 +243,7 @@ fn upgrade_031_data_dir_dry_run_migrate_start_and_roll_back() {
     let (code, out) = run(&install, &["upgrade", "--migrate"]);
     assert_eq!(code, 1, "manual items remain:\n{out}");
     assert!(
-        out.contains("Database: migrated schema v44 -> v45"),
+        out.contains("Database: migrated schema v44 -> v47"),
         "{out}"
     );
     assert!(out.contains("Config: version: 1 added"), "{out}");
@@ -253,7 +253,7 @@ fn upgrade_031_data_dir_dry_run_migrate_start_and_roll_back() {
     );
     assert!(out.contains("[removed-channels]"), "{out}");
     assert!(!out.contains("[config-keys]"), "{out}");
-    assert_eq!(schema_version(&install.db), 45);
+    assert_eq!(schema_version(&install.db), 47);
 
     let backups: Vec<PathBuf> = std::fs::read_dir(install.root.join("microclaw.data/backups"))
         .unwrap()
@@ -420,7 +420,7 @@ fn upgrade_031_data_dir_dry_run_migrate_start_and_roll_back() {
     // The restored directory is a 0.31 directory again: same preview.
     let (code, out) = run(&install, &["upgrade", "--dry-run"]);
     assert_eq!(code, 1);
-    assert!(out.contains("database: schema v44 -> v45"), "{out}");
+    assert!(out.contains("database: schema v44 -> v47"), "{out}");
 }
 
 #[test]
@@ -442,7 +442,7 @@ fn starting_on_031_data_takes_a_backup_before_migrating() {
 
     drop(start_server(&install, port));
 
-    assert_eq!(schema_version(&install.db), 45);
+    assert_eq!(schema_version(&install.db), 47);
     let backups: Vec<PathBuf> = std::fs::read_dir(install.root.join("microclaw.data/backups"))
         .unwrap()
         .map(|e| e.unwrap().path())

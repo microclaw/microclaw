@@ -45,6 +45,7 @@ pub mod acp_subagent;
 pub mod agent_engine;
 pub mod alerts;
 pub mod approval_broker;
+pub mod budget;
 pub mod chat_commands;
 pub mod chat_turn_queue;
 pub mod checkpoint;
@@ -64,6 +65,9 @@ pub mod learning_foundry;
 pub mod llm;
 pub mod mcp;
 pub mod memory_backend;
+pub mod memory_commands;
+#[cfg(test)]
+mod memory_scoping_tests;
 pub mod memory_service;
 pub mod messages;
 pub mod mood;
@@ -86,7 +90,9 @@ pub mod tool_gate;
 pub mod tool_guardrails;
 pub mod tools;
 pub mod trust_report;
+pub mod turn_context;
 pub mod turn_recovery;
+pub mod turn_scope;
 pub mod voice;
 
 pub mod channels;

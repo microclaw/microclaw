@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use tracing::{info, warn};
 
-use crate::engine::internal::storage::db::{call_blocking, Database, Memory};
+use crate::engine::internal::storage::db::{
+    call_blocking, Database, Memory, MemoryProvenance, MemoryScope,
+};
 use crate::engine::mcp::{McpManager, McpServer, McpToolInfo};
 use crate::protocol::error::MicroClawError;
 use crate::protocol::text::floor_char_boundary;
@@ -424,6 +426,45 @@ impl MemoryBackend {
             .touch_memory_last_seen(id, confidence_floor)
             .await
     }
+
+    /// Context memories visible in `scope` (sender scoping in shared chats).
+    pub async fn get_memories_for_context_scoped(
+        &self,
+        chat_id: i64,
+        limit: usize,
+        scope: &MemoryScope,
+    ) -> Result<Vec<Memory>, MicroClawError> {
+        self.provider
+            .get_memories_for_context_scoped(chat_id, limit, scope)
+            .await
+    }
+
+    /// Keyword search restricted to `scope`.
+    pub async fn search_memories_scoped(
+        &self,
+        chat_id: i64,
+        query: &str,
+        limit: usize,
+        include_archived: bool,
+        broad_recall: bool,
+        scope: &MemoryScope,
+    ) -> Result<Vec<Memory>, MicroClawError> {
+        self.provider
+            .search_memories_scoped(chat_id, query, limit, include_archived, broad_recall, scope)
+            .await
+    }
+
+    /// Record owner and provenance of a memory (local store only).
+    pub async fn annotate_memory(
+        &self,
+        id: i64,
+        provenance: &MemoryProvenance,
+        set_sender: bool,
+    ) -> Result<bool, MicroClawError> {
+        self.provider
+            .annotate_memory(id, provenance, set_sender)
+            .await
+    }
 }
 
 #[async_trait]
@@ -489,6 +530,46 @@ pub trait MemoryProvider: Send + Sync {
         id: i64,
         confidence_floor: Option<f64>,
     ) -> Result<bool, MicroClawError>;
+
+    /// Context memories visible in `scope`. Providers that cannot filter
+    /// by sender filter the unscoped result.
+    async fn get_memories_for_context_scoped(
+        &self,
+        chat_id: i64,
+        limit: usize,
+        scope: &MemoryScope,
+    ) -> Result<Vec<Memory>, MicroClawError> {
+        let mut rows = self.get_memories_for_context(chat_id, limit).await?;
+        rows.retain(|m| scope.allows(m));
+        Ok(rows)
+    }
+
+    /// Keyword search restricted to `scope`.
+    async fn search_memories_scoped(
+        &self,
+        chat_id: i64,
+        query: &str,
+        limit: usize,
+        include_archived: bool,
+        broad_recall: bool,
+        scope: &MemoryScope,
+    ) -> Result<Vec<Memory>, MicroClawError> {
+        let mut rows = self
+            .search_memories_with_options(chat_id, query, limit, include_archived, broad_recall)
+            .await?;
+        rows.retain(|m| scope.allows(m));
+        Ok(rows)
+    }
+
+    /// Record owner and provenance. Providers without local rows ignore it.
+    async fn annotate_memory(
+        &self,
+        _id: i64,
+        _provenance: &MemoryProvenance,
+        _set_sender: bool,
+    ) -> Result<bool, MicroClawError> {
+        Ok(false)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -716,6 +797,49 @@ impl MemoryProvider for SqliteMemoryProvider {
     ) -> Result<bool, MicroClawError> {
         call_blocking(self.db.clone(), move |db| {
             db.touch_memory_last_seen(id, confidence_floor)
+        })
+        .await
+    }
+
+    async fn get_memories_for_context_scoped(
+        &self,
+        chat_id: i64,
+        limit: usize,
+        scope: &MemoryScope,
+    ) -> Result<Vec<Memory>, MicroClawError> {
+        let scope = scope.clone();
+        call_blocking(self.db.clone(), move |db| {
+            db.get_memories_for_context_scoped(chat_id, limit, &scope)
+        })
+        .await
+    }
+
+    async fn search_memories_scoped(
+        &self,
+        chat_id: i64,
+        query: &str,
+        limit: usize,
+        include_archived: bool,
+        broad_recall: bool,
+        scope: &MemoryScope,
+    ) -> Result<Vec<Memory>, MicroClawError> {
+        let q = query.to_string();
+        let scope = scope.clone();
+        call_blocking(self.db.clone(), move |db| {
+            db.search_memories_scoped(chat_id, &q, limit, include_archived, broad_recall, &scope)
+        })
+        .await
+    }
+
+    async fn annotate_memory(
+        &self,
+        id: i64,
+        provenance: &MemoryProvenance,
+        set_sender: bool,
+    ) -> Result<bool, MicroClawError> {
+        let provenance = provenance.clone();
+        call_blocking(self.db.clone(), move |db| {
+            db.annotate_memory(id, &provenance, set_sender)
         })
         .await
     }
@@ -1142,6 +1266,65 @@ impl MemoryProvider for FallbackMemoryProvider {
         )
         .await
     }
+
+    async fn get_memories_for_context_scoped(
+        &self,
+        chat_id: i64,
+        limit: usize,
+        scope: &MemoryScope,
+    ) -> Result<Vec<Memory>, MicroClawError> {
+        self.fallback_on_err(
+            "memory_query(context)",
+            self.primary
+                .get_memories_for_context_scoped(chat_id, limit, scope),
+            self.fallback
+                .get_memories_for_context_scoped(chat_id, limit, scope),
+        )
+        .await
+    }
+
+    async fn search_memories_scoped(
+        &self,
+        chat_id: i64,
+        query: &str,
+        limit: usize,
+        include_archived: bool,
+        broad_recall: bool,
+        scope: &MemoryScope,
+    ) -> Result<Vec<Memory>, MicroClawError> {
+        self.fallback_on_err(
+            "memory_query(search)",
+            self.primary.search_memories_scoped(
+                chat_id,
+                query,
+                limit,
+                include_archived,
+                broad_recall,
+                scope,
+            ),
+            self.fallback.search_memories_scoped(
+                chat_id,
+                query,
+                limit,
+                include_archived,
+                broad_recall,
+                scope,
+            ),
+        )
+        .await
+    }
+
+    async fn annotate_memory(
+        &self,
+        id: i64,
+        provenance: &MemoryProvenance,
+        set_sender: bool,
+    ) -> Result<bool, MicroClawError> {
+        // Provenance lives with the row; the primary provider owns the ids.
+        self.primary
+            .annotate_memory(id, provenance, set_sender)
+            .await
+    }
 }
 
 fn parse_json_loose(text: &str) -> Result<serde_json::Value, String> {
@@ -1274,6 +1457,17 @@ fn parse_single_memory_strict(value: &serde_json::Value) -> Result<Memory, Strin
             .get("expires_at")
             .and_then(|v| v.as_str())
             .map(|v| v.to_string()),
+        sender: obj
+            .get("sender")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|v| v.to_string()),
+        origin_detail: obj
+            .get("origin_detail")
+            .and_then(|v| v.as_str())
+            .map(|v| v.to_string()),
+        ..Default::default()
     })
 }
 
@@ -1323,6 +1517,7 @@ mod tests {
             is_archived: false,
             archived_at: None,
             expires_at: None,
+            ..Default::default()
         }
     }
 

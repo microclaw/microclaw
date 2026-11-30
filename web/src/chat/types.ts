@@ -38,6 +38,8 @@ export type ChatMessage = {
   createdAt: Date
   status: MessageStatus
   error?: string
+  /** Usage footer of the finished turn (`usage_footer`), when enabled. */
+  usageFooter?: string
 }
 
 // A high-risk tool call paused for the operator.

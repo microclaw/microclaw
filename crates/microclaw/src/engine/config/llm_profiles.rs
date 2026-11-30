@@ -6,9 +6,17 @@ pub(crate) fn default_model() -> String {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ModelPrice {
+    /// Provider name or profile alias the price applies to. Unset: any
+    /// provider serving this model id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     pub model: String,
     pub input_per_million_usd: f64,
     pub output_per_million_usd: f64,
+    /// Prompt tokens served from the provider's cache. Unset: billed as
+    /// normal input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_input_per_million_usd: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]

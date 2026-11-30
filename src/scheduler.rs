@@ -15,9 +15,9 @@ const MAX_CONCURRENT_SCHEDULED_TASKS: usize = 4;
 /// stopped, marked failed (and DLQ'd) rather than pinning a slot indefinitely.
 const SCHEDULED_TASK_TIMEOUT_SECS: u64 = 600;
 
+use crate::agent_engine::process_with_agent;
 use crate::agent_engine::AgentRequestContext;
-use crate::agent_engine::{process_with_agent, process_with_agent_with_experience_id};
-use crate::memory_service::apply_reflector_extractions;
+use crate::memory_service::{apply_reflector_extractions_attributed, ReflectorAttribution};
 use crate::runtime::AppState;
 use microclaw::engine::channel::{
     deliver_and_store_bot_message, deliver_and_store_bot_message_with_status, get_chat_routing,
@@ -74,9 +74,15 @@ pub fn spawn_scheduler(state: Arc<AppState>) {
             // If processing falls behind, skip missed ticks instead of burst catch-up runs.
             ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
+            prune_tool_audit(&state).await;
+            let mut ticks: u64 = 0;
             loop {
                 ticker.tick().await;
                 run_due_tasks(&state).await;
+                ticks += 1;
+                if ticks.is_multiple_of(60) {
+                    prune_tool_audit(&state).await;
+                }
             }
         }
     });
@@ -294,6 +300,8 @@ async fn verify_task_contract(
             principal: "scheduler".to_string(),
             control_chat_ids: state.config.control_chat_ids.clone(),
             env_files: Vec::new(),
+            sender_id: None,
+            restricted: false,
         },
     };
     let outcomes = crate::completion_contract::verify_criteria(
@@ -408,6 +416,58 @@ async fn deliver_run_output(
     }
 }
 
+/// Drop tool-call audit rows older than `tool_audit.retention_days`.
+async fn prune_tool_audit(state: &Arc<AppState>) {
+    let days = state.config.tool_audit.retention_days;
+    if days == 0 {
+        return;
+    }
+    let before = (Utc::now() - chrono::Duration::days(i64::from(days))).to_rfc3339();
+    match call_blocking(state.db.clone(), move |db| {
+        db.prune_tool_call_audit(&before)
+    })
+    .await
+    {
+        Ok(n) if n > 0 => info!("Scheduler: pruned {n} tool-call audit row(s) past retention"),
+        Ok(_) => {}
+        Err(e) => warn!("Scheduler: tool-call audit pruning failed: {e}"),
+    }
+}
+
+/// The sender a task run acts for: its recorded creator, judged against the
+/// channel's current operator list. Tasks without a recorded creator
+/// (created before 1.1 or from the operator console) keep today's rights.
+async fn task_actor(
+    state: &Arc<AppState>,
+    task: &microclaw::engine::storage::db::ScheduledTask,
+    channel: &str,
+) -> microclaw::engine::turn_scope::TurnActor {
+    let task_id = task.id;
+    let creator = call_blocking(state.db.clone(), move |db| db.get_task_creator(task_id))
+        .await
+        .unwrap_or_default();
+    task_actor_for(&state.config, channel, &creator)
+}
+
+pub(crate) fn task_actor_for(
+    config: &crate::config::Config,
+    channel: &str,
+    creator: &microclaw::engine::storage::db::TaskCreator,
+) -> microclaw::engine::turn_scope::TurnActor {
+    let operator = match creator.operator {
+        Some(false) => false,
+        // A recorded sender is judged by today's list (it may have changed).
+        Some(true) => {
+            creator.sender_id.is_none() || config.is_operator(channel, creator.sender_id.as_deref())
+        }
+        None => true,
+    };
+    microclaw::engine::turn_scope::TurnActor {
+        sender_id: creator.sender_id.clone(),
+        operator,
+    }
+}
+
 /// Longest command output posted to the chat by a direct-exec task.
 const EXEC_OUTPUT_MAX_CHARS: usize = 3500;
 
@@ -421,12 +481,15 @@ async fn run_exec_task(
     task: &microclaw::engine::storage::db::ScheduledTask,
     routing: &ChatRouting,
 ) -> TaskRunResult {
+    let actor = task_actor(state, task, &routing.channel_name).await;
     let auth = microclaw::engine::tool_runtime::runtime::ToolAuthContext {
         caller_channel: routing.channel_name.clone(),
         caller_chat_id: task.chat_id,
         principal: "scheduler".to_string(),
         control_chat_ids: state.config.control_chat_ids.clone(),
         env_files: Vec::new(),
+        sender_id: actor.sender_id,
+        restricted: !actor.operator,
     };
     let mut input = serde_json::json!({ "command": task.prompt });
     input[microclaw::engine::tool_runtime::runtime::HIGH_RISK_APPROVED_KEY] =
@@ -482,16 +545,35 @@ async fn run_agent_task(
     routing: &ChatRouting,
     experience_run_id: &str,
 ) -> TaskRunResult {
-    let mut agent_future = Box::pin(process_with_agent_with_experience_id(
+    // Hold the chat's turn lock, then open the turn scope: the run acts for
+    // the task's creator (`operators`) and counts against the per-task-run
+    // budget.
+    let actor = task_actor(state, task, &routing.channel_name).await;
+    let turn_guard = state
+        .chat_turn_queue
+        .acquire(&routing.channel_name, task.chat_id)
+        .await;
+    let usage_watermark = microclaw::engine::budget::usage_watermark(state.db.clone()).await;
+    let scope = microclaw::engine::turn_scope::enter(
+        &routing.channel_name,
+        task.chat_id,
+        microclaw::engine::turn_scope::TurnScope {
+            actor,
+            task_id: Some(task.id),
+            usage_watermark,
+            ..Default::default()
+        },
+    );
+    let mut agent_future = Box::pin(crate::agent_engine::run_agent_turn(
         state,
-        AgentRequestContext {
+        crate::agent_engine::AgentTurn::new(AgentRequestContext {
             caller_channel: &routing.channel_name,
             chat_id: task.chat_id,
             chat_type: routing.conversation.as_agent_chat_type(),
-        },
-        Some(&task.prompt),
-        None,
-        experience_run_id.to_string(),
+        })
+        .override_prompt(Some(&task.prompt))
+        .experience_run_id(Some(experience_run_id.to_string()))
+        .turn_guard(turn_guard),
     ));
     let timeout = Duration::from_secs(SCHEDULED_TASK_TIMEOUT_SECS);
     match tokio::time::timeout(timeout, &mut agent_future).await {
@@ -537,6 +619,23 @@ async fn run_agent_task(
                 error: Some(format!(
                     "timed out after {SCHEDULED_TASK_TIMEOUT_SECS}s and was stopped"
                 )),
+                delivery_status: "none",
+                delivery_id: None,
+            }
+        }
+        Ok(Ok(_)) if scope.budget_stop().is_some() => {
+            // A budget refused or stopped the run: it failed, and the
+            // failure notice says why.
+            let reason = scope.budget_stop().unwrap_or_default();
+            let reason = reason
+                .strip_prefix(microclaw::engine::budget::BUDGET_MESSAGE_PREFIX)
+                .unwrap_or(&reason)
+                .to_string();
+            warn!("Scheduler: task #{} stopped by a budget: {reason}", task.id);
+            TaskRunResult {
+                success: false,
+                summary: Some(format!("budget: {reason}")),
+                error: Some(format!("budget: {reason}")),
                 delivery_status: "none",
                 delivery_id: None,
             }
@@ -2117,6 +2216,23 @@ async fn reflect_for_chat(state: &Arc<AppState>, chat_id: i64) {
         return;
     }
     let latest_message_ts = messages.last().map(|m| m.timestamp.clone());
+    // Who said what: in a shared chat each fact belongs to the person it is
+    // about, and is only recalled when that person is being answered.
+    let shared_chat = call_blocking(state.db.clone(), move |db| {
+        Ok::<_, microclaw::protocol::error::MicroClawError>(
+            db.chat_is_shared(chat_id)?
+                || crate::memory_service::current_memory_turn(db, chat_id).shared,
+        )
+    })
+    .await
+    .unwrap_or(false);
+    let message_ids: Vec<String> = messages.iter().map(|m| m.id.clone()).collect();
+    let sender_keys = call_blocking(state.db.clone(), move |db| {
+        db.message_sender_keys(chat_id, &message_ids)
+    })
+    .await
+    .unwrap_or_default();
+    let attribution = ReflectorAttribution::from_messages(&messages, &sender_keys, shared_chat);
 
     // 3. Format conversation for the LLM
     // Strip thinking tags from message content so they don't confuse the LLM's JSON output
@@ -2125,7 +2241,7 @@ async fn reflect_for_chat(state: &Arc<AppState>, chat_id: i64) {
         .map(|m| {
             format!(
                 "[{}]: {}",
-                m.sender_name,
+                attribution.label_for_message(&m.id, &m.sender_name),
                 strip_reflector_thinking_tags(&m.content)
             )
         })
@@ -2147,7 +2263,25 @@ async fn reflect_for_chat(state: &Arc<AppState>, chat_id: i64) {
     } else {
         let lines = existing
             .iter()
-            .map(|m| format!("  [id={}] [{}] {}", m.id, m.category, m.content))
+            .map(
+                |m| match m.sender.as_deref().filter(|s| !s.trim().is_empty()) {
+                    Some(owner) if attribution.shared => {
+                        // Show the owner under the label the model sees for them.
+                        let label = attribution
+                            .speakers
+                            .iter()
+                            .find(|sp| sp.key.as_deref() == Some(owner))
+                            .map(|sp| sp.label.clone())
+                            .or_else(|| m.sender_name.clone())
+                            .unwrap_or_else(|| owner.to_string());
+                        format!(
+                            "  [id={}] [{}] [about {}] {}",
+                            m.id, m.category, label, m.content
+                        )
+                    }
+                    _ => format!("  [id={}] [{}] {}", m.id, m.category, m.content),
+                },
+            )
             .collect::<Vec<_>>()
             .join("\n");
         format!("\n\nExisting memories (use supersedes_id to replace stale ones):\n{lines}")
@@ -2162,7 +2296,21 @@ async fn reflect_for_chat(state: &Arc<AppState>, chat_id: i64) {
     let existing_user_model = channel
         .as_deref()
         .and_then(|ch| state.memory.read_chat_user_model(ch, chat_id));
-    let user_model_cap = state.config.user_model_max_chars;
+    // USER.md describes one person; a conversation between several people
+    // must not be folded into it.
+    let user_model_cap = if attribution.shared {
+        0
+    } else {
+        state.config.user_model_max_chars
+    };
+    let sender_block = if attribution.shared {
+        format!(
+            "\n\nSeveral people talk in this chat ({}). For every memory add \"sender\": the exact name shown in brackets of the person the fact is about (their preferences, attributes, plans), or \"shared\": true when it is about the group as a whole. Never attribute one person's facts to another. Only use supersedes_id for a memory about the same person.",
+            attribution.labels().join(", ")
+        )
+    } else {
+        String::new()
+    };
     let user_model_block = if user_model_cap == 0 {
         String::new()
     } else {
@@ -2180,7 +2328,7 @@ async fn reflect_for_chat(state: &Arc<AppState>, chat_id: i64) {
     let user_msg = Message {
         role: "user".into(),
         content: MessageContent::Text(format!(
-            "Extract memories from this conversation (chat_id={chat_id}):{existing_hint}{user_model_block}\n\nConversation:\n{conversation}"
+            "Extract memories from this conversation (chat_id={chat_id}):{existing_hint}{user_model_block}{sender_block}\n\nConversation:\n{conversation}"
         )),
     };
     // The reflector is background, quality-tolerant work, so allow a (typically
@@ -2247,7 +2395,11 @@ async fn reflect_for_chat(state: &Arc<AppState>, chat_id: i64) {
     // Persist any user_model the LLM proposed before the early-return path,
     // so a USER.md-only update isn't dropped on the floor when no new
     // memories or triples were extracted.
-    if let (Some(model), Some(ch)) = (proposed_user_model.as_ref(), channel.as_deref()) {
+    if let (Some(model), Some(ch), false) = (
+        proposed_user_model.as_ref(),
+        channel.as_deref(),
+        attribution.shared,
+    ) {
         persist_curated_user_model(
             state,
             chat_id,
@@ -2328,7 +2480,16 @@ async fn reflect_for_chat(state: &Arc<AppState>, chat_id: i64) {
         extracted
     };
 
-    let outcome = apply_reflector_extractions(state, chat_id, &existing, &extracted).await;
+    let outcome =
+        apply_reflector_extractions_attributed(state, chat_id, &existing, &extracted, &attribution)
+            .await;
+    let written_ids = outcome.memory_ids.clone();
+    if outcome.unattributed > 0 {
+        info!(
+            "Reflector: chat {chat_id} -> dropped {} personal fact(s) with no owner in a shared chat",
+            outcome.unattributed
+        );
+    }
     let inserted = outcome.inserted;
     let updated = outcome.updated;
     let skipped = outcome.skipped;
@@ -2416,7 +2577,7 @@ async fn reflect_for_chat(state: &Arc<AppState>, chat_id: i64) {
 
     let finished_at = Utc::now().to_rfc3339();
     let _ = call_blocking(state.db.clone(), move |db| {
-        db.log_reflector_run(
+        let run_id = db.log_reflector_run(
             chat_id,
             &started_at,
             &finished_at,
@@ -2427,8 +2588,10 @@ async fn reflect_for_chat(state: &Arc<AppState>, chat_id: i64) {
             dedup_method,
             true,
             None,
-        )
-        .map(|_| ())
+        )?;
+        // Name the run on every memory it wrote (`/memory why`).
+        db.set_memories_origin_detail(&written_ids, &format!("reflector run #{run_id}"))
+            .map(|_| ())
     })
     .await;
 }
