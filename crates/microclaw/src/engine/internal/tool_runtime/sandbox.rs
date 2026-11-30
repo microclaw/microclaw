@@ -200,7 +200,8 @@ impl LocalSandbox {
             .collect();
         Some(Self {
             kind,
-            policy: LocalPolicy::for_workspace(working_dir, &extra, !config.no_network),
+            policy: LocalPolicy::for_workspace(working_dir, &extra, !config.no_network)
+                .with_env_allowlist(&config.credential_env_allowlist),
         })
     }
 
@@ -244,7 +245,15 @@ impl Sandbox for LocalSandbox {
             .working_dir
             .clone()
             .unwrap_or_else(|| self.policy.workspace.clone());
-        exec_host_spec(&self.command_spec(command, &cwd), opts).await
+        let opts = SandboxExecOptions {
+            working_dir: Some(cwd.clone()),
+            // Env files and per-call variables follow the same credential
+            // rule as the inherited environment (and the container backend).
+            envs: sandbox_environment(opts, &self.policy.env_allowlist),
+            env_files: Vec::new(),
+            ..opts.clone()
+        };
+        exec_host_spec(&self.command_spec(command, &cwd), &opts).await
     }
 }
 
@@ -307,6 +316,8 @@ fn pick_runtime(
     podman_available: bool,
 ) -> Option<ContainerRuntime> {
     match backend {
+        // Without Docker, `auto` uses the local OS sandbox (see
+        // `SandboxRouter::new`).
         SandboxBackend::Auto => docker_available.then_some(ContainerRuntime::Docker),
         SandboxBackend::Docker => docker_available.then_some(ContainerRuntime::Docker),
         SandboxBackend::Podman => podman_available.then_some(ContainerRuntime::Podman),
@@ -323,10 +334,69 @@ fn resolve_runtime(backend: SandboxBackend) -> Option<ContainerRuntime> {
 }
 
 pub fn runtime_available_for_backend(backend: SandboxBackend) -> bool {
-    if backend == SandboxBackend::Local {
-        return crate::engine::internal::tool_runtime::local_sandbox::detect().is_some();
+    match backend {
+        SandboxBackend::Local => {
+            crate::engine::internal::tool_runtime::local_sandbox::detect().is_some()
+        }
+        SandboxBackend::Auto => {
+            resolve_runtime(backend).is_some()
+                || crate::engine::internal::tool_runtime::local_sandbox::detect().is_some()
+        }
+        _ => resolve_runtime(backend).is_some(),
     }
-    resolve_runtime(backend).is_some()
+}
+
+/// What a `mode: all` sandbox with `backend` needs and this machine lacks,
+/// for error messages.
+fn missing_sandbox_description(backend: SandboxBackend) -> String {
+    let local = if cfg!(target_os = "macos") {
+        "the macOS Seatbelt sandbox (/usr/bin/sandbox-exec)"
+    } else if cfg!(target_os = "linux") {
+        "a working local OS sandbox (bubblewrap with user namespaces, or Landlock)"
+    } else {
+        "a local OS sandbox (none exists for this operating system)"
+    };
+    match backend {
+        SandboxBackend::Local => format!("sandbox.backend is `local` but {local} is not available"),
+        SandboxBackend::Auto => format!(
+            "sandbox.backend is `auto` but neither Docker (`docker info` failed) nor {local} is available"
+        ),
+        SandboxBackend::Docker => {
+            "sandbox.backend is `docker` but Docker is not available (`docker info` failed)".into()
+        }
+        SandboxBackend::Podman => {
+            "sandbox.backend is `podman` but Podman is not available (`podman info` failed)".into()
+        }
+    }
+}
+
+/// Startup check for the Server: on Windows there is no OS sandbox, so
+/// `sandbox.mode: all` without a working container runtime is refused
+/// instead of running shell commands unconfined.
+pub fn startup_check(config: &SandboxConfig) -> Result<(), String> {
+    if !cfg!(windows) || config.mode == SandboxMode::Off {
+        return Ok(());
+    }
+    if config.backend != SandboxBackend::Local && runtime_available_for_backend(config.backend) {
+        return Ok(());
+    }
+    Err(windows_refusal(config.backend))
+}
+
+fn windows_refusal(backend: SandboxBackend) -> String {
+    format!(
+        "sandbox.mode is `all` but shell commands cannot be sandboxed on this Windows machine: {}. \
+         Windows has no OS-level shell sandbox in MicroClaw. Use the Docker backend \
+         (`sandbox.backend: docker` with Docker Desktop running), run MicroClaw inside WSL2 \
+         (where `sandbox.backend: local` uses bubblewrap), or set `sandbox.mode: off` and keep \
+         approval mode on (`high_risk_tool_user_confirmation_required: true`). \
+         `microclaw doctor sandbox` shows what is available.",
+        if backend == SandboxBackend::Local {
+            "`sandbox.backend: local` is not available on Windows".to_string()
+        } else {
+            missing_sandbox_description(backend)
+        }
+    )
 }
 
 pub fn selected_runtime_cli(backend: SandboxBackend) -> Option<&'static str> {
@@ -507,39 +577,65 @@ pub struct SandboxRouter {
 
 impl SandboxRouter {
     pub fn new(config: SandboxConfig, working_dir: &Path, extra_mounts: Vec<ExtraMount>) -> Self {
-        if config.backend == SandboxBackend::Local {
-            let local = if config.mode == SandboxMode::Off {
+        let container = match config.backend {
+            SandboxBackend::Local => None,
+            backend => resolve_runtime(backend),
+        };
+        let router = if let Some(runtime) = container {
+            let mount_dir = resolve_mount_dir(working_dir, &config);
+            Self {
+                backend: Arc::new(DockerSandbox::new(
+                    runtime,
+                    config.clone(),
+                    mount_dir,
+                    extra_mounts,
+                )),
+                config,
+                local: None,
+                warned_missing_runtime: AtomicBool::new(false),
+            }
+        } else {
+            // `local`, or `auto` without a container runtime: the OS sandbox.
+            let local = if config.mode == SandboxMode::Off
+                || !matches!(config.backend, SandboxBackend::Local | SandboxBackend::Auto)
+            {
                 None
             } else {
                 LocalSandbox::detect(&config, working_dir).map(Arc::new)
             };
+            if config.backend == SandboxBackend::Auto {
+                if let Some(local) = &local {
+                    tracing::info!(
+                        backend = local.kind().name(),
+                        "sandbox.backend auto: no container runtime, using the local OS sandbox"
+                    );
+                }
+            }
             let backend: Arc<dyn Sandbox> = match &local {
                 Some(local) => local.clone(),
                 None => Arc::new(NoSandbox),
             };
-            return Self {
+            Self {
                 config,
                 backend,
                 local,
                 warned_missing_runtime: AtomicBool::new(false),
-            };
-        }
-        let mount_dir = resolve_mount_dir(working_dir, &config);
-        let backend: Arc<dyn Sandbox> = match resolve_runtime(config.backend) {
-            Some(runtime) => Arc::new(DockerSandbox::new(
-                runtime,
-                config.clone(),
-                mount_dir,
-                extra_mounts,
-            )),
-            None => Arc::new(NoSandbox),
+            }
         };
-        Self {
-            config,
-            backend,
-            local: None,
-            warned_missing_runtime: AtomicBool::new(false),
+        if router.config.mode == SandboxMode::All && !router.backend.is_real() {
+            let missing = missing_sandbox_description(router.config.backend);
+            if router.config.require_runtime {
+                tracing::error!(
+                    "{missing}; shell commands will be refused (sandbox.require_runtime: true)"
+                );
+            } else {
+                tracing::warn!(
+                    "{missing}; shell commands will run on the host WITHOUT a sandbox \
+                     (sandbox.require_runtime: false)"
+                );
+            }
         }
+        router
     }
 
     #[cfg(test)]
@@ -580,20 +676,31 @@ impl SandboxRouter {
             return exec_host_command(command, opts).await;
         }
         if !self.backend.is_real() {
+            let missing = missing_sandbox_description(self.config.backend);
             if self.config.require_runtime {
-                bail!("sandbox is enabled but no container runtime is available");
+                bail!("sandbox is enabled but cannot run: {missing}");
             }
             if !self.warned_missing_runtime.swap(true, Ordering::Relaxed) {
-                tracing::warn!(
-                    "sandbox enabled but no container runtime available, falling back to host"
-                );
+                tracing::warn!("{missing}; running shell commands on the host without a sandbox");
             }
-            return exec_host_command(command, opts).await;
+            let mut result = exec_host_command(command, opts).await?;
+            // Tell the model (and the user reading the transcript) that this
+            // command was not confined.
+            if !result.stderr.is_empty() && !result.stderr.ends_with('\n') {
+                result.stderr.push('\n');
+            }
+            result.stderr.push_str(UNSANDBOXED_NOTICE);
+            return Ok(result);
         }
         self.backend.ensure_ready(session_key).await?;
         self.backend.exec(session_key, command, opts).await
     }
 }
+
+/// Appended to a command's stderr when `sandbox.mode: all` fell back to the
+/// host (`sandbox.require_runtime: false`).
+pub const UNSANDBOXED_NOTICE: &str =
+    "[microclaw] note: the sandbox is unavailable; this command ran on the host without a sandbox (sandbox.require_runtime: false).";
 
 fn sandbox_environment(
     opts: &SandboxExecOptions,
@@ -629,21 +736,22 @@ fn sandbox_env_allowed(name: &str, credential_allowlist: &[String]) -> bool {
     !looks_like_credential_env(name)
 }
 
-fn looks_like_credential_env(name: &str) -> bool {
+pub(crate) fn looks_like_credential_env(name: &str) -> bool {
     let normalized = name.to_ascii_uppercase();
-    [
-        "API_KEY",
-        "ACCESS_KEY",
-        "PRIVATE_KEY",
-        "SECRET",
-        "TOKEN",
-        "PASSWORD",
-        "PASSWD",
-        "CREDENTIAL",
-        "AUTHORIZATION",
-    ]
-    .iter()
-    .any(|marker| normalized.contains(marker))
+    normalized.ends_with("_KEY")
+        || [
+            "API_KEY",
+            "ACCESS_KEY",
+            "PRIVATE_KEY",
+            "SECRET",
+            "TOKEN",
+            "PASSWORD",
+            "PASSWD",
+            "CREDENTIAL",
+            "AUTHORIZATION",
+        ]
+        .iter()
+        .any(|marker| normalized.contains(marker))
 }
 
 pub async fn exec_host_command(
@@ -877,6 +985,8 @@ mod tests {
         let out = out.expect("expected host fallback execution");
         assert_eq!(out.exit_code, 0);
         assert_eq!(out.stdout.trim_end(), "microclaw-smoke");
+        // The result says the command was not confined.
+        assert!(out.stderr.contains(UNSANDBOXED_NOTICE), "{}", out.stderr);
     }
 
     #[tokio::test]
@@ -895,9 +1005,82 @@ mod tests {
             env_files: Vec::new(),
         };
         let err = router.exec("chat-1", "echo hi", &opts).await.unwrap_err();
-        assert!(err
-            .to_string()
-            .contains("sandbox is enabled but no container runtime is available"));
+        let err = err.to_string();
+        assert!(err.contains("sandbox is enabled but cannot run"), "{err}");
+        assert!(err.contains("sandbox.backend is `auto`"), "{err}");
+    }
+
+    #[test]
+    fn missing_sandbox_text_names_what_is_missing() {
+        assert!(missing_sandbox_description(SandboxBackend::Auto).contains("neither Docker"));
+        assert!(missing_sandbox_description(SandboxBackend::Local).contains("`local`"));
+        assert!(missing_sandbox_description(SandboxBackend::Podman).contains("Podman"));
+        let refusal = windows_refusal(SandboxBackend::Local);
+        assert!(refusal.contains("not available on Windows"), "{refusal}");
+        assert!(
+            refusal.contains("WSL2") && refusal.contains("Docker"),
+            "{refusal}"
+        );
+    }
+
+    #[test]
+    fn startup_check_only_refuses_on_windows() {
+        let cfg = SandboxConfig {
+            mode: SandboxMode::All,
+            backend: SandboxBackend::Local,
+            ..SandboxConfig::default()
+        };
+        assert_eq!(startup_check(&cfg).is_err(), cfg!(windows));
+        let off = SandboxConfig::default();
+        assert!(startup_check(&off).is_ok());
+    }
+
+    /// `auto` without a container runtime uses the local OS sandbox, and its
+    /// commands run confined.
+    #[tokio::test]
+    async fn auto_backend_falls_back_to_the_local_sandbox() {
+        if runtime_available("docker") {
+            eprintln!("docker is running; auto picks it; skipping");
+            return;
+        }
+        let Some(kind) = crate::engine::internal::tool_runtime::local_sandbox::detect() else {
+            eprintln!("no local sandbox on this machine; skipping");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let cfg = SandboxConfig {
+            mode: SandboxMode::All,
+            backend: SandboxBackend::Auto,
+            require_runtime: true,
+            ..SandboxConfig::default()
+        };
+        let router = SandboxRouter::new(cfg, &ws, vec![]);
+        assert!(router.runtime_available());
+        assert_eq!(router.backend_name(), kind.name());
+        assert!(router.local().is_some());
+        assert!(runtime_available_for_backend(SandboxBackend::Auto));
+        let opts = SandboxExecOptions {
+            timeout: Duration::from_secs(10),
+            working_dir: Some(ws.clone()),
+            envs: HashMap::from([
+                ("PLAIN_MODE".to_string(), "fast".to_string()),
+                ("PLUGIN_API_KEY".to_string(), "leaked".to_string()),
+            ]),
+            env_files: Vec::new(),
+        };
+        let out = router
+            .exec(
+                "chat-1",
+                "echo \"$PLAIN_MODE|$PLUGIN_API_KEY\"; echo x > inside.txt",
+                &opts,
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.stdout.trim(), "fast|", "{}", out.stderr);
+        assert!(ws.join("inside.txt").exists());
+        assert!(!out.stderr.contains(UNSANDBOXED_NOTICE));
     }
 
     #[test]

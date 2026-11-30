@@ -1646,14 +1646,20 @@ fn describe_active_shell_sandbox(
     let windows_note = "Windows has no OS-level shell sandbox in MicroClaw (no Seatbelt, bubblewrap or Landlock equivalent yet).";
     let windows_alternatives = "Alternatives on Windows: the Docker backend (`sandbox.mode: all`, `sandbox.backend: docker`, with Docker Desktop running) and approval mode (`high_risk_tool_user_confirmation_required: true`, the default).";
 
-    let active = if !facts.mode_all {
-        ActiveSandbox::None
-    } else if facts.backend == SandboxBackend::Local {
+    let local_active = || {
         if windows {
             ActiveSandbox::None
         } else {
             facts.local.map(local_kind).unwrap_or(ActiveSandbox::None)
         }
+    };
+    let active = if !facts.mode_all {
+        ActiveSandbox::None
+    } else if facts.backend == SandboxBackend::Local {
+        local_active()
+    } else if facts.backend == SandboxBackend::Auto {
+        // `auto`: Docker, else the local OS sandbox.
+        container.unwrap_or_else(local_active)
     } else {
         container.unwrap_or(ActiveSandbox::None)
     };
@@ -1708,6 +1714,9 @@ fn describe_active_shell_sandbox(
             }
             SandboxBackend::Podman => {
                 "; sandbox.backend is `podman` but podman was not found on PATH"
+            }
+            SandboxBackend::Auto => {
+                "; sandbox.backend is `auto` but neither docker nor a working OS sandbox was found"
             }
             _ => "; sandbox.mode is `all` but docker was not found on PATH",
         });
@@ -1815,6 +1824,21 @@ fn check_docker_runtime(report: &mut DoctorReport) {
     let backend = Config::load()
         .map(|c| c.sandbox.backend)
         .unwrap_or(SandboxBackend::Auto);
+    if backend == SandboxBackend::Auto && !command_exists("docker") {
+        if let Some(kind) = microclaw::engine::tool_runtime::local_sandbox::detect() {
+            report.push(
+                "sandbox.local",
+                "Local OS sandbox",
+                CheckStatus::Pass,
+                format!(
+                    "backend auto: docker not found on PATH, using the local OS sandbox ({})",
+                    kind.name()
+                ),
+                None,
+            );
+            return;
+        }
+    }
     let expected_clis: &[&str] = match backend {
         SandboxBackend::Auto => &["docker"],
         SandboxBackend::Docker => &["docker"],
@@ -1932,6 +1956,14 @@ fn check_sandbox_image(report: &mut DoctorReport) {
         return;
     }
     let backend = config.sandbox.backend;
+    if backend == SandboxBackend::Local
+        || (backend == SandboxBackend::Auto
+            && selected_runtime_cli(backend).is_none()
+            && microclaw::engine::tool_runtime::local_sandbox::detect().is_some())
+    {
+        // The local OS sandbox uses no image.
+        return;
+    }
     let Some(cli) = selected_runtime_cli(backend) else {
         report.push(
             "sandbox.image",
@@ -2355,6 +2387,28 @@ mod tests {
         assert_eq!(status, CheckStatus::Warn);
         assert!(detail.starts_with("active: none"), "{detail}");
         assert!(fix.unwrap().contains("Seatbelt is available here"));
+
+        // `auto` without Docker: the local OS sandbox.
+        let mut auto_local = facts("darwin", true, SandboxBackend::Auto);
+        auto_local.local = Some(LocalSandboxKind::Seatbelt);
+        let (active, status, _, _) = describe_active_shell_sandbox(&auto_local);
+        assert_eq!(
+            (active, status),
+            (ActiveSandbox::Seatbelt, CheckStatus::Pass)
+        );
+        let mut auto_docker = auto_local;
+        auto_docker.docker_cli = true;
+        assert_eq!(
+            describe_active_shell_sandbox(&auto_docker).0,
+            ActiveSandbox::Docker
+        );
+        let (active, status, detail, _) =
+            describe_active_shell_sandbox(&facts("linux", true, SandboxBackend::Auto));
+        assert_eq!((active, status), (ActiveSandbox::None, CheckStatus::Fail));
+        assert!(
+            detail.contains("neither docker nor a working OS sandbox"),
+            "{detail}"
+        );
 
         // Requested but missing: a failure, not a silent downgrade.
         let (active, status, detail, _) =

@@ -6,6 +6,60 @@ pub struct CommandSpec {
     /// Landlock rules applied to the child before `exec` (local sandbox
     /// fallback on Linux without bubblewrap).
     pub landlock: Option<std::sync::Arc<crate::engine::internal::tool_runtime::landlock::Ruleset>>,
+    /// Set when the command runs under the local OS sandbox: credential-like
+    /// variables are withheld from the child (see [`EnvFilter`]).
+    pub env_filter: Option<std::sync::Arc<EnvFilter>>,
+}
+
+impl CommandSpec {
+    /// Whether an explicitly passed variable (env file, per-call env) may be
+    /// set on the child.
+    pub fn env_allowed(&self, name: &str) -> bool {
+        self.env_filter
+            .as_ref()
+            .is_none_or(|filter| !filter.withholds(name))
+    }
+}
+
+/// Which environment variables a sandboxed command does not get: anything
+/// that looks like a credential (`*API_KEY*`, `*TOKEN*`, `*SECRET*`, …, see
+/// `sandbox::looks_like_credential_env`) and every `MICROCLAW_*` variable,
+/// unless its exact name (case-insensitive) is in
+/// `sandbox.credential_env_allowlist`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EnvFilter {
+    allowlist: Vec<String>,
+}
+
+impl EnvFilter {
+    pub fn new(allowlist: &[String]) -> Self {
+        Self {
+            allowlist: allowlist.to_vec(),
+        }
+    }
+
+    pub fn withholds(&self, name: &str) -> bool {
+        if self
+            .allowlist
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(name))
+        {
+            return false;
+        }
+        name.to_ascii_uppercase().starts_with("MICROCLAW_")
+            || crate::engine::internal::tool_runtime::sandbox::looks_like_credential_env(name)
+    }
+
+    /// Names of the variables of this process that the child must not
+    /// inherit.
+    pub fn withheld_inherited(&self) -> Vec<std::ffi::OsString> {
+        std::env::vars_os()
+            .filter_map(|(name, _)| {
+                let withheld = name.to_str().is_some_and(|n| self.withholds(n));
+                withheld.then_some(name)
+            })
+            .collect()
+    }
 }
 
 pub fn shell_command(command: &str) -> CommandSpec {
@@ -19,12 +73,14 @@ pub fn shell_command(command: &str) -> CommandSpec {
                 command.to_string(),
             ],
             landlock: None,
+            env_filter: None,
         }
     } else {
         CommandSpec {
             program: unix_shell().to_string(),
             args: vec!["-c".to_string(), command.to_string()],
             landlock: None,
+            env_filter: None,
         }
     }
 }
@@ -88,6 +144,11 @@ pub fn build_command(spec: &CommandSpec, working_dir: Option<&Path>) -> tokio::p
     cmd.args(&spec.args);
     if let Some(dir) = working_dir {
         cmd.current_dir(dir);
+    }
+    if let Some(filter) = &spec.env_filter {
+        for name in filter.withheld_inherited() {
+            cmd.env_remove(name);
+        }
     }
     #[cfg(target_os = "linux")]
     if let Some(rules) = spec.landlock.clone() {

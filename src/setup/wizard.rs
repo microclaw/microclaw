@@ -750,6 +750,8 @@ pub fn enable_sandbox_in_config() -> Result<String, MicroClawError> {
     let mut cfg = Config::load()?;
     let before_cfg = cfg.clone();
     cfg.sandbox.mode = SandboxMode::All;
+    // `auto`: Docker when it runs, otherwise the local OS sandbox
+    // (Seatbelt on macOS, bubblewrap or Landlock on Linux).
     cfg.sandbox.backend = SandboxBackend::Auto;
     cfg.sandbox.no_network = true;
     cfg.sandbox.require_runtime = true;

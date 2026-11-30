@@ -79,14 +79,16 @@ At runtime, at least one channel must be enabled:
 | `override_timezone` | unset | Optional IANA timezone override (for example `Asia/Shanghai`). Default behavior uses detected system timezone; override is applied only when this field is set. |
 | `working_dir_isolation` | `chat` | Working directory isolation mode for `bash/read_file/write_file/edit_file/glob/grep`: `shared` uses `working_dir/shared`, `chat` isolates each chat under `working_dir/chat/<channel>/<chat_id>` |
 | `high_risk_tool_user_confirmation_required` | `true` | Require explicit user confirmation before high-risk tool execution (for example `bash`) |
-| `sandbox.mode` | `off` | Bash execution mode: `off` runs on host; `all` routes bash tool calls to sandbox containers |
-| `sandbox.backend` | `auto` | Sandbox backend (`auto`/`docker`/`podman`) |
+| `sandbox.mode` | `off` | Bash execution mode: `off` runs on host; `all` runs bash tool calls in the sandbox (container or local OS sandbox) |
+| `sandbox.backend` | `auto` | Sandbox backend: `auto` (Docker when it runs, else the local OS sandbox), `docker`, `podman`, `local` (bubblewrap/Landlock on Linux, Seatbelt on macOS; see [Sandbox](#container-sandbox)) |
+| `sandbox.writable_roots` | `[]` | Local OS sandbox: extra directories commands may write, besides the working directory, the temp directory and common tool caches |
+| `sandbox.credential_env_allowlist` | `[]` | Exact names of credential-like environment variables that sandboxed commands still receive (both backends) |
 | `sandbox.image` | `ubuntu:25.10` | Base image used for sandbox containers |
 | `sandbox.container_prefix` | `microclaw-sandbox` | Prefix for sandbox container names |
 | `sandbox.security_profile` | `hardened` | Sandbox privilege profile: `hardened` (`--cap-drop ALL --security-opt no-new-privileges`), `standard` (default container caps), `privileged` (`--privileged`) |
 | `sandbox.cap_add` | `[]` | Optional extra Linux capabilities added with `--cap-add` (applies to `hardened` and `standard`) |
-| `sandbox.no_network` | `true` | If true, sandbox containers run with `--network=none` |
-| `sandbox.require_runtime` | `true` | If true and configured container runtime is unavailable while `sandbox.mode=all`, command fails fast instead of host fallback |
+| `sandbox.no_network` | `true` | If true, sandboxed commands have no network: containers run with `--network=none`; the local sandbox unshares the network (bubblewrap), denies it and DNS (Seatbelt) or blocks TCP (Landlock, newer kernels) |
+| `sandbox.require_runtime` | `true` | If true and no sandbox can run while `sandbox.mode=all`, commands fail fast instead of running on the host; with `false` they run on the host, a warning is logged at startup and each result carries a notice |
 | `sandbox.mount_allowlist_path` | unset | Optional external mount allowlist file (one allowed root path per line) |
 | `max_tokens` | `8192` | Max tokens per LLM response |
 | `max_tool_iterations` | `100` | Max tool-use loop iterations per message |
@@ -303,12 +305,45 @@ Behavior:
   - `privileged`: full container privilege (`--privileged`), debugging only
 - `sandbox.cap_add` appends `--cap-add` entries for `hardened` and `standard`.
 - Runtime backend selection:
-  - `backend: "auto"`: Docker only (backward-compatible default behavior)
+  - `backend: "auto"`: Docker when `docker info` works, otherwise the local OS sandbox below
   - `backend: "docker"`: Docker only
   - `backend: "podman"`: Podman only
-- `sandbox.mode: "all"` + configured runtime unavailable:
-  - `require_runtime: false`: fallback to host with warning.
-  - `require_runtime: true`: fail fast.
+  - `backend: "local"`: the local OS sandbox only
+- `sandbox.mode: "all"` + no sandbox available:
+  - `require_runtime: true` (default): fail fast, with an error naming what is missing.
+  - `require_runtime: false`: run on the host; logged at startup, and every command result ends with a note that it ran without a sandbox.
+- Credential-like variables (`*API_KEY*`, `*_KEY`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*CREDENTIAL*`, …) from tool and skill dotenv files are withheld unless named in `credential_env_allowlist`.
+
+### Local OS sandbox (`backend: local`)
+
+No container: commands run on the host with its toolchains, confined by the operating system.
+
+```yaml
+sandbox:
+  mode: "all"
+  backend: "local"     # or "auto" without Docker
+  no_network: true
+  require_runtime: true
+  writable_roots: []   # extra writable directories, e.g. ["~/.m2"]
+  credential_env_allowlist: []
+```
+
+| Platform | Mechanism | Hides credential paths | Network off |
+|---|---|---|---|
+| Linux | bubblewrap (`bwrap`, needs unprivileged user namespaces) | yes | network namespace |
+| Linux without working bwrap | Landlock (kernel 5.13+) | **no** (write confinement only) | TCP blocked on kernel 6.7+ |
+| macOS | Seatbelt (`/usr/bin/sandbox-exec`) | yes | denied, DNS included |
+| Windows | none | — | — |
+
+On Windows there is no OS sandbox: use the Docker backend (Docker Desktop) or run MicroClaw inside WSL2, where the Linux row applies. The Server refuses to start with `sandbox.mode: all` on Windows when neither works, instead of running commands unconfined.
+
+What a sandboxed command can and cannot do:
+
+- Write: the working directory, the temp directories, common tool caches (`~/.cache`, `~/.cargo`, `~/.rustup`, `~/.npm`, `~/.gradle`, `~/.m2`, `~/go`, `~/Library/Caches`, …) and `writable_roots`. Everything else is read-only.
+- Read: everything except these paths under the home directory, which are hidden: `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.config/gh`, `~/.config/hub`, `~/.kube`, `~/.docker`, `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`, `~/.gem/credentials`, `~/.terraform.d/credentials.tfrc.json`, `~/.cargo/credentials.toml` (the rest of `~/.cargo` stays writable), `~/Library/Keychains` and `~/.microclaw`.
+- `~/.microclaw` stays hidden when the working directory is inside it (the default `~/.microclaw/working_dir`): the config file, database and runtime data cannot be read or listed; only the working directory is usable.
+- Environment: the command does not inherit credential-like variables (the names above, plus every `MICROCLAW_*` variable) from the MicroClaw process, unless the exact name is in `credential_env_allowlist`. `PATH`, `HOME`, locale and other variables are kept.
+- Landlock cannot hide files: with it, hidden paths are readable; install bubblewrap for the full sandbox. `microclaw doctor sandbox` says which mechanism is active.
 
 Quick opt-in:
 

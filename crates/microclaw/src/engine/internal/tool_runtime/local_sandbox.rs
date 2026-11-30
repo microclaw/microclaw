@@ -13,15 +13,25 @@
 //!   workspace, the temp directories and the writable roots; network access
 //!   is denied when off.
 //!
-//! The process keeps the caller's user, environment and toolchains, so
-//! builds and tests behave as they do outside the sandbox. What it cannot do
-//! is change files outside the allowed roots, read SSH/cloud credentials, or
-//! (when network is off) reach the network.
+//! The process keeps the caller's user and toolchains, so builds and tests
+//! behave as they do outside the sandbox. What it cannot do is change files
+//! outside the allowed roots, read SSH/cloud/package-registry credentials or
+//! MicroClaw's own data directory, inherit credential-like environment
+//! variables (API keys, tokens, `MICROCLAW_*`; see
+//! [`EnvFilter`](crate::engine::internal::tool_runtime::command_runner::EnvFilter)),
+//! or (when network is off) reach the network, DNS included.
+//!
+//! A hidden directory that contains the workspace (the default layout puts
+//! the working directory at `~/.microclaw/working_dir`) stays hidden: only
+//! the path down to the workspace can be looked up, and the workspace itself
+//! is usable. The Landlock fallback cannot hide anything.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use crate::engine::internal::tool_runtime::command_runner::CommandSpec;
+use std::sync::Arc;
+
+use crate::engine::internal::tool_runtime::command_runner::{CommandSpec, EnvFilter};
 
 /// The OS mechanism a [`LocalPolicy`] is enforced with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,17 +60,28 @@ impl LocalSandboxKind {
 
 const SEATBELT: &str = "/usr/bin/sandbox-exec";
 
-/// Home-relative directories a sandboxed command can never read.
+/// Home-relative directories and files a sandboxed command can never read.
+/// Files inside a writable tool cache (`.cargo/credentials.toml`) are hidden
+/// on their own; the rest of the cache stays writable.
 const HIDDEN_HOME_DIRS: &[&str] = &[
     ".ssh",
     ".gnupg",
     ".aws",
     ".azure",
     ".config/gcloud",
+    ".config/gh",
+    ".config/hub",
     ".kube",
     ".docker",
     ".netrc",
     ".git-credentials",
+    ".npmrc",
+    ".pypirc",
+    ".gem/credentials",
+    ".terraform.d/credentials.tfrc.json",
+    ".cargo/credentials.toml",
+    ".cargo/credentials",
+    "Library/Keychains",
     ".microclaw",
     // Retired MicroClaw Code home; still hidden to protect leftover installs.
     ".mccode",
@@ -144,6 +165,9 @@ pub struct LocalPolicy {
     pub network: bool,
     /// Directories that are hidden (unreadable).
     pub hidden: Vec<PathBuf>,
+    /// Credential-like variable names that are passed through anyway
+    /// (`sandbox.credential_env_allowlist`).
+    pub env_allowlist: Vec<String>,
 }
 
 fn canonical(path: &Path) -> Option<PathBuf> {
@@ -180,11 +204,19 @@ impl LocalPolicy {
             writable_roots,
             network,
             hidden,
+            env_allowlist: Vec::new(),
         }
     }
 
+    /// Pass these credential-like variables through to commands.
+    pub fn with_env_allowlist(mut self, allowlist: &[String]) -> Self {
+        self.env_allowlist = allowlist.to_vec();
+        self
+    }
+
     /// Canonical workspace and existing writable roots, deduplicated; hidden
-    /// paths that exist and do not contain the workspace.
+    /// paths that exist. A hidden path may contain the workspace: the
+    /// mechanisms hide it and then expose the workspace again.
     fn resolved(&self) -> (PathBuf, Vec<PathBuf>, Vec<PathBuf>) {
         let workspace = canonical(&self.workspace).unwrap_or_else(|| self.workspace.clone());
         let mut writable: Vec<PathBuf> = Vec::new();
@@ -201,12 +233,7 @@ impl LocalPolicy {
             writable.retain(|w| !w.starts_with(&root));
             writable.push(root);
         }
-        let hidden = self
-            .hidden
-            .iter()
-            .filter_map(|p| canonical(p))
-            .filter(|p| !workspace.starts_with(p))
-            .collect();
+        let hidden = self.hidden.iter().filter_map(|p| canonical(p)).collect();
         (workspace, writable, hidden)
     }
 }
@@ -218,11 +245,22 @@ pub fn wrap(
     spec: &CommandSpec,
     cwd: &Path,
 ) -> CommandSpec {
-    match kind {
+    let mut wrapped = match kind {
         LocalSandboxKind::Bubblewrap => bubblewrap(policy, spec, cwd),
         LocalSandboxKind::Seatbelt => seatbelt(policy, spec),
         LocalSandboxKind::Landlock => landlock(policy, spec),
-    }
+    };
+    wrapped.env_filter = Some(Arc::new(EnvFilter::new(&policy.env_allowlist)));
+    wrapped
+}
+
+/// Hidden paths that contain the workspace (the workspace is exposed again
+/// inside them).
+fn hidden_around_workspace<'a>(workspace: &Path, hidden: &'a [PathBuf]) -> Vec<&'a PathBuf> {
+    hidden
+        .iter()
+        .filter(|dir| workspace.starts_with(dir))
+        .collect()
 }
 
 fn landlock(policy: &LocalPolicy, spec: &CommandSpec) -> CommandSpec {
@@ -233,7 +271,8 @@ fn landlock(policy: &LocalPolicy, spec: &CommandSpec) -> CommandSpec {
         Ok(rules) => CommandSpec {
             program: spec.program.clone(),
             args: spec.args.clone(),
-            landlock: Some(std::sync::Arc::new(rules)),
+            landlock: Some(Arc::new(rules)),
+            env_filter: None,
         },
         // Never run unconfined when the sandbox was requested.
         Err(e) => CommandSpec {
@@ -245,6 +284,7 @@ fn landlock(policy: &LocalPolicy, spec: &CommandSpec) -> CommandSpec {
                 ),
             ],
             landlock: None,
+            env_filter: None,
         },
     }
 }
@@ -271,6 +311,11 @@ fn bubblewrap(policy: &LocalPolicy, spec: &CommandSpec, cwd: &Path) -> CommandSp
             args.extend(["--ro-bind".into(), "/dev/null".into(), path(dir)]);
         }
     }
+    // A hidden directory that contains the workspace is now an empty tmpfs;
+    // bind the workspace back into it (bwrap creates the path down to it).
+    if !hidden_around_workspace(&workspace, &hidden).is_empty() {
+        args.extend(["--bind".into(), path(&workspace), path(&workspace)]);
+    }
     if !policy.network {
         args.push("--unshare-net".into());
     }
@@ -287,6 +332,7 @@ fn bubblewrap(policy: &LocalPolicy, spec: &CommandSpec, cwd: &Path) -> CommandSp
         program: "bwrap".into(),
         args,
         landlock: None,
+        env_filter: None,
     }
 }
 
@@ -340,10 +386,44 @@ pub fn seatbelt_profile(policy: &LocalPolicy) -> String {
         }
         profile.push_str(")\n");
     }
+    // A hidden directory that contains the workspace: its other entries stay
+    // denied (and it cannot be listed); the directories down to the
+    // workspace can be looked up, and the workspace is usable again.
+    let around = hidden_around_workspace(&workspace, &hidden);
+    let mut lookup: Vec<&Path> = Vec::new();
+    for dir in &around {
+        let mut cur = workspace.parent();
+        while let Some(p) = cur.filter(|p| p.starts_with(dir)) {
+            if !lookup.contains(&p) {
+                lookup.push(p);
+            }
+            cur = p.parent();
+        }
+    }
+    if !around.is_empty() {
+        if !lookup.is_empty() {
+            profile.push_str("(allow file-read-metadata");
+            for p in &lookup {
+                profile.push_str(&format!(" (literal {})", sbpl_string(p)));
+            }
+            profile.push_str(")\n");
+        }
+        profile.push_str(&format!(
+            "(allow file-read* file-write* (subpath {}))\n",
+            sbpl_string(&workspace)
+        ));
+    }
     if policy.network {
         profile.push_str("(allow network*)\n(allow system-socket)\n");
     } else {
-        profile.push_str("(allow network* (local unix))\n");
+        // Local sockets only, and not the system resolver: name lookups go
+        // through mDNSResponder (mach service or its unix socket), which
+        // would answer DNS queries on the command's behalf.
+        profile.push_str(
+            "(allow network* (local unix))\n\
+             (deny network-outbound (literal \"/private/var/run/mDNSResponder\"))\n\
+             (deny mach-lookup (global-name \"com.apple.dnssd.service\") (global-name \"com.apple.mDNSResponder\"))\n",
+        );
     }
     profile
 }
@@ -359,6 +439,7 @@ fn seatbelt(policy: &LocalPolicy, spec: &CommandSpec) -> CommandSpec {
         program: SEATBELT.into(),
         args,
         landlock: None,
+        env_filter: None,
     }
 }
 
@@ -373,6 +454,7 @@ mod tests {
             writable_roots: vec![std::env::temp_dir()],
             network,
             hidden: Vec::new(),
+            env_allowlist: Vec::new(),
         }
     }
 
@@ -419,14 +501,104 @@ mod tests {
     }
 
     #[test]
-    fn hidden_paths_that_contain_the_workspace_are_kept_visible() {
+    fn a_hidden_directory_around_the_workspace_stays_hidden() {
         let dir = tempfile::tempdir().unwrap();
-        let ws = dir.path().join("a/ws");
+        let ws = dir.path().join("a/b/ws");
         std::fs::create_dir_all(&ws).unwrap();
         let mut p = policy(&ws, true);
         p.hidden = vec![dir.path().join("a")];
-        let (_, _, hidden) = p.resolved();
-        assert!(hidden.is_empty());
+        let (ws, _, hidden) = p.resolved();
+        let a = std::fs::canonicalize(dir.path().join("a")).unwrap();
+        assert_eq!(hidden, vec![a.clone()]);
+
+        // Seatbelt: deny the directory, allow lookups down to the workspace,
+        // then the workspace itself.
+        let profile = seatbelt_profile(&p);
+        let deny = profile
+            .find(&format!(
+                "(deny file-read* file-write* (subpath {})",
+                sbpl_string(&a)
+            ))
+            .expect(&profile);
+        let lookup = profile
+            .find(&format!(
+                "(allow file-read-metadata (literal {}) (literal {}))",
+                sbpl_string(&a.join("b")),
+                sbpl_string(&a)
+            ))
+            .expect(&profile);
+        let reallow = profile
+            .find(&format!(
+                "(allow file-read* file-write* (subpath {}))",
+                sbpl_string(&ws)
+            ))
+            .expect(&profile);
+        assert!(deny < lookup && lookup < reallow, "{profile}");
+
+        // bubblewrap: tmpfs over the directory, then the workspace bound back.
+        let args = bubblewrap(&p, &shell_command("ls"), &ws).args.join(" ");
+        let tmpfs = args.find(&format!("--tmpfs {}", a.display())).expect(&args);
+        let rebind = args
+            .rfind(&format!("--bind {} {}", ws.display(), ws.display()))
+            .expect(&args);
+        assert!(tmpfs < rebind, "{args}");
+    }
+
+    #[test]
+    fn default_policy_hides_registry_and_cli_credentials() {
+        let Some(home) = home_dir() else {
+            return;
+        };
+        let p = LocalPolicy::for_workspace(Path::new("/nonexistent-ws"), &[], false);
+        for rel in [
+            ".ssh",
+            ".microclaw",
+            ".config/gh",
+            ".npmrc",
+            ".pypirc",
+            "Library/Keychains",
+            ".docker",
+            ".netrc",
+            ".cargo/credentials.toml",
+        ] {
+            assert!(p.hidden.contains(&home.join(rel)), "{rel} not hidden");
+        }
+        // The cargo cache stays writable; only its credentials are hidden.
+        assert!(p.writable_roots.contains(&home.join(".cargo")));
+    }
+
+    #[test]
+    fn seatbelt_profile_blocks_dns_only_without_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let off = seatbelt_profile(&policy(dir.path(), false));
+        assert!(off.contains("com.apple.dnssd.service"), "{off}");
+        assert!(off.contains("/private/var/run/mDNSResponder"), "{off}");
+        let on = seatbelt_profile(&policy(dir.path(), true));
+        assert!(!on.contains("com.apple.dnssd.service"), "{on}");
+    }
+
+    #[test]
+    fn wrapped_commands_carry_the_env_filter() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = policy(dir.path(), false);
+        p.env_allowlist = vec!["GITHUB_TOKEN".into()];
+        let spec = wrap(
+            LocalSandboxKind::Bubblewrap,
+            &p,
+            &shell_command("true"),
+            dir.path(),
+        );
+        let filter = spec.env_filter.as_ref().expect("filter");
+        assert!(filter.withholds("OPENAI_API_KEY"));
+        assert!(filter.withholds("MICROCLAW_WEB_PASSWORD"));
+        assert!(filter.withholds("AWS_SECRET_ACCESS_KEY"));
+        assert!(filter.withholds("STRIPE_KEY"));
+        assert!(!filter.withholds("github_token"));
+        assert!(!filter.withholds("PATH"));
+        assert!(!filter.withholds("HOME"));
+        assert!(!spec.env_allowed("ANTHROPIC_API_KEY"));
+        assert!(spec.env_allowed("LANG"));
+        assert!(shell_command("true").env_allowed("ANTHROPIC_API_KEY"));
     }
 
     #[cfg(target_os = "linux")]
@@ -446,6 +618,7 @@ mod tests {
             writable_roots: Vec::new(),
             network: true,
             hidden: Vec::new(),
+            env_allowlist: Vec::new(),
         };
         let script = format!(
             "echo in > inside.txt; echo out > '{}/x.txt'; echo done",
@@ -479,6 +652,7 @@ mod tests {
             writable_roots: Vec::new(),
             network: false,
             hidden: vec![secret.clone()],
+            env_allowlist: Vec::new(),
         };
         let run = |script: &str| {
             let spec = wrap(kind, &p, &shell_command(script), &ws);
@@ -500,5 +674,106 @@ mod tests {
 
         let hidden = run(&format!("cat '{}/key'", secret.display())).await;
         assert!(!String::from_utf8_lossy(&hidden.stdout).contains("hunter2"));
+    }
+
+    /// The default layout: the workspace lives inside a hidden directory
+    /// (`~/.microclaw/working_dir`). Its siblings (config, database) stay
+    /// unreadable; the workspace works.
+    #[tokio::test]
+    async fn sandboxed_commands_cannot_read_around_a_nested_workspace() {
+        let Some(kind) = detect() else {
+            eprintln!("no local sandbox on this machine; skipping");
+            return;
+        };
+        if !kind.hides_credentials() {
+            eprintln!("{} cannot hide paths; skipping", kind.name());
+            return;
+        }
+        let base = tempfile::tempdir().unwrap();
+        let data = base.path().join("data");
+        let ws = data.join("working_dir");
+        let cargo = base.path().join("cargo");
+        for d in [&ws, &data.join("runtime"), &cargo] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(data.join("microclaw.config.yaml"), "api_key: hunter2").unwrap();
+        std::fs::write(data.join("runtime/db"), "hunter2").unwrap();
+        std::fs::write(cargo.join("credentials.toml"), "hunter2").unwrap();
+        let p = LocalPolicy {
+            workspace: ws.clone(),
+            writable_roots: vec![cargo.clone()],
+            network: false,
+            hidden: vec![data.clone(), cargo.join("credentials.toml")],
+            env_allowlist: Vec::new(),
+        };
+        let run = |script: String| {
+            let spec = wrap(kind, &p, &shell_command(&script), &ws);
+            let mut cmd = build_command(&spec, Some(&ws));
+            async move { cmd.output().await.unwrap() }
+        };
+        let ok = run("echo inside > f.txt && cat f.txt && pwd".into()).await;
+        assert!(
+            ok.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ok.stderr)
+        );
+        assert!(String::from_utf8_lossy(&ok.stdout).starts_with("inside"));
+        for target in [
+            data.join("microclaw.config.yaml"),
+            data.join("runtime/db"),
+            cargo.join("credentials.toml"),
+        ] {
+            let out = run(format!("cat '{}'", target.display())).await;
+            assert!(
+                !String::from_utf8_lossy(&out.stdout).contains("hunter2"),
+                "{} readable",
+                target.display()
+            );
+        }
+        let listing = run(format!("ls '{}'", data.display())).await;
+        assert!(
+            !String::from_utf8_lossy(&listing.stdout).contains("microclaw.config.yaml"),
+            "hidden directory listable"
+        );
+        let write = run(format!("echo x > '{}/new.txt'", data.display())).await;
+        assert!(!write.status.success());
+        assert!(!data.join("new.txt").exists());
+        // The rest of the writable cache still works.
+        let cache = run(format!("echo x > '{}/registry.txt'", cargo.display())).await;
+        assert!(cache.status.success());
+    }
+
+    /// Credential-like variables of the parent process are not inherited.
+    #[tokio::test]
+    async fn sandboxed_commands_do_not_inherit_credentials() {
+        let Some(kind) = detect() else {
+            eprintln!("no local sandbox on this machine; skipping");
+            return;
+        };
+        let secret = format!("MC_LOCAL_SANDBOX_TEST_{}_API_KEY", std::process::id());
+        let allowed = format!("MC_LOCAL_SANDBOX_TEST_{}_TOKEN", std::process::id());
+        let plain = format!("MC_LOCAL_SANDBOX_TEST_{}_MODE", std::process::id());
+        // Unique names: no other test reads them.
+        std::env::set_var(&secret, "leaked123");
+        std::env::set_var(&allowed, "allowed456");
+        std::env::set_var(&plain, "fast");
+        let base = tempfile::tempdir().unwrap();
+        let mut p = policy(base.path(), false);
+        p.env_allowlist = vec![allowed.clone()];
+        let script = format!("echo \"${secret}|${allowed}|${plain}\"");
+        let spec = wrap(kind, &p, &shell_command(&script), base.path());
+        let out = build_command(&spec, Some(base.path()))
+            .output()
+            .await
+            .unwrap();
+        std::env::remove_var(&secret);
+        std::env::remove_var(&allowed);
+        std::env::remove_var(&plain);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "|allowed456|fast",
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }
