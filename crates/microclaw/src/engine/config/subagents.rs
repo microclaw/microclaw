@@ -16,6 +16,10 @@ pub(crate) fn default_subagent_announce() -> bool {
     false
 }
 
+pub(crate) fn default_subagent_report_to_parent() -> bool {
+    true
+}
+
 pub(crate) fn default_subagent_progress_min_interval_secs() -> u64 {
     45
 }
@@ -259,6 +263,11 @@ pub struct SubagentConfig {
     pub run_timeout_secs: u64,
     #[serde(default = "default_subagent_announce")]
     pub announce_to_chat: bool,
+    /// When a top-level run ends, hand its result to the chat's main agent
+    /// as a follow-up message (folded into a running turn, or its own turn),
+    /// so the main agent writes the reply. Default: true.
+    #[serde(default = "default_subagent_report_to_parent")]
+    pub report_to_parent: bool,
     #[serde(default)]
     pub fan_in_summary: bool,
     #[serde(default)]
@@ -290,6 +299,7 @@ impl Default for SubagentConfig {
             max_active_per_chat: default_subagent_max_active_per_chat(),
             run_timeout_secs: default_subagent_run_timeout_secs(),
             announce_to_chat: default_subagent_announce(),
+            report_to_parent: default_subagent_report_to_parent(),
             fan_in_summary: false,
             progress_reports: false,
             progress_min_interval_secs: default_subagent_progress_min_interval_secs(),

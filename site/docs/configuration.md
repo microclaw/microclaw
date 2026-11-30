@@ -71,6 +71,11 @@ At runtime, at least one channel must be enabled:
 | `provider_presets.<id>` | `{}` | Optional reusable provider profiles for channel/bot overrides. Each profile can define `provider`, `api_key`, `llm_base_url`, `llm_user_agent`, `default_model`, and `show_thinking` |
 | `show_thinking` | `false` | Show model reasoning/thinking text in channel output when the selected provider/profile supports it |
 | `llm_base_url` | provider preset default | Optional custom base URL |
+| `llm_connect_timeout_secs` | `30` | Seconds to wait for a connection to the model provider (`0` = no limit) |
+| `llm_stream_idle_timeout_secs` | `180` | A streaming model call that receives no data for this long ends with a retryable error instead of hanging the chat (`0` = no limit) |
+| `llm_request_timeout_secs` | `600` | Wall-clock limit of one non-streaming model call (`0` = no limit) |
+| `max_bash_timeout_secs` | `600` | Upper bound for the `timeout_secs` the model asks `bash` for; a configured bash timeout (`tool_timeout_overrides.bash` / `default_tool_timeout_secs`) above it is kept |
+| `queued_message_ack` | `true` | On chat channels, a message that has to wait behind a running turn gets one short notice per turn ("still working on the previous message"), in the chat's language (Chinese or English) |
 | `openai_compat_body_overrides` | `{}` | Global request-body overrides for OpenAI-compatible providers (`openai`, `openrouter`, `deepseek`, `ollama`, etc.) |
 | `openai_compat_body_overrides_by_provider` | `{}` | Provider-specific OpenAI-compatible request-body overrides (keyed by provider name, case-insensitive) |
 | `openai_compat_body_overrides_by_model` | `{}` | Model-specific OpenAI-compatible request-body overrides (keyed by exact model name) |
@@ -133,7 +138,8 @@ At runtime, at least one channel must be enabled:
 | `subagents.announce_relay_interval_secs` | `15` | Polling interval for retrying pending completion notices back to parent chats |
 | `subagents.max_tokens_per_run` | `400000` | Per-run token budget ceiling used by `sessions_spawn` and `subagents_orchestrate` |
 | `subagents.orchestrate_max_workers` | `5` | Worker cap for `subagents_orchestrate` fan-out |
-| `subagents.announce_to_chat` | `true` | Post sub-agent completion notices back into the parent chat |
+| `subagents.report_to_parent` | `true` | When a top-level run ends (completed, failed, timed out or cancelled), hand a labelled, clipped result (`[sub-agent <label> finished: <status>]`) to the chat's main agent as a follow-up message — folded into a running turn, or answered by a turn of its own — so the main agent writes the reply, delivered like any other (usage footer, outbox). The turn acts for the person who started the run. Runs stopped with `/stop` and runs a `subagents_orchestrate wait=true` call collects itself are not reported |
+| `subagents.announce_to_chat` | `false` | Also post the raw sub-agent status notice (status, tokens, clipped result) straight into the parent chat |
 | `subagents.thread_bound_routing_enabled` | `true` | Route thread replies to the currently focused sub-agent when supported |
 | `subagents.acp.enabled` | `false` | Enable ACP-backed external subagent execution for `sessions_spawn(runtime="acp")` |
 | `subagents.acp.command` | unset | Inline default ACP worker command used when no named target is selected |

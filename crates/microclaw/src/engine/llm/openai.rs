@@ -129,6 +129,7 @@ pub(crate) fn process_openai_stream_event(
 
 pub struct OpenAiProvider {
     http: reqwest::Client,
+    timeouts: LlmTimeouts,
     key_pool: KeyPool,
     codex_account_id: Option<String>,
     provider: String,
@@ -199,14 +200,17 @@ impl OpenAiProvider {
             (config.api_key.clone(), None)
         };
 
+        let timeouts = LlmTimeouts::from_config(config);
         OpenAiProvider {
-            http: reqwest::Client::builder()
+            http: timeouts
+                .client_builder()
                 .user_agent(llm_user_agent(&config.llm_user_agent))
                 .build()
                 .unwrap_or_else(|e| {
                     warn!("Failed to build LLM HTTP client with user-agent: {e}");
                     reqwest::Client::new()
                 }),
+            timeouts,
             key_pool: KeyPool::new(&api_key, &config.api_keys),
             codex_account_id,
             provider: config.llm_provider.clone(),
@@ -712,7 +716,7 @@ impl LlmProvider for OpenAiProvider {
             if !api_key.trim().is_empty() {
                 req = req.header("Authorization", format!("Bearer {api_key}"));
             }
-            let response = match req.send().await {
+            let response = match self.timeouts.bound_request(req).send().await {
                 Ok(r) => r,
                 Err(e) if is_retryable_transport_error(&e) && retries < max_retries => {
                     retries += 1;
@@ -893,7 +897,7 @@ impl LlmProvider for OpenAiProvider {
             if !api_key.trim().is_empty() {
                 req = req.header("Authorization", format!("Bearer {api_key}"));
             }
-            let response = req.send().await?;
+            let response = self.timeouts.stream_step(req.send()).await??;
             let status = response.status();
             if status.is_success() {
                 break response;
@@ -938,7 +942,7 @@ impl LlmProvider for OpenAiProvider {
         let mut tool_calls: std::collections::BTreeMap<usize, StreamToolUseBlock> =
             std::collections::BTreeMap::new();
 
-        'outer: while let Some(chunk_res) = byte_stream.next().await {
+        'outer: while let Some(chunk_res) = self.timeouts.stream_step(byte_stream.next()).await? {
             let chunk = match chunk_res {
                 Ok(c) => c,
                 Err(_) => break,
@@ -1095,7 +1099,7 @@ impl OpenAiProvider {
                     req = req.header("ChatGPT-Account-ID", account_id);
                 }
             }
-            let response = match req.send().await {
+            let response = match self.timeouts.bound_request(req).send().await {
                 Ok(r) => r,
                 Err(e) if is_retryable_transport_error(&e) && retries < max_retries => {
                     retries += 1;
@@ -2160,6 +2164,73 @@ mod tests {
         .unwrap();
         assert_eq!(saved["tokens"]["access_token"], "refreshed-token");
         assert_eq!(saved["tokens"]["refresh_token"], "refresh-2");
+    }
+
+    /// A provider that accepts the request and then goes silent must not hang
+    /// the chat: the streaming call ends after `llm_stream_idle_timeout_secs`
+    /// with an error hosts treat as retryable, and a non-streaming call ends
+    /// after `llm_request_timeout_secs`.
+    #[tokio::test]
+    async fn stalled_provider_ends_the_call_with_a_retryable_error() {
+        use crate::engine::headless::classify_run_error;
+
+        for stream in [true, false] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                // Keep every connection open and silent after the headers.
+                let mut open = Vec::new();
+                while let Ok((mut socket, _)) = listener.accept().await {
+                    let mut buf = [0u8; 8192];
+                    let _ = socket.read(&mut buf).await;
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"he\"}}]}\n\n",
+                        )
+                        .await;
+                    open.push(socket);
+                }
+            });
+            let mut config = Config::test_defaults();
+            config.llm_provider = "openai".into();
+            config.model = "gpt-test".into();
+            config.api_key = "k".into();
+            config.llm_base_url = Some(format!("http://{addr}/v1"));
+            config.llm_stream_idle_timeout_secs = 1;
+            config.llm_request_timeout_secs = 1;
+            let provider = OpenAiProvider::new(&config);
+            let messages = vec![Message {
+                role: "user".into(),
+                content: MessageContent::Text("hi".into()),
+            }];
+            let started = std::time::Instant::now();
+            let result = tokio::time::timeout(Duration::from_secs(30), async {
+                if stream {
+                    provider.send_message_stream("", messages, None, None).await
+                } else {
+                    provider.send_message("", messages, None).await
+                }
+            })
+            .await
+            .expect("the call must not hang");
+            let error = result.expect_err("a stalled provider is an error");
+            let classified = classify_run_error(&anyhow::Error::new(error));
+            assert!(
+                classified.retryable,
+                "stream={stream}: {}",
+                classified.message
+            );
+            if stream {
+                assert!(
+                    classified.message.contains("stalled"),
+                    "{}",
+                    classified.message
+                );
+                assert!(started.elapsed() < Duration::from_secs(10));
+            }
+            server.abort();
+        }
     }
 
     #[tokio::test]

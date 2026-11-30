@@ -82,6 +82,12 @@ When a user sends a follow-up while a turn is mid-flight, `enable_mid_turn_injec
 
 Telegram, Discord, Slack, Feishu, and WeChat used to drain `AgentEvent`s only after the agent loop returned, which meant a user who sent a follow-up mid-turn saw nothing until the turn ended. The shared helper in `src/channels/event_tap.rs` now consumes events concurrently with the agent loop on every channel adapter, so a `MidTurnInjection` event triggers an immediate ack message on the channel where the follow-up was sent. Controlled by the `mid_turn_injection_echo` config flag (default `true`); has no effect when `enable_mid_turn_injection` is `false`. Feishu's existing in-place progress message picks up the ack as an extra line; the other channels post a small standalone ack.
 
+Since 1.1.1 the user hears back the moment a message is queued, not only when it is folded in: the first message that has to wait behind a running turn gets one short notice per turn ("收到，正在处理上一条，稍后一并回复。" in a Chinese chat, English otherwise; `queued_message_ack`, default `true`), and the fold-time echo is skipped when that notice already went out.
+
+### Sub-agent results and bounded waits
+
+A finished `sessions_spawn` run reports back through the main agent (`subagents.report_to_parent`, default `true`): the engine hands `ChannelRegistry::dispatch_follow_up` a labelled, clipped result; the Server (`channels::inbound::process_follow_up`) stores it without a sender record and queues it like a user message — folded into a running turn, or answered by a turn of its own that acts for the person who started the run. `/stop` also cancels the chat's running sub-agents. Waits are bounded: a model-chosen bash `timeout_secs` by `max_bash_timeout_secs`, model HTTP calls by `llm_connect_timeout_secs` / `llm_stream_idle_timeout_secs` / `llm_request_timeout_secs`, and `subagents_orchestrate` defaults to `wait: false`.
+
 ## Limits that still matter
 
 - Streaming visibility is strongest on the web surface. Chat channels consume `MidTurnInjection` events concurrently with the agent loop and ack them in real time, and Telegram / Discord / Slack can additionally show a throttled progress heartbeat during long tool loops — an editable "⏳ Working — step N…" message that flips to "✅ Done" (opt-in via `channels.<name>.progress_updates`, see `src/channels/event_tap.rs` and `docs/roadmap/non-web-channel-progress-events-plan.md`).

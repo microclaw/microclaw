@@ -26,8 +26,8 @@ use serde_json::json;
 
 use crate::channels::capabilities::ChannelDeclaration;
 use crate::channels::inbound::{
-    parse_approval_button_id, process_button_tap, process_inbound, ButtonTap, InboundMessage,
-    InboundOutcome,
+    install_follow_up_handler, parse_approval_button_id, process_button_tap, process_follow_up,
+    process_inbound, queued_ack_text, ButtonTap, InboundMessage, InboundOutcome,
 };
 use crate::channels::startup_guard::mark_channel_started;
 use crate::config::Config;
@@ -36,7 +36,7 @@ use crate::runtime::AppState;
 use microclaw::engine::channel::ConversationKind;
 use microclaw::engine::channel_adapter::{
     send_parts_in_order, ButtonTapHandle, ChannelAdapter, ChannelButton, ChannelCapabilities,
-    ChannelRegistry, OutboundContext, PartialDelivery,
+    ChannelRegistry, ChatFollowUp, OutboundContext, PartialDelivery, SUBAGENT_REPORT_SENDER,
 };
 use microclaw::engine::storage::db::Database;
 use microclaw::protocol::error::MicroClawError;
@@ -1292,6 +1292,199 @@ async fn turn_over_a_budget_is_refused_with_a_message(case: &'static ChannelCase
     assert_eq!(h.calls(), calls_before, "{}: no model call", h.base());
 }
 
+// --- 1.1.1: queued notice, sub-agent reports --------------------------------
+
+fn notices(h: &Harness) -> Vec<String> {
+    h.adapter
+        .sent()
+        .into_iter()
+        .filter_map(|s| match s {
+            Sent::Notice { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+fn chat_of(h: &Harness, msg: &InboundMessage) -> i64 {
+    h.state
+        .db
+        .resolve_or_create_chat_id(&msg.channel, &msg.external_chat_id, None, &msg.db_chat_type)
+        .unwrap()
+}
+
+fn report(h: &Harness, chat_id: i64, sender_id: Option<String>, restricted: bool) -> ChatFollowUp {
+    ChatFollowUp {
+        channel: h.channel.clone(),
+        chat_id,
+        sender_name: SUBAGENT_REPORT_SENDER.to_string(),
+        content: "[sub-agent research (run-1) finished: completed]\nThe answer is 42.".into(),
+        sender_id,
+        restricted,
+    }
+}
+
+/// A message that has to wait behind a running turn is acknowledged at once,
+/// once per turn however many arrive, in the chat's language.
+async fn queued_message_gets_one_immediate_notice(case: &'static ChannelCase) {
+    for (first_text, later, chinese) in [
+        (
+            "first question",
+            ["second question", "third question"],
+            false,
+        ),
+        ("第一个问题", ["第二个问题", "第三个问题"], true),
+    ] {
+        let h = Harness::new(case, Script::GatedReply, |cfg, _| {
+            cfg.enable_mid_turn_injection = false;
+        });
+        let base = h.base();
+        let first = h.private(first_text).await;
+        let running = tokio::spawn(process_inbound(h.state.clone(), first));
+        eventually("the first turn to reach the model", || {
+            h.seen.lock().unwrap().len() == 1
+        })
+        .await;
+        for text in later {
+            let msg = h.private(text).await;
+            assert_eq!(h.run(msg).await, InboundOutcome::Queued, "{base}");
+        }
+        let expected = queued_ack_text(chinese);
+        let acks: Vec<String> = notices(&h).into_iter().filter(|n| n == expected).collect();
+        assert_eq!(acks.len(), 1, "{base}: {:?}", notices(&h));
+        assert!(h.replies().is_empty(), "{base}");
+
+        h.gate.add_permits(8);
+        running.await.unwrap();
+        eventually("the queued messages answered", || h.replies().len() == 2).await;
+        assert_eq!(
+            notices(&h).iter().filter(|n| *n == expected).count(),
+            1,
+            "{base}: no second notice"
+        );
+    }
+}
+
+/// A finished sub-agent run's report reaches the chat's main agent, which
+/// writes the reply; the reply is delivered like any other. The report is
+/// stored without a sender record, and no "queued" notice goes out for it.
+async fn subagent_report_is_answered_by_the_main_agent(case: &'static ChannelCase) {
+    let h = Harness::new(case, Script::GatedReply, |_, _| {});
+    let base = h.base();
+    h.gate.add_permits(8);
+    let msg = h.private("hello").await;
+    let chat_id = chat_of(&h, &msg);
+    install_follow_up_handler(&h.state);
+    assert!(h.state.channel_registry.dispatch_follow_up(report(
+        &h,
+        chat_id,
+        msg.sender_id.clone(),
+        false
+    )));
+
+    eventually("the reply about the report", || h.replies().len() == 1).await;
+    assert_eq!(h.replies(), ["reply 1"], "{base}");
+    let seen = h.seen.lock().unwrap().clone();
+    assert!(
+        seen[0].contains("finished: completed") && seen[0].contains("The answer is 42."),
+        "{base}: {seen:?}"
+    );
+    let stored = h.state.db.get_all_messages(chat_id).unwrap();
+    let report_row = stored
+        .iter()
+        .find(|m| m.content.contains("finished: completed"))
+        .expect("report stored");
+    assert!(!report_row.is_from_bot, "{base}");
+    assert_eq!(report_row.sender_name, SUBAGENT_REPORT_SENDER, "{base}");
+    assert!(
+        h.state
+            .db
+            .message_sender_keys(chat_id, std::slice::from_ref(&report_row.id))
+            .unwrap()
+            .is_empty(),
+        "{base}: the report must not be attributed to a member"
+    );
+    assert!(notices(&h).is_empty(), "{base}: {:?}", notices(&h));
+}
+
+/// A report that arrives while a turn runs is folded into it (mid-turn
+/// injection, without the user-facing "folding it in" echo), or answered by
+/// a turn of its own right after it.
+async fn subagent_report_behind_a_running_turn_is_answered_after_it(case: &'static ChannelCase) {
+    for inject in [false, true] {
+        let h = Harness::new(case, Script::GatedReply, |cfg, _| {
+            cfg.enable_mid_turn_injection = inject;
+        });
+        let base = h.base();
+        let first = h.private("first question").await;
+        let chat_id = chat_of(&h, &first);
+        let running = tokio::spawn(process_inbound(h.state.clone(), first.clone()));
+        eventually("the first turn to reach the model", || {
+            h.seen.lock().unwrap().len() == 1
+        })
+        .await;
+        assert_eq!(
+            process_follow_up(h.state.clone(), report(&h, chat_id, None, false)).await,
+            InboundOutcome::Queued,
+            "{base}"
+        );
+        h.gate.add_permits(8);
+        running.await.unwrap();
+
+        if inject {
+            // Folded into the running turn: one reply, written after the
+            // model saw the report.
+            eventually("the folded reply", || h.replies().len() == 1).await;
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            assert_eq!(h.replies(), ["reply 2"], "{base}");
+        } else {
+            eventually("the reply to the report", || h.replies().len() == 2).await;
+            assert_eq!(h.replies(), ["reply 1", "reply 2"], "{base}");
+        }
+        let seen = h.seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2, "{base}: {seen:?}");
+        assert!(seen[1].contains("finished: completed"), "{base}: {seen:?}");
+        assert!(
+            !notices(&h).iter().any(|n| n.contains("follow-up")),
+            "{base}: a runtime report is not echoed as the user's follow-up: {:?}",
+            notices(&h)
+        );
+    }
+}
+
+/// The turn that answers a report acts for the person who started the run,
+/// and fails closed: a requester who was not an operator, or an unknown one
+/// on a channel with an operator list, cannot run operator-only tools.
+async fn subagent_report_turn_acts_for_the_requester_fail_closed(case: &'static ChannelCase) {
+    for (sender, restricted, outcome) in [
+        (Some("the-operator"), true, "denied_operator"),
+        (None, false, "denied_operator"),
+        (Some("the-operator"), false, "approval_required"),
+    ] {
+        let h = Harness::new(case, Script::HighRiskTool, |cfg, channel| {
+            cfg.high_risk_tool_user_confirmation_required = true;
+            cfg.approval_channels.push(channel.to_string());
+            cfg.operators
+                .insert(channel.to_string(), vec!["the-operator".into()]);
+        });
+        let base = h.base();
+        let msg = h.private("unused").await;
+        let chat_id = chat_of(&h, &msg);
+        let follow_up = report(&h, chat_id, sender.map(str::to_string), restricted);
+        assert_eq!(
+            process_follow_up(h.state.clone(), follow_up).await,
+            InboundOutcome::Replied,
+            "{base}"
+        );
+        let rows = audit_rows(&h, 1).await;
+        assert!(
+            rows.iter().any(|r| r.tool == "bash"
+                && r.outcome == outcome
+                && r.sender_id.as_deref() == sender),
+            "{base} ({sender:?}, restricted={restricted}): {rows:?}"
+        );
+    }
+}
+
 // --- the channels ----------------------------------------------------------
 
 macro_rules! contract {
@@ -1392,6 +1585,26 @@ macro_rules! contract {
             #[tokio::test]
             async fn turn_over_a_budget_is_refused_with_a_message() {
                 super::turn_over_a_budget_is_refused_with_a_message(&CASE).await;
+            }
+
+            #[tokio::test]
+            async fn queued_message_gets_one_immediate_notice() {
+                super::queued_message_gets_one_immediate_notice(&CASE).await;
+            }
+
+            #[tokio::test]
+            async fn subagent_report_is_answered_by_the_main_agent() {
+                super::subagent_report_is_answered_by_the_main_agent(&CASE).await;
+            }
+
+            #[tokio::test]
+            async fn subagent_report_behind_a_running_turn_is_answered_after_it() {
+                super::subagent_report_behind_a_running_turn_is_answered_after_it(&CASE).await;
+            }
+
+            #[tokio::test]
+            async fn subagent_report_turn_acts_for_the_requester_fail_closed() {
+                super::subagent_report_turn_acts_for_the_requester_fail_closed(&CASE).await;
             }
         }
     };

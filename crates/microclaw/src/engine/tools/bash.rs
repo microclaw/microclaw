@@ -17,6 +17,8 @@ pub struct BashTool {
     working_dir: PathBuf,
     working_dir_isolation: WorkingDirIsolation,
     default_timeout_secs: u64,
+    /// Cap for a `timeout_secs` the model asks for (`max_bash_timeout_secs`).
+    max_timeout_secs: u64,
     sandbox_router: Option<Arc<SandboxRouter>>,
     /// Compiled command-content patterns that always force operator approval,
     /// independent of `tool_risk` chat-level gating. Empty = no inspection.
@@ -44,6 +46,7 @@ impl BashTool {
             working_dir: PathBuf::from(working_dir),
             working_dir_isolation,
             default_timeout_secs: 120,
+            max_timeout_secs: 600,
             sandbox_router: None,
             dangerous_patterns: Vec::new(),
             rtk: None,
@@ -140,6 +143,22 @@ impl BashTool {
     pub fn with_default_timeout_secs(mut self, timeout_secs: u64) -> Self {
         self.default_timeout_secs = timeout_secs;
         self
+    }
+
+    /// Cap the `timeout_secs` the model may ask for. The configured default
+    /// timeout is never cut below its own value.
+    pub fn with_max_timeout_secs(mut self, timeout_secs: u64) -> Self {
+        self.max_timeout_secs = timeout_secs;
+        self
+    }
+
+    /// The timeout of one call: the model's request, bounded by the cap.
+    fn effective_timeout_secs(&self, requested: Option<u64>) -> u64 {
+        let cap = self.max_timeout_secs.max(self.default_timeout_secs);
+        match requested {
+            Some(secs) if secs > 0 => secs.min(cap),
+            _ => self.default_timeout_secs,
+        }
     }
 
     pub fn with_sandbox_router(mut self, router: Arc<SandboxRouter>) -> Self {
@@ -478,7 +497,10 @@ impl Tool for BashTool {
                     },
                     "timeout_secs": {
                         "type": "integer",
-                        "description": "Timeout in seconds (defaults to configured tool timeout budget)"
+                        "description": format!(
+                            "Timeout in seconds (defaults to the configured tool timeout budget; at most {} s). For longer jobs use run_in_background when available.",
+                            self.max_timeout_secs.max(self.default_timeout_secs)
+                        )
                     }
                 }),
                 &["command"],
@@ -512,10 +534,8 @@ impl Tool for BashTool {
             }
         }
 
-        let timeout_secs = input
-            .get("timeout_secs")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(self.default_timeout_secs);
+        let timeout_secs =
+            self.effective_timeout_secs(input.get("timeout_secs").and_then(|v| v.as_u64()));
         let base_dir =
             super::resolve_tool_working_dir(&self.working_dir, self.working_dir_isolation, &input);
         // A direct workspace (an SDK coding host's project folder) runs
@@ -878,6 +898,24 @@ mod tests {
         assert!(result.content.contains("bash_output"), "{}", result.content);
         assert_eq!(registry.jobs("shared").len(), 1);
         registry.kill("shared", &ids[0]).await.unwrap();
+    }
+
+    #[test]
+    fn model_chosen_timeout_is_capped() {
+        let tool = BashTool::new(".")
+            .with_default_timeout_secs(120)
+            .with_max_timeout_secs(600);
+        assert_eq!(tool.effective_timeout_secs(None), 120);
+        assert_eq!(tool.effective_timeout_secs(Some(0)), 120);
+        assert_eq!(tool.effective_timeout_secs(Some(30)), 30);
+        assert_eq!(tool.effective_timeout_secs(Some(86_400)), 600);
+        // A configured default above the cap is kept.
+        let tool = BashTool::new(".")
+            .with_default_timeout_secs(900)
+            .with_max_timeout_secs(600);
+        assert_eq!(tool.effective_timeout_secs(Some(86_400)), 900);
+        let schema = tool.definition().input_schema.to_string();
+        assert!(schema.contains("at most 900 s"), "{schema}");
     }
 
     #[tokio::test]

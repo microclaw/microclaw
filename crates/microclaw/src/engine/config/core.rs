@@ -117,6 +117,16 @@ pub struct Config {
     pub max_tool_iterations: usize,
     #[serde(default = "default_compaction_timeout_secs")]
     pub compaction_timeout_secs: u64,
+    /// Seconds to wait for a TCP/TLS connection to the model provider.
+    #[serde(default = "default_llm_connect_timeout_secs")]
+    pub llm_connect_timeout_secs: u64,
+    /// A streaming model call that receives no data for this many seconds
+    /// ends with a retryable error instead of hanging the chat. `0` = off.
+    #[serde(default = "default_llm_stream_idle_timeout_secs")]
+    pub llm_stream_idle_timeout_secs: u64,
+    /// Wall-clock limit of one non-streaming model call. `0` = off.
+    #[serde(default = "default_llm_request_timeout_secs")]
+    pub llm_request_timeout_secs: u64,
     /// Optional per-task auxiliary model overrides (e.g. a cheaper model for
     /// compaction). Empty by default, in which case the main model is used.
     #[serde(default)]
@@ -336,6 +346,11 @@ pub struct Config {
     pub compact_keep_recent: usize,
     #[serde(default = "default_tool_timeout_secs")]
     pub default_tool_timeout_secs: u64,
+    /// Upper bound for a `timeout_secs` the model asks `bash` for. The
+    /// configured bash timeout (`tool_timeout_overrides` /
+    /// `default_tool_timeout_secs`) is never cut below its own value.
+    #[serde(default = "default_max_bash_timeout_secs")]
+    pub max_bash_timeout_secs: u64,
     #[serde(default)]
     pub tool_timeout_overrides: HashMap<String, u64>,
     #[serde(default = "default_mcp_request_timeout_secs")]
@@ -393,6 +408,11 @@ pub struct Config {
     /// Default: true. Has no effect when `enable_mid_turn_injection` is false.
     #[serde(default = "default_true")]
     pub mid_turn_injection_echo: bool,
+    /// On chat channels, answer a message that has to wait behind a running
+    /// turn with one short notice per turn ("still working on the previous
+    /// message"). Default: true.
+    #[serde(default = "default_true")]
+    pub queued_message_ack: bool,
     /// Maximum number of tools to execute concurrently in a single wave.
     #[serde(default = "default_parallel_tool_max_concurrency")]
     pub parallel_tool_max_concurrency: usize,
@@ -1087,6 +1107,9 @@ impl Config {
             max_tokens: 8192,
             max_tool_iterations: 100,
             compaction_timeout_secs: 180,
+            llm_connect_timeout_secs: default_llm_connect_timeout_secs(),
+            llm_stream_idle_timeout_secs: default_llm_stream_idle_timeout_secs(),
+            llm_request_timeout_secs: default_llm_request_timeout_secs(),
             aux_models: AuxModels::default(),
             fallback_model: None,
             max_history_messages: 50,
@@ -1161,6 +1184,7 @@ impl Config {
             self_recheck: SelfRecheckConfig::default(),
             compact_keep_recent: 20,
             default_tool_timeout_secs: default_tool_timeout_secs(),
+            max_bash_timeout_secs: default_max_bash_timeout_secs(),
             tool_timeout_overrides: HashMap::new(),
             default_mcp_request_timeout_secs: default_mcp_request_timeout_secs(),
             discord_bot_token: None,
@@ -1224,6 +1248,7 @@ impl Config {
             chat_turn_queue_max_pending: 20,
             enable_mid_turn_injection: true,
             mid_turn_injection_echo: true,
+            queued_message_ack: true,
             parallel_tool_max_concurrency: 8,
             tool_concurrency_overrides: HashMap::new(),
         }

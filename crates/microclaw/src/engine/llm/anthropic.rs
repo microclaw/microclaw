@@ -2,6 +2,7 @@ use super::*;
 
 pub struct AnthropicProvider {
     http: reqwest::Client,
+    timeouts: LlmTimeouts,
     key_pool: KeyPool,
     model: String,
     max_tokens: u32,
@@ -32,8 +33,13 @@ fn context_management_body(trigger: usize, keep: usize) -> serde_json::Value {
 
 impl AnthropicProvider {
     pub fn new(config: &Config) -> Self {
+        let timeouts = LlmTimeouts::from_config(config);
         AnthropicProvider {
-            http: reqwest::Client::new(),
+            http: timeouts.client_builder().build().unwrap_or_else(|e| {
+                warn!("Failed to build LLM HTTP client with timeouts: {e}");
+                reqwest::Client::new()
+            }),
+            timeouts,
             key_pool: KeyPool::new(&config.api_key, &config.api_keys),
             model: config.model.clone(),
             max_tokens: config.max_tokens,
@@ -104,15 +110,18 @@ impl AnthropicProvider {
 
         let body = self.build_request_body(&streamed_request)?;
         let response = self
-            .http
-            .post(&self.base_url)
-            .header("x-api-key", self.key_pool.current())
-            .header("anthropic-version", "2023-06-01")
-            .header("content-type", "application/json")
-            .headers(self.extra_headers())
-            .json(&body)
-            .send()
-            .await?;
+            .timeouts
+            .stream_step(
+                self.http
+                    .post(&self.base_url)
+                    .header("x-api-key", self.key_pool.current())
+                    .header("anthropic-version", "2023-06-01")
+                    .header("content-type", "application/json")
+                    .headers(self.extra_headers())
+                    .json(&body)
+                    .send(),
+            )
+            .await??;
 
         let status = response.status();
         if !status.is_success() {
@@ -136,7 +145,7 @@ impl AnthropicProvider {
             std::collections::HashMap::new();
         let mut ordered_indexes: Vec<usize> = Vec::new();
 
-        'outer: while let Some(chunk_res) = byte_stream.next().await {
+        'outer: while let Some(chunk_res) = self.timeouts.stream_step(byte_stream.next()).await? {
             let chunk = match chunk_res {
                 Ok(c) => c,
                 Err(_) => break,
@@ -392,13 +401,16 @@ impl LlmProvider for AnthropicProvider {
 
         loop {
             let send_result = self
-                .http
-                .post(&self.base_url)
-                .header("x-api-key", self.key_pool.current())
-                .header("anthropic-version", "2023-06-01")
-                .header("content-type", "application/json")
-                .headers(self.extra_headers())
-                .json(&body)
+                .timeouts
+                .bound_request(
+                    self.http
+                        .post(&self.base_url)
+                        .header("x-api-key", self.key_pool.current())
+                        .header("anthropic-version", "2023-06-01")
+                        .header("content-type", "application/json")
+                        .headers(self.extra_headers())
+                        .json(&body),
+                )
                 .send()
                 .await;
             let response = match send_result {

@@ -271,6 +271,7 @@ impl ToolRegistry {
                     config.working_dir_isolation,
                 )
                 .with_default_timeout_secs(config.tool_timeout_secs("bash", 120))
+                .with_max_timeout_secs(config.max_bash_timeout_secs)
                 .with_sandbox_router(sandbox_router.clone())
                 .with_dangerous_patterns(&config.bash_dangerous_patterns)
                 .with_rtk(&config.rtk)
@@ -583,6 +584,7 @@ impl ToolRegistry {
                     config.working_dir_isolation,
                 )
                 .with_default_timeout_secs(config.tool_timeout_secs("bash", 120))
+                .with_max_timeout_secs(config.max_bash_timeout_secs)
                 .with_sandbox_router(sandbox_router.clone())
                 .with_dangerous_patterns(&config.bash_dangerous_patterns)
                 .with_rtk(&config.rtk)
