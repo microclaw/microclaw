@@ -17,6 +17,7 @@ type MemoryItem = {
   chat_title?: string | null
   channel?: string | null
   sender?: string | null
+  sender_name?: string | null
   source: string
   origin_message_id?: string | null
   origin_detail?: string | null
@@ -36,6 +37,7 @@ type Provenance = {
     created_at: string
     message_id?: string | null
     sender?: string | null
+    sender_name?: string | null
     selected_count: number
     candidate_count: number
   } | null
@@ -88,8 +90,10 @@ function writtenBy(item: MemoryItem): string {
 
 function scopeBadge(item: MemoryItem): { label: string; tone: Tone; title: string } {
   if (item.scope === 'global') return { label: 'global', tone: 'warn', title: 'Shared by every chat' }
-  if (item.scope === 'sender' && item.sender)
-    return { label: item.sender, tone: 'accent', title: `Only recalled when ${item.sender} is answered` }
+  if (item.scope === 'sender' && item.sender) {
+    const who = item.sender_name || item.sender
+    return { label: who, tone: 'accent', title: `Only recalled when ${who} (${item.sender}) is answered` }
+  }
   return { label: 'chat-wide', tone: 'neutral', title: 'Recalled for everyone in this chat' }
 }
 
@@ -131,7 +135,7 @@ function MemoryWhy({ item }: { item: MemoryItem }) {
     [
       'Last recalled',
       recall
-        ? `${formatTimestamp(recall.created_at)} · answering ${recall.sender || (recall.message_id ? `message ${recall.message_id}` : 'a scheduled run')} · ${recall.selected_count} of ${recall.candidate_count} memories used`
+        ? `${formatTimestamp(recall.created_at)} · answering ${recall.sender_name || recall.sender || (recall.message_id ? `message ${recall.message_id}` : 'a scheduled run')} · ${recall.selected_count} of ${recall.candidate_count} memories used`
         : 'never',
     ],
     ['Recalled', `${item.recall_count} time${item.recall_count === 1 ? '' : 's'}`],
@@ -200,7 +204,7 @@ function MemoryEditor({ item, onSaved, onCancel }: {
       {item.scope === 'sender' ? (
         <Switch
           label="Visible to everyone in the chat"
-          help={`Off: only recalled when ${item.sender} is answered.`}
+          help={`Off: only recalled when ${item.sender_name || item.sender} is answered.`}
           checked={chatWide}
           onChange={setChatWide}
         />

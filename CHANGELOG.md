@@ -63,10 +63,15 @@ The format is loosely based on Keep a Changelog. Dates use UTC.
   chat-wide memories stay visible to all. The chat `AGENTS.md` shows only
   the answered member's `## Person:` section, the reflector attributes facts
   to the member they are about and never merges or supersedes across
-  members, and knowledge-graph recall is skipped in groups. Existing
-  memories stay chat-wide. `write_memory` gains an optional `shared` flag.
+  members, and knowledge-graph recall is skipped in groups. Owners are
+  platform sender ids (`<channel>:<sender id>`), never display names, so a
+  copied or changed name neither grants nor loses access; channels without a
+  stable id (IRC, Web console, ACP) keep memories chat-wide. A group's
+  `USER.md` is not injected or updated in shared chats. Existing memories
+  stay chat-wide. `write_memory` gains an optional `shared` flag.
 - Database schema v47 (adds columns to `memories` and
-  `memory_injection_logs`, and the `compaction_records` table). Upgrading
+  `memory_injection_logs`, and the `compaction_records` and
+  `message_senders` tables). Upgrading
   from 1.0.0 is automatic and backed up first; `microclaw upgrade
   --rollback` restores a 1.0.0 data directory.
 

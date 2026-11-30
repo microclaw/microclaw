@@ -725,9 +725,18 @@ pub async fn process_inbound(state: Arc<AppState>, mut msg: InboundMessage) -> I
         timestamp: chrono::Utc::now().to_rfc3339(),
     };
     let stored_id = stored.id.clone();
-    let inserted = call_blocking(state.db.clone(), move |db| db.store_message_if_new(&stored))
-        .await
-        .unwrap_or(false);
+    // The stable sender id owns this member's memories in a shared chat.
+    let sender_key =
+        microclaw::engine::storage::db::stable_sender_key(&msg.channel, msg.sender_id.as_deref());
+    let inserted = call_blocking(state.db.clone(), move |db| {
+        let inserted = db.store_message_if_new(&stored)?;
+        if let (true, Some(key)) = (inserted, sender_key.as_deref()) {
+            db.record_message_sender(stored.chat_id, &stored.id, key)?;
+        }
+        Ok::<_, microclaw::protocol::error::MicroClawError>(inserted)
+    })
+    .await
+    .unwrap_or(false);
     if !inserted {
         info!(
             "{}: skipping duplicate message chat_id={chat_id} message_id={}",
@@ -1202,7 +1211,16 @@ pub async fn process_button_tap(state: Arc<AppState>, tap: ButtonTap) -> bool {
         is_from_bot: false,
         timestamp: chrono::Utc::now().to_rfc3339(),
     };
-    let _ = call_blocking(state.db.clone(), move |db| db.store_message(&stored)).await;
+    let tap_key =
+        microclaw::engine::storage::db::stable_sender_key(&tap.channel, tap.clicker_id.as_deref());
+    let _ = call_blocking(state.db.clone(), move |db| {
+        db.store_message(&stored)?;
+        if let Some(key) = tap_key.as_deref() {
+            db.record_message_sender(stored.chat_id, &stored.id, key)?;
+        }
+        Ok::<_, microclaw::protocol::error::MicroClawError>(())
+    })
+    .await;
 
     let bot_username = if tap.bot_username.trim().is_empty() {
         state.config.bot_username_for_channel(&tap.channel)

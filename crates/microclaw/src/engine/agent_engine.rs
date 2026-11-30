@@ -1906,6 +1906,7 @@ async fn process_with_agent_logic(
     // chat-wide memories are recalled (see memory_service::MemoryTurn).
     let memory_turn = crate::engine::memory_service::begin_memory_turn(
         &state.db,
+        context.caller_channel,
         chat_id,
         context.chat_type,
         override_prompt.is_none(),
@@ -3858,6 +3859,11 @@ pub(crate) fn load_user_model(
     chat_id: i64,
 ) -> Option<String> {
     if state.config.user_model_max_chars == 0 {
+        return None;
+    }
+    // USER.md describes one person; a shared chat's file (e.g. left over
+    // from 1.0) would describe whoever talked most, to everyone.
+    if crate::engine::memory_service::current_memory_turn(&state.db, chat_id).shared {
         return None;
     }
     let raw = state.memory.read_chat_user_model(caller_channel, chat_id)?;

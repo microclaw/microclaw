@@ -6,7 +6,8 @@ use tracing::info;
 use crate::engine::agent_engine::is_slash_command_text;
 use crate::engine::embedding::EmbeddingProvider;
 use crate::engine::internal::storage::db::{
-    call_blocking, Database, KgTriple, Memory, MemoryProvenance, MemoryScope, NewCompactionRecord,
+    call_blocking, stable_sender_key, Database, KgTriple, Memory, MemoryProvenance, MemoryScope,
+    NewCompactionRecord,
 };
 use crate::engine::internal::storage::memory_quality;
 use crate::engine::memory_backend::MemoryBackend;
@@ -33,8 +34,13 @@ pub struct ReflectorApplyOutcome {
 pub struct MemoryTurn {
     /// The chat is shared by several people (group).
     pub shared: bool,
-    /// The person being answered (`None` for scheduled and system turns).
+    /// Stable key of the person being answered (`<channel>:<sender id>`;
+    /// `None` for scheduled and system turns and for channels without a
+    /// stable sender id).
     pub sender: Option<String>,
+    /// Their display name (label only, never used for access).
+    #[serde(default)]
+    pub sender_name: Option<String>,
     /// The user message being answered.
     pub message_id: Option<String>,
 }
@@ -58,13 +64,14 @@ impl MemoryTurn {
             } else {
                 self.sender.clone()
             },
+            sender_name: self.sender_name.clone(),
             origin_message_id: self.message_id.clone(),
             origin_detail: Some(detail.into()),
         }
     }
 
     /// The person filter for per-person file memory (`## Person:` sections
-    /// of a chat AGENTS.md): only in shared chats.
+    /// of a chat AGENTS.md, matched on the stable key): only in shared chats.
     pub fn person_filter(&self) -> Option<Option<&str>> {
         self.shared.then_some(self.sender.as_deref())
     }
@@ -79,26 +86,29 @@ fn memory_turn_key(chat_id: i64) -> String {
 /// in particular (in a shared chat they only see chat-wide memories).
 pub(crate) async fn begin_memory_turn(
     db: &Arc<Database>,
+    caller_channel: &str,
     chat_id: i64,
     chat_type: &str,
     user_turn: bool,
 ) -> MemoryTurn {
     let group_turn = chat_type == "group";
+    // The channel pipeline records the platform sender id of the turn.
+    let scope_sender = crate::engine::turn_scope::current(caller_channel, chat_id)
+        .and_then(|scope| scope.actor.sender_id)
+        .and_then(|id| stable_sender_key(caller_channel, Some(&id)));
     let turn = call_blocking(db.clone(), move |db| {
         let shared = group_turn || db.chat_is_shared(chat_id)?;
-        let latest = if user_turn {
-            db.latest_user_message(chat_id)?
+        let mut turn = if user_turn {
+            turn_from_latest_message(db, chat_id, shared)?
         } else {
-            None
+            MemoryTurn {
+                shared,
+                ..Default::default()
+            }
         };
-        let turn = MemoryTurn {
-            shared,
-            sender: latest
-                .as_ref()
-                .map(|m| m.sender_name.trim().to_string())
-                .filter(|s| !s.is_empty()),
-            message_id: latest.map(|m| m.id),
-        };
+        if user_turn && scope_sender.is_some() {
+            turn.sender = scope_sender;
+        }
         if let Ok(json) = serde_json::to_string(&turn) {
             db.set_runtime_meta(&memory_turn_key(chat_id), &json)?;
         }
@@ -120,24 +130,58 @@ pub fn current_memory_turn(db: &Database, chat_id: i64) -> MemoryTurn {
         }
     }
     let shared = db.chat_is_shared(chat_id).unwrap_or(false);
-    let latest = db.latest_user_message(chat_id).ok().flatten();
-    MemoryTurn {
+    turn_from_latest_message(db, chat_id, shared).unwrap_or(MemoryTurn {
         shared,
-        sender: latest
+        ..Default::default()
+    })
+}
+
+/// The turn answering the latest user message: its stable sender key (from
+/// `message_senders`; none for channels without a stable id) and name.
+fn turn_from_latest_message(
+    db: &Database,
+    chat_id: i64,
+    shared: bool,
+) -> Result<MemoryTurn, crate::protocol::error::MicroClawError> {
+    let latest = db.latest_user_message(chat_id)?;
+    let key = match latest.as_ref() {
+        Some(m) => db
+            .message_sender_keys(chat_id, std::slice::from_ref(&m.id))?
+            .remove(&m.id),
+        None => None,
+    };
+    Ok(MemoryTurn {
+        shared,
+        sender: key,
+        sender_name: latest
             .as_ref()
             .map(|m| m.sender_name.trim().to_string())
             .filter(|s| !s.is_empty()),
         message_id: latest.map(|m| m.id),
-    }
+    })
+}
+
+/// One person in a reflected batch.
+#[derive(Debug, Clone, Default)]
+pub struct ReflectorSpeaker {
+    /// Unique label the reflector model sees (`alice`, or `alice (2)` when
+    /// two people share a display name).
+    pub label: String,
+    /// Display name.
+    pub name: String,
+    /// Stable sender key; `None` for channels without stable ids.
+    pub key: Option<String>,
+    /// Their latest message in the batch.
+    pub latest_message_id: String,
 }
 
 /// How the reflector attributes extracted facts to people.
 #[derive(Debug, Clone, Default)]
 pub struct ReflectorAttribution {
     /// Distinct people who wrote in the reflected batch, in order.
-    pub senders: Vec<String>,
-    /// Latest message id per sender in the batch.
-    pub latest_message_by_sender: std::collections::HashMap<String, String>,
+    pub speakers: Vec<ReflectorSpeaker>,
+    /// Message id -> index into `speakers`.
+    by_message: std::collections::HashMap<String, usize>,
     /// Latest message id in the batch.
     pub latest_message_id: Option<String>,
     /// The chat is shared (group type or several writers).
@@ -145,9 +189,11 @@ pub struct ReflectorAttribution {
 }
 
 impl ReflectorAttribution {
-    /// Attribution from the batch of messages the reflector read.
+    /// Attribution from the batch of messages the reflector read and the
+    /// stable sender keys of those messages (`message id -> key`).
     pub fn from_messages(
         messages: &[crate::engine::internal::storage::db::StoredMessage],
+        sender_keys: &std::collections::HashMap<String, String>,
         shared_chat: bool,
     ) -> Self {
         let mut out = Self::default();
@@ -159,26 +205,60 @@ impl ReflectorAttribution {
             if name.is_empty() {
                 continue;
             }
-            if !out.senders.iter().any(|s| s == name) {
-                out.senders.push(name.to_string());
-            }
-            out.latest_message_by_sender
-                .insert(name.to_string(), m.id.clone());
+            let key = sender_keys.get(&m.id).cloned();
+            let idx = match out.speakers.iter().position(|sp| match (&sp.key, &key) {
+                (Some(a), Some(b)) => a == b,
+                (None, None) => sp.name == name,
+                _ => false,
+            }) {
+                Some(idx) => idx,
+                None => {
+                    let same_name = out.speakers.iter().filter(|sp| sp.name == name).count();
+                    out.speakers.push(ReflectorSpeaker {
+                        label: if same_name == 0 {
+                            name.to_string()
+                        } else {
+                            format!("{name} ({})", same_name + 1)
+                        },
+                        name: name.to_string(),
+                        key,
+                        latest_message_id: m.id.clone(),
+                    });
+                    out.speakers.len() - 1
+                }
+            };
+            out.speakers[idx].latest_message_id = m.id.clone();
+            out.by_message.insert(m.id.clone(), idx);
             out.latest_message_id = Some(m.id.clone());
         }
-        out.shared = shared_chat || out.senders.len() > 1;
+        out.shared = shared_chat || out.speakers.len() > 1;
         out
     }
 
-    /// Owner for one extracted item: `Ok(Some(name))` personal,
+    /// Labels of the speakers, for the reflector prompt.
+    pub fn labels(&self) -> Vec<String> {
+        self.speakers.iter().map(|sp| sp.label.clone()).collect()
+    }
+
+    /// The label a message's author is shown under.
+    pub fn label_for_message(&self, message_id: &str, fallback: &str) -> String {
+        self.by_message
+            .get(message_id)
+            .map(|idx| self.speakers[*idx].label.clone())
+            .unwrap_or_else(|| fallback.to_string())
+    }
+
+    /// Owner for one extracted item: `Ok(Some(speaker))` personal,
     /// `Ok(None)` chat-wide, `Err(())` a personal fact in a shared chat
     /// with no usable owner (dropped rather than shared with everyone).
+    /// A speaker without a stable id (IRC) cannot own a memory, so facts
+    /// about them are chat-wide.
     #[allow(clippy::result_unit_err)]
     pub fn owner_for(
         &self,
         item: &serde_json::Value,
         category: &str,
-    ) -> Result<Option<String>, ()> {
+    ) -> Result<Option<&ReflectorSpeaker>, ()> {
         // A one-to-one chat has nobody to keep a memory from.
         if !self.shared {
             return Ok(None);
@@ -190,28 +270,40 @@ impl ReflectorAttribution {
         if shared_flag {
             return Ok(None);
         }
-        if let Some(named) = item
+        let named = item
             .get("sender")
             .and_then(|v| v.as_str())
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if let Some(found) = self.senders.iter().find(|s| s.eq_ignore_ascii_case(named)) {
-                return Ok(Some(found.clone()));
-            }
+            .filter(|s| !s.is_empty());
+        let speaker = match named {
+            Some(named) => self
+                .speakers
+                .iter()
+                .find(|sp| sp.label == named)
+                .or_else(|| {
+                    let mut by_name = self
+                        .speakers
+                        .iter()
+                        .filter(|sp| sp.label.eq_ignore_ascii_case(named));
+                    match (by_name.next(), by_name.next()) {
+                        (Some(one), None) => Some(one),
+                        _ => None,
+                    }
+                }),
+            None => None,
         }
-        if self.senders.len() == 1 {
-            return Ok(self.senders.first().cloned());
+        .or_else(|| (self.speakers.len() == 1).then(|| &self.speakers[0]));
+        match speaker {
+            Some(sp) if sp.key.is_some() => Ok(Some(sp)),
+            Some(_) => Ok(None),
+            None if category == "PROFILE" => Err(()),
+            None => Ok(None),
         }
-        if category == "PROFILE" {
-            return Err(());
-        }
-        Ok(None)
     }
 
-    fn origin_for(&self, owner: Option<&str>) -> Option<String> {
+    fn origin_for(&self, owner: Option<&ReflectorSpeaker>) -> Option<String> {
         owner
-            .and_then(|o| self.latest_message_by_sender.get(o).cloned())
+            .map(|sp| sp.latest_message_id.clone())
             .or_else(|| self.latest_message_id.clone())
     }
 }
@@ -546,12 +638,20 @@ pub(crate) async fn maybe_handle_explicit_memory_command(
     // "Remember ..." is about the person who said it: in a shared chat the
     // memory is theirs, and only their own memories are deduplicated or
     // superseded by it.
-    let shared = call_blocking(state.db.clone(), move |db| db.chat_is_shared(chat_id))
-        .await
-        .unwrap_or(false);
+    let message_id = last_user.id.clone();
+    let (shared, sender_key) = call_blocking(state.db.clone(), move |db| {
+        let shared = db.chat_is_shared(chat_id)?;
+        let key = db
+            .message_sender_keys(chat_id, std::slice::from_ref(&message_id))?
+            .remove(&message_id);
+        Ok::<_, crate::protocol::error::MicroClawError>((shared, key))
+    })
+    .await
+    .unwrap_or((false, None));
     let turn = MemoryTurn {
         shared,
-        sender: Some(last_user.sender_name.trim().to_string()).filter(|s| !s.is_empty()),
+        sender: sender_key,
+        sender_name: Some(last_user.sender_name.trim().to_string()).filter(|s| !s.is_empty()),
         message_id: Some(last_user.id.clone()),
     };
     let existing: Vec<Memory> = state
@@ -874,7 +974,9 @@ impl MemoryRecallBudget {
 fn memory_scope_label(m: &Memory) -> String {
     match (m.chat_id, m.sender.as_deref().map(str::trim)) {
         (None, _) => "global".to_string(),
-        (Some(_), Some(owner)) if !owner.is_empty() => format!("about {owner}"),
+        (Some(_), Some(owner)) if !owner.is_empty() => {
+            format!("about {}", m.sender_name.as_deref().unwrap_or(owner))
+        }
         _ => "chat".to_string(),
     }
 }
@@ -1133,6 +1235,7 @@ pub(crate) async fn build_db_memory_context_for_turn(
     recalled.sort_unstable();
     let message_id = turn.message_id.clone();
     let sender = turn.sender.clone();
+    let sender_name = turn.sender_name.clone();
     let _ = call_blocking(db.clone(), move |d| {
         d.record_memory_recall(
             chat_id,
@@ -1143,6 +1246,7 @@ pub(crate) async fn build_db_memory_context_for_turn(
             used_tokens,
             message_id.as_deref(),
             sender.as_deref(),
+            sender_name.as_deref(),
         )
         .map(|_| ())
     })
@@ -1292,18 +1396,20 @@ pub async fn apply_reflector_extractions_attributed(
         if !memory_quality::memory_quality_ok(&content) {
             continue;
         }
-        let owner = match attribution.owner_for(item, &category) {
-            Ok(owner) => owner,
+        let speaker = match attribution.owner_for(item, &category) {
+            Ok(speaker) => speaker,
             Err(()) => {
                 unattributed += 1;
                 skipped += 1;
                 continue;
             }
         };
+        let owner: Option<String> = speaker.and_then(|sp| sp.key.clone());
         let owner_ref = owner.as_deref();
         let provenance = MemoryProvenance {
             sender: owner.clone(),
-            origin_message_id: attribution.origin_for(owner_ref),
+            sender_name: speaker.map(|sp| sp.name.clone()),
+            origin_message_id: attribution.origin_for(speaker),
             origin_detail: Some("reflector".to_string()),
         };
         let same_owner_id = |id: i64, owners: &std::collections::HashMap<i64, Option<String>>| {

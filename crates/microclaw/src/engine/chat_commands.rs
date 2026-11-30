@@ -526,7 +526,9 @@ pub async fn handle_chat_command_from(
             crate::engine::memory_commands::handle_memory_command(
                 state,
                 chat_id,
+                caller_channel,
                 args,
+                sender_id,
                 sender_name,
             )
             .await,
@@ -546,7 +548,15 @@ pub async fn handle_chat_command(
 
     if let Some(args) = crate::engine::memory_commands::memory_command_args(trimmed) {
         return Some(
-            crate::engine::memory_commands::handle_memory_command(state, chat_id, args, None).await,
+            crate::engine::memory_commands::handle_memory_command(
+                state,
+                chat_id,
+                caller_channel,
+                args,
+                sender_id,
+                None,
+            )
+            .await,
         );
     }
 

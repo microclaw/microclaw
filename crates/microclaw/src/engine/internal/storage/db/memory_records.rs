@@ -63,6 +63,23 @@ impl MemoryScope {
     }
 }
 
+/// The stable owner key for a sender: `<channel>:<platform sender id>`.
+///
+/// Display names are not unique and anyone can change theirs, so a memory
+/// is owned by the platform's sender id. `None` when the channel has no
+/// stable id: no id given, IRC (nicks can be taken by anyone) and the web
+/// console and ACP (their callers are operators). Such senders get
+/// chat-wide memories.
+pub fn stable_sender_key(channel: &str, sender_id: Option<&str>) -> Option<String> {
+    let channel = channel.trim();
+    let id = sender_id.map(str::trim).filter(|s| !s.is_empty())?;
+    let base = channel.split('.').next().unwrap_or(channel);
+    if channel.is_empty() || matches!(base, "irc" | "web" | "acp") {
+        return None;
+    }
+    Some(format!("{channel}:{id}"))
+}
+
 /// Trimmed, non-empty sender name.
 pub fn normalize_sender(sender: Option<&str>) -> Option<String> {
     sender
@@ -75,8 +92,10 @@ pub fn normalize_sender(sender: Option<&str>) -> Option<String> {
 /// rewritten, shown by `/memory why` and the memory API.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MemoryProvenance {
-    /// Group member the memory belongs to (`None` = chat-wide).
+    /// Stable key of the member the memory belongs to (`None` = chat-wide).
     pub sender: Option<String>,
+    /// That member's display name (label only).
+    pub sender_name: Option<String>,
     /// The user message that led to the write.
     pub origin_message_id: Option<String>,
     /// Human-readable reason: tool call, reflector run, command.
@@ -125,7 +144,10 @@ pub struct MemoryRecall {
     pub memory_ids: Vec<i64>,
     /// The user message the turn answered.
     pub message_id: Option<String>,
+    /// Stable key of the member answered.
     pub sender: Option<String>,
+    /// Their display name (label only).
+    pub sender_name: Option<String>,
 }
 
 /// A `memory_supersede_edges` row.
@@ -214,10 +236,10 @@ const COMPACTION_COLUMNS: &str = "id, chat_id, channel, created_at, method, mess
 fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryRecord> {
     Ok(MemoryRecord {
         memory: memory_from_row(row)?,
-        chat_channel: row.get(18)?,
-        external_chat_id: row.get(19)?,
-        chat_title: row.get(20)?,
-        chat_type: row.get(21)?,
+        chat_channel: row.get(19)?,
+        external_chat_id: row.get(20)?,
+        chat_title: row.get(21)?,
+        chat_type: row.get(22)?,
     })
 }
 
@@ -258,10 +280,14 @@ impl Database {
     ) -> Result<bool, MicroClawError> {
         let conn = self.lock_conn();
         let sender = normalize_sender(provenance.sender.as_deref());
+        let sender_name = sender
+            .as_ref()
+            .and_then(|_| normalize_sender(provenance.sender_name.as_deref()));
         let rows = if set_sender {
             conn.execute(
                 "UPDATE memories
                  SET sender = ?1,
+                     sender_name = ?5,
                      origin_message_id = COALESCE(?2, origin_message_id),
                      origin_detail = COALESCE(?3, origin_detail)
                  WHERE id = ?4",
@@ -269,7 +295,8 @@ impl Database {
                     sender,
                     provenance.origin_message_id,
                     provenance.origin_detail,
-                    id
+                    id,
+                    sender_name
                 ],
             )?
         } else {
@@ -545,16 +572,20 @@ impl Database {
         Ok(rows > 0)
     }
 
-    /// Change who a memory belongs to (`None` = chat-wide).
-    pub fn set_memory_sender(&self, id: i64, sender: Option<&str>) -> Result<bool, MicroClawError> {
+    /// Change who a memory belongs to (`None` = chat-wide). `sender` is
+    /// the stable key, `sender_name` a display label.
+    pub fn set_memory_sender(
+        &self,
+        id: i64,
+        sender: Option<&str>,
+        sender_name: Option<&str>,
+    ) -> Result<bool, MicroClawError> {
         let conn = self.lock_conn();
+        let sender = normalize_sender(sender);
+        let name = sender.as_ref().and_then(|_| normalize_sender(sender_name));
         let rows = conn.execute(
-            "UPDATE memories SET sender = ?1, updated_at = ?2 WHERE id = ?3",
-            params![
-                normalize_sender(sender),
-                chrono::Utc::now().to_rfc3339(),
-                id
-            ],
+            "UPDATE memories SET sender = ?1, sender_name = ?4, updated_at = ?2 WHERE id = ?3",
+            params![sender, chrono::Utc::now().to_rfc3339(), id, name],
         )?;
         Ok(rows > 0)
     }
@@ -572,6 +603,7 @@ impl Database {
         tokens_est: usize,
         message_id: Option<&str>,
         sender: Option<&str>,
+        sender_name: Option<&str>,
     ) -> Result<i64, MicroClawError> {
         let conn = self.lock_conn();
         let tx = conn.unchecked_transaction()?;
@@ -580,8 +612,8 @@ impl Database {
         tx.execute(
             "INSERT INTO memory_injection_logs
                 (chat_id, created_at, retrieval_method, candidate_count, selected_count,
-                 omitted_count, tokens_est, memory_ids, message_id, sender)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 omitted_count, tokens_est, memory_ids, message_id, sender, sender_name)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 chat_id,
                 now,
@@ -592,7 +624,8 @@ impl Database {
                 tokens_est as i64,
                 ids_json,
                 message_id,
-                sender
+                sender,
+                sender_name
             ],
         )?;
         let recall_id = tx.last_insert_rowid();
@@ -625,7 +658,7 @@ impl Database {
         };
         conn.query_row(
             "SELECT id, chat_id, created_at, retrieval_method, candidate_count, selected_count,
-                    memory_ids, message_id, sender
+                    memory_ids, message_id, sender, sender_name
              FROM memory_injection_logs WHERE id = ?1",
             params![recall_id],
             |row| {
@@ -642,6 +675,7 @@ impl Database {
                         .unwrap_or_default(),
                     message_id: row.get(7)?,
                     sender: row.get(8)?,
+                    sender_name: row.get(9)?,
                 })
             },
         )
@@ -756,15 +790,57 @@ impl Database {
         if chat_type.as_deref().is_some_and(is_shared_chat_type) {
             return Ok(true);
         }
+        // Several people: count stable sender ids where known (a rename is
+        // not a second person), display names otherwise.
         let senders: i64 = conn.query_row(
-            "SELECT COUNT(DISTINCT sender_name) FROM
-                (SELECT sender_name FROM messages
-                 WHERE chat_id = ?1 AND is_from_bot = 0
-                 ORDER BY timestamp DESC LIMIT 500)",
+            "SELECT COUNT(DISTINCT who) FROM
+                (SELECT COALESCE(s.sender_key, 'name:' || m.sender_name) AS who
+                 FROM messages m
+                 LEFT JOIN message_senders s ON s.chat_id = m.chat_id AND s.message_id = m.id
+                 WHERE m.chat_id = ?1 AND m.is_from_bot = 0
+                 ORDER BY m.timestamp DESC LIMIT 500)",
             params![chat_id],
             |row| row.get(0),
         )?;
         Ok(senders > 1)
+    }
+
+    /// Remember the stable sender key of a stored message.
+    pub fn record_message_sender(
+        &self,
+        chat_id: i64,
+        message_id: &str,
+        sender_key: &str,
+    ) -> Result<(), MicroClawError> {
+        let conn = self.lock_conn();
+        conn.execute(
+            "INSERT OR REPLACE INTO message_senders (chat_id, message_id, sender_key)
+             VALUES (?1, ?2, ?3)",
+            params![chat_id, message_id, sender_key],
+        )?;
+        Ok(())
+    }
+
+    /// Stable sender keys of the given messages of a chat (those that have one).
+    pub fn message_sender_keys(
+        &self,
+        chat_id: i64,
+        message_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, String>, MicroClawError> {
+        let conn = self.lock_conn();
+        let mut stmt = conn.prepare(
+            "SELECT sender_key FROM message_senders WHERE chat_id = ?1 AND message_id = ?2",
+        )?;
+        let mut out = std::collections::HashMap::new();
+        for id in message_ids {
+            if let Some(key) = stmt
+                .query_row(params![chat_id, id], |row| row.get::<_, String>(0))
+                .optional()?
+            {
+                out.insert(id.clone(), key);
+            }
+        }
+        Ok(out)
     }
 
     /// Store what a compaction summarized. Returns the record id.
@@ -939,7 +1015,17 @@ mod tests {
         let a = db.insert_memory(Some(5), "fact one", "KNOWLEDGE").unwrap();
         let b = db.insert_memory(Some(5), "fact two", "KNOWLEDGE").unwrap();
         let recall = db
-            .record_memory_recall(5, "layered", 2, &[a], 1, 40, Some("m-1"), Some("alice"))
+            .record_memory_recall(
+                5,
+                "layered",
+                2,
+                &[a],
+                1,
+                40,
+                Some("m-1"),
+                Some("webhook:alice-id"),
+                Some("alice"),
+            )
             .unwrap();
         let m = db.get_memory_by_id(a).unwrap().unwrap();
         assert_eq!(m.recall_count, 1);
@@ -1021,6 +1107,38 @@ mod tests {
                 .messages_summarized,
             12
         );
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn stable_sender_keys_only_for_channels_with_stable_ids() {
+        assert_eq!(
+            stable_sender_key("telegram", Some("123")).as_deref(),
+            Some("telegram:123")
+        );
+        assert_eq!(
+            stable_sender_key("webhook.team", Some(" u-1 ")).as_deref(),
+            Some("webhook.team:u-1")
+        );
+        // Nicks, operator consoles and unknown senders fall back to chat-wide.
+        assert_eq!(stable_sender_key("irc", Some("alice")), None);
+        assert_eq!(stable_sender_key("web", Some("web-user")), None);
+        assert_eq!(stable_sender_key("acp", Some("x")), None);
+        assert_eq!(stable_sender_key("discord", None), None);
+        assert_eq!(stable_sender_key("discord", Some("  ")), None);
+    }
+
+    #[test]
+    fn a_rename_is_not_a_second_person() {
+        let (db, dir) = test_db();
+        db.upsert_chat(3, Some("dm"), "private").unwrap();
+        db.store_message(&msg("x1", 3, "alice", "hi", "2026-01-01T00:00:01Z"))
+            .unwrap();
+        db.record_message_sender(3, "x1", "telegram:1").unwrap();
+        db.store_message(&msg("x2", 3, "Ally", "hi again", "2026-01-01T00:00:02Z"))
+            .unwrap();
+        db.record_message_sender(3, "x2", "telegram:1").unwrap();
+        assert!(!db.chat_is_shared(3).unwrap());
         cleanup(&dir);
     }
 }

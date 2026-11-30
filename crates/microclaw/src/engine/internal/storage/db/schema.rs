@@ -31,8 +31,8 @@ pub(crate) const MIGRATION_NOTES: &[(i64, &str)] = &[
     ),
     (
         47,
-        "memory transparency (1.1): memory owner (sender) and provenance, recall \
-         tracking, compaction records",
+        "memory transparency (1.1): memory owner (stable sender id) and provenance, \
+         recall tracking, compaction records, message sender ids",
     ),
 ];
 
@@ -1907,8 +1907,10 @@ pub(crate) fn apply_schema_migrations(conn: &Connection) -> Result<(), MicroClaw
         version = 46;
     }
     if version < 47 {
-        // Memory transparency (1.1). `sender` is the group member a memory
-        // belongs to (NULL = chat-wide; every older row stays chat-wide).
+        // Memory transparency (1.1). `sender` is the stable key of the group
+        // member a memory belongs to (`<channel>:<platform sender id>`; NULL =
+        // chat-wide, which every older row stays); `sender_name` is only a
+        // display label. `message_senders` maps stored messages to that key.
         for (table, column, ddl) in [
             (
                 "memories",
@@ -1955,6 +1957,16 @@ pub(crate) fn apply_schema_migrations(conn: &Connection) -> Result<(), MicroClaw
                 "sender",
                 "ALTER TABLE memory_injection_logs ADD COLUMN sender TEXT",
             ),
+            (
+                "memory_injection_logs",
+                "sender_name",
+                "ALTER TABLE memory_injection_logs ADD COLUMN sender_name TEXT",
+            ),
+            (
+                "memories",
+                "sender_name",
+                "ALTER TABLE memories ADD COLUMN sender_name TEXT",
+            ),
         ] {
             if !table_has_column(conn, table, column)? {
                 conn.execute(ddl, [])?;
@@ -1978,7 +1990,13 @@ pub(crate) fn apply_schema_migrations(conn: &Connection) -> Result<(), MicroClaw
                 reinjected_json TEXT NOT NULL DEFAULT '{}'
              );
              CREATE INDEX IF NOT EXISTS idx_compaction_records_chat_created
-                ON compaction_records(chat_id, created_at);",
+                ON compaction_records(chat_id, created_at);
+             CREATE TABLE IF NOT EXISTS message_senders (
+                chat_id INTEGER NOT NULL,
+                message_id TEXT NOT NULL,
+                sender_key TEXT NOT NULL,
+                PRIMARY KEY (chat_id, message_id)
+             );",
         )?;
         set_schema_version(conn, 47)?;
         version = 47;

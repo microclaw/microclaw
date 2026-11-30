@@ -14,7 +14,7 @@
 //! chat may also address any memory by id.
 
 use crate::engine::internal::storage::db::{
-    call_blocking, Database, MemoryListFilter, MemoryRecord, MemoryScope,
+    call_blocking, stable_sender_key, Database, MemoryListFilter, MemoryRecord, MemoryScope,
 };
 use crate::engine::internal::storage::memory_quality;
 use crate::engine::runtime::AppState;
@@ -54,7 +54,10 @@ struct Caller {
     chat_id: i64,
     is_control: bool,
     scope: MemoryScope,
+    /// Stable sender key of the person asking.
     sender: Option<String>,
+    /// Their display name (label only).
+    sender_name: Option<String>,
 }
 
 impl Caller {
@@ -84,18 +87,27 @@ impl Caller {
     }
 }
 
-/// Answer a `/memory` command. `sender_name` is the platform display name of
-/// the person asking (the name their messages are stored under).
+/// Answer a `/memory` command. Ownership is decided by the stable sender id
+/// (`sender_id` on `caller_channel`); `sender_name` is only a label. A
+/// caller without a stable id in a shared chat sees chat-wide memories only.
 pub async fn handle_memory_command(
     state: &AppState,
     chat_id: i64,
+    caller_channel: &str,
     args: &str,
+    sender_id: Option<&str>,
     sender_name: Option<&str>,
 ) -> String {
-    let shared = call_blocking(state.db.clone(), move |db| db.chat_is_shared(chat_id))
-        .await
-        .unwrap_or(false);
-    let sender = sender_name
+    let shared = call_blocking(state.db.clone(), move |db| {
+        Ok::<_, MicroClawError>(
+            db.chat_is_shared(chat_id)?
+                || crate::engine::memory_service::current_memory_turn(db, chat_id).shared,
+        )
+    })
+    .await
+    .unwrap_or(false);
+    let sender = stable_sender_key(caller_channel, sender_id);
+    let sender_name = sender_name
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
@@ -108,6 +120,7 @@ pub async fn handle_memory_command(
             MemoryScope::unscoped()
         },
         sender,
+        sender_name,
     };
     let reply = run(state, &caller, args).await.unwrap_or_else(|e| {
         tracing::warn!("/memory failed in chat {chat_id}: {e}");
@@ -168,7 +181,11 @@ fn owner_label(record: &MemoryRecord, caller: &Caller) -> String {
             if caller.sender.as_deref() == Some(owner.trim()) {
                 "you".into()
             } else {
-                owner.trim().to_string()
+                record
+                    .memory
+                    .sender_name
+                    .clone()
+                    .unwrap_or_else(|| owner.trim().to_string())
             }
         }
         _ => "chat-wide".into(),
@@ -303,7 +320,10 @@ async fn why(state: &AppState, caller: &Caller, id: i64) -> Result<String, Micro
             "Recalled {}× · last {} into the turn answering {}\n",
             m.recall_count.max(1),
             short_time(&r.created_at),
-            match (r.sender.as_deref(), r.message_id.as_deref()) {
+            match (
+                r.sender_name.as_deref().or(r.sender.as_deref()),
+                r.message_id.as_deref()
+            ) {
                 (Some(s), _) => s.to_string(),
                 (None, Some(msg)) => format!("message {msg}"),
                 (None, None) => "a scheduled or system run".to_string(),
@@ -343,7 +363,11 @@ async fn forget(state: &AppState, caller: &Caller, id: i64) -> Result<String, Mi
     if !removed {
         return Ok(format!("No memory #{id}."));
     }
-    let actor = caller.sender.clone().unwrap_or_else(|| "chat".into());
+    let actor = caller
+        .sender_name
+        .clone()
+        .or_else(|| caller.sender.clone())
+        .unwrap_or_else(|| "chat".into());
     let chat_id = caller.chat_id;
     let _ = call_blocking(state.db.clone(), move |db| {
         db.log_audit_event(
@@ -380,7 +404,11 @@ async fn fix(
     let content = crate::protocol::redact::redact(&content);
     let detail = format!(
         "/memory fix by {}",
-        caller.sender.as_deref().unwrap_or("this chat")
+        caller
+            .sender_name
+            .as_deref()
+            .or(caller.sender.as_deref())
+            .unwrap_or("this chat")
     );
     let stored = content.clone();
     let changed = call_blocking(state.db.clone(), move |db| {

@@ -18,8 +18,9 @@ pub struct Memory {
     /// the memory is durable; expired rows are filtered from retrieval and
     /// pruned by the reflector.
     pub expires_at: Option<String>,
-    /// Group member the memory belongs to (their display name as stored with
-    /// their messages). `None` = chat-wide: visible to everyone in the chat.
+    /// Stable key of the group member the memory belongs to
+    /// (`<channel>:<platform sender id>`). `None` = chat-wide: visible to
+    /// everyone in the chat.
     pub sender: Option<String>,
     /// Id of the user message that led to this memory being written.
     pub origin_message_id: Option<String>,
@@ -29,13 +30,16 @@ pub struct Memory {
     pub last_recalled_at: Option<String>,
     /// How many turns it has been injected into.
     pub recall_count: i64,
+    /// Display name of the owner when the memory was written (a label only;
+    /// ownership is `sender`).
+    pub sender_name: Option<String>,
 }
 
 /// Columns read by [`memory_from_row`], in order.
 pub(crate) const MEMORY_COLUMNS: &str =
     "id, chat_id, content, category, created_at, updated_at, embedding_model, \
      confidence, source, last_seen_at, is_archived, archived_at, expires_at, \
-     sender, origin_message_id, origin_detail, last_recalled_at, recall_count";
+     sender, origin_message_id, origin_detail, last_recalled_at, recall_count, sender_name";
 
 pub(crate) fn memory_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Memory> {
     Ok(Memory {
@@ -57,6 +61,7 @@ pub(crate) fn memory_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Memor
         origin_detail: row.get(15)?,
         last_recalled_at: row.get(16)?,
         recall_count: row.get::<_, Option<i64>>(17)?.unwrap_or(0),
+        sender_name: row.get(18)?,
     })
 }
 
@@ -251,7 +256,7 @@ impl Database {
         let mut stmt = conn.prepare(
             "SELECT id, chat_id, content, category, created_at, updated_at, embedding_model,
                     confidence, source, last_seen_at, is_archived, archived_at, expires_at,
-                    sender, origin_message_id, origin_detail, last_recalled_at, recall_count
+                    sender, origin_message_id, origin_detail, last_recalled_at, recall_count, sender_name
              FROM memories
              WHERE (chat_id = ?1 OR chat_id IS NULL)
                AND is_archived = 0
@@ -274,7 +279,7 @@ impl Database {
         let mut stmt = conn.prepare(
             "SELECT id, chat_id, content, category, created_at, updated_at, embedding_model,
                     confidence, source, last_seen_at, is_archived, archived_at, expires_at,
-                    sender, origin_message_id, origin_detail, last_recalled_at, recall_count
+                    sender, origin_message_id, origin_detail, last_recalled_at, recall_count, sender_name
              FROM memories
              WHERE (chat_id = ?1 OR (?1 IS NULL AND chat_id IS NULL))",
         )?;
@@ -308,7 +313,7 @@ impl Database {
         let mut sql = String::from(
             "SELECT id, chat_id, content, category, created_at, updated_at, embedding_model,
                     confidence, source, last_seen_at, is_archived, archived_at, expires_at,
-                    sender, origin_message_id, origin_detail, last_recalled_at, recall_count
+                    sender, origin_message_id, origin_detail, last_recalled_at, recall_count, sender_name
              FROM memories
              WHERE (chat_id = ?1 OR chat_id IS NULL)
                AND LOWER(content) LIKE ?2
@@ -445,7 +450,7 @@ impl Database {
         let mut query = String::from(
             "SELECT id, chat_id, content, category, created_at, updated_at, embedding_model
              , confidence, source, last_seen_at, is_archived, archived_at, expires_at,
-                    sender, origin_message_id, origin_detail, last_recalled_at, recall_count
+                    sender, origin_message_id, origin_detail, last_recalled_at, recall_count, sender_name
              FROM memories
              WHERE embedding_model IS NULL
                AND is_archived = 0",
@@ -563,7 +568,7 @@ impl Database {
         let result = conn.query_row(
             "SELECT id, chat_id, content, category, created_at, updated_at, embedding_model,
                     confidence, source, last_seen_at, is_archived, archived_at, expires_at,
-                    sender, origin_message_id, origin_detail, last_recalled_at, recall_count
+                    sender, origin_message_id, origin_detail, last_recalled_at, recall_count, sender_name
              FROM memories WHERE id = ?1",
             params![id],
             memory_from_row,
@@ -694,15 +699,26 @@ impl Database {
         let tx = conn.unchecked_transaction()?;
         // The replacement keeps the chat and the owner of the memory it
         // replaces: a correction never moves a fact to another member.
-        let (chat_id, chat_channel, external_chat_id, sender): (
+        type Origin = (
             Option<i64>,
             Option<String>,
             Option<String>,
             Option<String>,
-        ) = tx.query_row(
-            "SELECT chat_id, chat_channel, external_chat_id, sender FROM memories WHERE id = ?1",
+            Option<String>,
+        );
+        let (chat_id, chat_channel, external_chat_id, sender, sender_name): Origin = tx.query_row(
+            "SELECT chat_id, chat_channel, external_chat_id, sender, sender_name
+             FROM memories WHERE id = ?1",
             params![from_memory_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
         )?;
 
         let now = chrono::Utc::now().to_rfc3339();
@@ -710,8 +726,8 @@ impl Database {
             "INSERT INTO memories (
                 chat_id, content, category, created_at, updated_at, embedding_model,
                 confidence, source, last_seen_at, is_archived, archived_at, chat_channel, external_chat_id,
-                sender
-            ) VALUES (?1, ?2, ?3, ?4, ?4, NULL, ?5, ?6, ?4, 0, NULL, ?7, ?8, ?9)",
+                sender, sender_name
+            ) VALUES (?1, ?2, ?3, ?4, ?4, NULL, ?5, ?6, ?4, 0, NULL, ?7, ?8, ?9, ?10)",
             params![
                 chat_id,
                 new_content,
@@ -721,7 +737,8 @@ impl Database {
                 source,
                 chat_channel,
                 external_chat_id,
-                sender
+                sender,
+                sender_name
             ],
         )?;
         let to_memory_id = tx.last_insert_rowid();

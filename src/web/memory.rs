@@ -37,9 +37,11 @@ pub struct ListMemoryQuery {
     pub session_key: Option<String>,
     /// `global` = only global memories.
     pub scope: Option<String>,
-    /// Exact owner; empty = chat-wide only.
+    /// Exact owner (stable sender key `<channel>:<sender id>`); empty =
+    /// chat-wide only.
     pub sender: Option<String>,
-    /// With `chat_id`: what this member is shown in a shared chat.
+    /// With `chat_id`: what this member (stable sender key) is shown in a
+    /// shared chat.
     pub visible_to: Option<String>,
     pub category: Option<String>,
     pub source: Option<String>,
@@ -66,6 +68,7 @@ fn memory_json(record: &MemoryRecord) -> Value {
         "channel": record.chat_channel,
         "external_chat_id": record.external_chat_id,
         "sender": m.sender,
+        "sender_name": m.sender_name,
         "source": m.source,
         "origin_message_id": m.origin_message_id,
         "origin_detail": m.origin_detail,
@@ -227,6 +230,7 @@ pub async fn api_get_memory(
                 "selected_count": r.selected_count,
                 "message_id": r.message_id,
                 "sender": r.sender,
+                "sender_name": r.sender_name,
             })),
             "supersedes": edges.iter().filter(|e| e.to_memory_id == id).map(|e| json!({
                 "memory_id": e.from_memory_id,
@@ -246,9 +250,12 @@ pub async fn api_get_memory(
 pub struct UpdateMemoryRequest {
     pub content: Option<String>,
     pub category: Option<String>,
-    /// `true` = chat-wide (no owner); a string = that member's memory.
+    /// `true` = chat-wide (no owner).
     pub chat_wide: Option<bool>,
+    /// Stable sender key of the new owner (`<channel>:<sender id>`).
     pub sender: Option<String>,
+    /// Display label for that owner.
+    pub sender_name: Option<String>,
 }
 
 pub async fn api_update_memory(
@@ -293,9 +300,9 @@ pub async fn api_update_memory(
         let content = microclaw::protocol::redact::redact(&content);
         db.correct_memory(id, &content, category.as_deref(), &detail)?;
         if body.chat_wide == Some(true) {
-            db.set_memory_sender(id, None)?;
+            db.set_memory_sender(id, None, None)?;
         } else if let Some(sender) = body.sender.as_deref() {
-            db.set_memory_sender(id, Some(sender))?;
+            db.set_memory_sender(id, Some(sender), body.sender_name.as_deref())?;
         }
         db.get_memory_record(id)
     })
@@ -445,7 +452,8 @@ mod tests {
             d.annotate_memory(
                 alice,
                 &MemoryProvenance {
-                    sender: Some("alice".into()),
+                    sender: Some("webhook.team:alice-id".into()),
+                    sender_name: Some("alice".into()),
                     origin_message_id: Some("m-alice".into()),
                     origin_detail: Some("reflector run #7".into()),
                 },
@@ -460,6 +468,7 @@ mod tests {
                 1,
                 30,
                 Some("m-alice"),
+                Some("webhook.team:alice-id"),
                 Some("alice"),
             )?;
             d.insert_compaction_record(&NewCompactionRecord {
@@ -497,7 +506,7 @@ mod tests {
         let (_, v) = call(
             &app,
             "GET",
-            &format!("/api/v1/memory?chat_id={chat}&visible_to=bob"),
+            &format!("/api/v1/memory?chat_id={chat}&visible_to=webhook.team:bob-id"),
             None,
         )
         .await;
@@ -505,14 +514,15 @@ mod tests {
 
         let (status, v) = call(&app, "GET", &format!("/api/v1/memory/{alice}"), None).await;
         assert_eq!(status, StatusCode::OK, "{v}");
-        assert_eq!(v["memory"]["sender"], "alice");
+        assert_eq!(v["memory"]["sender"], "webhook.team:alice-id");
+        assert_eq!(v["memory"]["sender_name"], "alice");
         assert_eq!(v["memory"]["scope"], "sender");
         assert_eq!(v["memory"]["recall_count"], 1);
         assert_eq!(
             v["provenance"]["origin_message"]["content"],
             "I am vegetarian"
         );
-        assert_eq!(v["provenance"]["last_recall"]["sender"], "alice");
+        assert_eq!(v["provenance"]["last_recall"]["sender_name"], "alice");
 
         let (status, v) = call(
             &app,

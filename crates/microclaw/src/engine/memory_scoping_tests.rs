@@ -12,7 +12,9 @@ use crate::engine::agent_engine::{process_with_agent, AgentRequestContext};
 use crate::engine::config::{Config, WorkingDirIsolation};
 use crate::engine::internal::channels::channel::ConversationKind;
 use crate::engine::internal::channels::channel_adapter::{ChannelAdapter, ChannelRegistry};
-use crate::engine::internal::storage::db::{Database, MemoryProvenance, StoredMessage};
+use crate::engine::internal::storage::db::{
+    stable_sender_key, Database, MemoryProvenance, StoredMessage,
+};
 use crate::engine::llm::LlmProvider;
 use crate::engine::memory::MemoryManager;
 use crate::engine::memory_backend::MemoryBackend;
@@ -106,30 +108,74 @@ fn state_with(base: &std::path::Path, llm: RecordingLlm) -> Arc<AppState> {
     })
 }
 
+/// A message from `name` whose platform sender id is `<name>-id`.
 fn say(db: &Database, chat_id: i64, id: &str, sender: &str, text: &str) {
+    say_as(db, chat_id, id, sender, &format!("{sender}-id"), text);
+}
+
+/// A message from display name `name` with platform sender id `platform_id`,
+/// stored the way the channel pipeline stores it.
+fn say_as(db: &Database, chat_id: i64, id: &str, name: &str, platform_id: &str, text: &str) {
     db.store_message(&StoredMessage {
         id: id.into(),
         chat_id,
-        sender_name: sender.into(),
+        sender_name: name.into(),
         content: text.into(),
         is_from_bot: false,
         timestamp: chrono::Utc::now().to_rfc3339(),
     })
     .unwrap();
+    let key = stable_sender_key("webhook", Some(platform_id)).unwrap();
+    db.record_message_sender(chat_id, id, &key).unwrap();
 }
 
-fn remember(db: &Database, chat_id: i64, sender: Option<&str>, text: &str, category: &str) -> i64 {
+fn key_of(platform_id: &str) -> String {
+    stable_sender_key("webhook", Some(platform_id)).unwrap()
+}
+
+/// A memory owned by the member whose platform id is `<owner>-id`.
+fn remember(db: &Database, chat_id: i64, owner: Option<&str>, text: &str, category: &str) -> i64 {
+    remember_as(
+        db,
+        chat_id,
+        owner.map(|o| (o, format!("{o}-id"))),
+        text,
+        category,
+    )
+}
+
+fn remember_as(
+    db: &Database,
+    chat_id: i64,
+    owner: Option<(&str, String)>,
+    text: &str,
+    category: &str,
+) -> i64 {
     let id = db.insert_memory(Some(chat_id), text, category).unwrap();
     db.annotate_memory(
         id,
         &MemoryProvenance {
-            sender: sender.map(str::to_string),
+            sender: owner.as_ref().map(|(_, pid)| key_of(pid)),
+            sender_name: owner.as_ref().map(|(name, _)| name.to_string()),
             ..Default::default()
         },
         true,
     )
     .unwrap();
     id
+}
+
+async fn mem_cmd(state: &AppState, args: &str, who: Option<&str>) -> String {
+    let platform_id = who.map(|w| format!("{w}-id"));
+    crate::engine::memory_commands::handle_memory_command(
+        state,
+        CHAT,
+        "webhook",
+        args,
+        platform_id.as_deref(),
+        who,
+    )
+    .await
 }
 
 const CHAT: i64 = 4242;
@@ -207,7 +253,8 @@ async fn a_members_memory_is_not_recalled_when_answering_another_member() {
         .unwrap()
         .unwrap();
     assert_eq!(recall.message_id.as_deref(), Some("m-2"));
-    assert_eq!(recall.sender.as_deref(), Some("alice"));
+    assert_eq!(recall.sender.as_deref(), Some("webhook:alice-id"));
+    assert_eq!(recall.sender_name.as_deref(), Some("alice"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -226,7 +273,7 @@ async fn per_person_sections_of_the_chat_memory_file_stay_with_their_person() {
             "webhook",
             CHAT,
             &format!(
-                "Shared notes\n## Person: alice\n{ALICE_SECRET}\n## Person: bob\n{BOB_FACT}\n"
+                "Shared notes\n## Person: alice [webhook:alice-id]\n{ALICE_SECRET}\n## Person: bob [webhook:bob-id]\n{BOB_FACT}\n"
             ),
         )
         .unwrap();
@@ -283,8 +330,10 @@ async fn the_reflector_attributes_facts_and_never_crosses_owners() {
     say(&state.db, CHAT, "a1", "alice", "I only drink green tea");
     say(&state.db, CHAT, "b1", "bob", "I only drink black coffee");
     let messages = state.db.get_recent_messages(CHAT, 10).unwrap();
-    let attribution = ReflectorAttribution::from_messages(&messages, true);
-    assert_eq!(attribution.senders, vec!["alice", "bob"]);
+    let ids: Vec<String> = messages.iter().map(|m| m.id.clone()).collect();
+    let keys = state.db.message_sender_keys(CHAT, &ids).unwrap();
+    let attribution = ReflectorAttribution::from_messages(&messages, &keys, true);
+    assert_eq!(attribution.labels(), vec!["alice", "bob"]);
     let alice_tea = remember(
         &state.db,
         CHAT,
@@ -316,7 +365,8 @@ async fn the_reflector_attributes_facts_and_never_crosses_owners() {
         .iter()
         .find(|m| m.content.contains("black coffee"))
         .unwrap();
-    assert_eq!(bob.sender.as_deref(), Some("bob"));
+    assert_eq!(bob.sender.as_deref(), Some("webhook:bob-id"));
+    assert_eq!(bob.sender_name.as_deref(), Some("bob"));
     assert_eq!(bob.origin_message_id.as_deref(), Some("b1"));
     let shops = all
         .iter()
@@ -328,7 +378,6 @@ async fn the_reflector_attributes_facts_and_never_crosses_owners() {
 
 #[tokio::test]
 async fn memory_command_lists_explains_fixes_and_forgets_within_scope() {
-    use crate::engine::memory_commands::handle_memory_command;
     let dir = std::env::temp_dir().join(format!("mc_p3_{}", uuid::Uuid::new_v4()));
     let state = state_with(&dir, RecordingLlm::default());
     state
@@ -351,14 +400,14 @@ async fn memory_command_lists_explains_fixes_and_forgets_within_scope() {
         .unwrap();
     let group = remember(&state.db, CHAT, None, GROUP_FACT, "KNOWLEDGE");
 
-    let for_bob = handle_memory_command(&state, CHAT, "", Some("bob")).await;
+    let for_bob = mem_cmd(&state, "", Some("bob")).await;
     assert!(for_bob.contains(GROUP_FACT), "{for_bob}");
     assert!(!for_bob.contains("insomnia"), "{for_bob}");
     assert!(
         for_bob.contains("1 personal memory of other members not shown"),
         "{for_bob}"
     );
-    let for_alice = handle_memory_command(&state, CHAT, "search insomnia", Some("alice")).await;
+    let for_alice = mem_cmd(&state, "search insomnia", Some("alice")).await;
     assert!(
         for_alice.contains(&format!("#{alice} [PROFILE · you]")),
         "{for_alice}"
@@ -370,18 +419,17 @@ async fn memory_command_lists_explains_fixes_and_forgets_within_scope() {
         format!("fix {alice} nothing"),
         format!("forget {alice}"),
     ] {
-        let reply = handle_memory_command(&state, CHAT, &args, Some("bob")).await;
+        let reply = mem_cmd(&state, &args, Some("bob")).await;
         assert_eq!(reply, format!("No memory #{alice} in this chat."), "{args}");
     }
 
-    let why = handle_memory_command(&state, CHAT, &format!("why {alice}"), Some("alice")).await;
+    let why = mem_cmd(&state, &format!("why {alice}"), Some("alice")).await;
     assert!(why.contains("write_memory tool call"), "{why}");
     assert!(why.contains("From message: alice"), "{why}");
     assert!(why.contains("Never recalled"), "{why}");
 
-    let fixed = handle_memory_command(
+    let fixed = mem_cmd(
         &state,
-        CHAT,
         &format!("fix {group} The team standup is at 09:30"),
         Some("bob"),
     )
@@ -394,15 +442,145 @@ async fn memory_command_lists_explains_fixes_and_forgets_within_scope() {
     assert_eq!(m.content, "The team standup is at 09:30");
     assert_eq!(m.origin_detail.as_deref(), Some("/memory fix by bob"));
 
-    let gone = handle_memory_command(&state, CHAT, &format!("forget {alice}"), Some("alice")).await;
+    let gone = mem_cmd(&state, &format!("forget {alice}"), Some("alice")).await;
     assert!(
         gone.starts_with(&format!("Forgot memory #{alice}")),
         "{gone}"
     );
     assert!(state.db.get_memory_by_id(alice).unwrap().is_none());
-    assert!(handle_memory_command(&state, CHAT, "nonsense", None)
+    assert!(mem_cmd(&state, "nonsense", None)
         .await
         .starts_with("Usage:"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn same_display_name_does_not_share_memories_and_renaming_keeps_them() {
+    let dir = std::env::temp_dir().join(format!("mc_p3_{}", uuid::Uuid::new_v4()));
+    let llm = RecordingLlm::default();
+    let state = state_with(&dir, llm.clone());
+    state
+        .db
+        .upsert_chat(CHAT, Some("household"), "webhook_group")
+        .unwrap();
+    // The real alice (id 111) owns a memory.
+    let real = remember_as(
+        &state.db,
+        CHAT,
+        Some(("alice", "111".to_string())),
+        ALICE_SECRET,
+        "PROFILE",
+    );
+    say_as(&state.db, CHAT, "m-1", "alice", "111", "hello");
+
+    // Someone else (id 999) renames to "alice" and asks.
+    say_as(
+        &state.db,
+        CHAT,
+        "m-2",
+        "alice",
+        "999",
+        "@bot what do you know about me?",
+    );
+    group_turn(&state).await;
+    let request = llm.seen.lock().unwrap().last().unwrap().clone();
+    assert!(
+        !request.contains(ALICE_SECRET),
+        "a copied display name was enough to recall another member's memory"
+    );
+    // ... nor through /memory.
+    let impostor = |args: String| {
+        let state = state.clone();
+        async move {
+            crate::engine::memory_commands::handle_memory_command(
+                &state,
+                CHAT,
+                "webhook",
+                &args,
+                Some("999"),
+                Some("alice"),
+            )
+            .await
+        }
+    };
+    assert!(!impostor(String::new()).await.contains("insomnia"));
+    for args in [
+        format!("why {real}"),
+        format!("fix {real} hijacked"),
+        format!("forget {real}"),
+    ] {
+        assert_eq!(
+            impostor(args.clone()).await,
+            format!("No memory #{real} in this chat."),
+            "{args}"
+        );
+    }
+    assert_eq!(
+        state.db.get_memory_by_id(real).unwrap().unwrap().content,
+        ALICE_SECRET
+    );
+
+    // The real alice renames to "Ally": still hers.
+    say_as(&state.db, CHAT, "m-3", "Ally", "111", "@bot and about me?");
+    group_turn(&state).await;
+    let request = llm.seen.lock().unwrap().last().unwrap().clone();
+    assert!(request.contains(ALICE_SECRET), "a rename lost ownership");
+    let as_ally = crate::engine::memory_commands::handle_memory_command(
+        &state,
+        CHAT,
+        "webhook",
+        &format!("why {real}"),
+        Some("111"),
+        Some("Ally"),
+    )
+    .await;
+    assert!(as_ally.contains("scope: you"), "{as_ally}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn user_md_is_not_injected_in_shared_chats() {
+    let dir = std::env::temp_dir().join(format!("mc_p3_{}", uuid::Uuid::new_v4()));
+    let llm = RecordingLlm::default();
+    let state = state_with(&dir, llm.clone());
+    const PROFILE: &str = "Alice is a night-shift nurse who sleeps badly";
+    state
+        .db
+        .upsert_chat(CHAT, Some("household"), "webhook_group")
+        .unwrap();
+    state
+        .memory
+        .write_chat_user_model("webhook", CHAT, PROFILE)
+        .unwrap();
+    say(&state.db, CHAT, "m-1", "bob", "@bot hi");
+    group_turn(&state).await;
+    let request = llm.seen.lock().unwrap().last().unwrap().clone();
+    assert!(
+        !request.contains(PROFILE),
+        "a group's USER.md was injected into a turn"
+    );
+
+    // A one-to-one chat keeps its USER.md.
+    state.db.upsert_chat(77, Some("dm"), "webhook_dm").unwrap();
+    state
+        .memory
+        .write_chat_user_model("webhook", 77, PROFILE)
+        .unwrap();
+    say(&state.db, 77, "m-9", "alice", "hello");
+    process_with_agent(
+        &state,
+        AgentRequestContext {
+            caller_channel: "webhook",
+            chat_id: 77,
+            chat_type: "private",
+        },
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let request = llm.seen.lock().unwrap().last().unwrap().clone();
+    assert!(request.contains(PROFILE));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

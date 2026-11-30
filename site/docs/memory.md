@@ -232,8 +232,26 @@ written in a shared chat records its **owner** (the member it is about):
 A chat counts as shared when its chat type is a group type (Telegram group,
 Slack channel, Feishu group, IRC channel, webhook `group`), the turn runs as
 a group turn (Discord guild channels), or more than one person has written in
-it. Owners are the member's display name as stored with their messages.
-Memories from before 1.1 have no owner, so they stay chat-wide.
+it (a renamed member counts once).
+
+**Owners are platform sender ids, not display names.** Display names are
+not unique and anyone can change theirs, so a memory is owned by
+`<channel>:<sender id>` (for example `telegram:123456`); the display name is
+kept only as a label for replies and the console. Two members called
+"alice" never see each other's memories, and renaming keeps your memories.
+In the chat `AGENTS.md`, per-person sections are headed
+`## Person: <name> [<channel>:<sender id>]`; sections with only a name
+(written by 1.0) are no longer shown in shared chats.
+
+Channels without a stable sender id cannot own memories, so everything there
+is **chat-wide**: IRC (nicks can be taken by anyone), the Web console and
+ACP (their callers are operators), and any message whose platform sent no
+sender id. In a shared IRC channel, personal facts are therefore visible to
+the whole channel; keep private things out of shared IRC channels.
+
+Memories from before 1.1 have no owner, so they stay chat-wide. A group's
+`USER.md` (the narrative profile, which describes one person) is not
+injected in shared chats and is no longer updated there.
 
 ## Inspecting and correcting memory
 

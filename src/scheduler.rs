@@ -2226,7 +2226,13 @@ async fn reflect_for_chat(state: &Arc<AppState>, chat_id: i64) {
     })
     .await
     .unwrap_or(false);
-    let attribution = ReflectorAttribution::from_messages(&messages, shared_chat);
+    let message_ids: Vec<String> = messages.iter().map(|m| m.id.clone()).collect();
+    let sender_keys = call_blocking(state.db.clone(), move |db| {
+        db.message_sender_keys(chat_id, &message_ids)
+    })
+    .await
+    .unwrap_or_default();
+    let attribution = ReflectorAttribution::from_messages(&messages, &sender_keys, shared_chat);
 
     // 3. Format conversation for the LLM
     // Strip thinking tags from message content so they don't confuse the LLM's JSON output
@@ -2235,7 +2241,7 @@ async fn reflect_for_chat(state: &Arc<AppState>, chat_id: i64) {
         .map(|m| {
             format!(
                 "[{}]: {}",
-                m.sender_name,
+                attribution.label_for_message(&m.id, &m.sender_name),
                 strip_reflector_thinking_tags(&m.content)
             )
         })
@@ -2259,10 +2265,20 @@ async fn reflect_for_chat(state: &Arc<AppState>, chat_id: i64) {
             .iter()
             .map(
                 |m| match m.sender.as_deref().filter(|s| !s.trim().is_empty()) {
-                    Some(owner) if attribution.shared => format!(
-                        "  [id={}] [{}] [about {}] {}",
-                        m.id, m.category, owner, m.content
-                    ),
+                    Some(owner) if attribution.shared => {
+                        // Show the owner under the label the model sees for them.
+                        let label = attribution
+                            .speakers
+                            .iter()
+                            .find(|sp| sp.key.as_deref() == Some(owner))
+                            .map(|sp| sp.label.clone())
+                            .or_else(|| m.sender_name.clone())
+                            .unwrap_or_else(|| owner.to_string());
+                        format!(
+                            "  [id={}] [{}] [about {}] {}",
+                            m.id, m.category, label, m.content
+                        )
+                    }
                     _ => format!("  [id={}] [{}] {}", m.id, m.category, m.content),
                 },
             )
@@ -2290,7 +2306,7 @@ async fn reflect_for_chat(state: &Arc<AppState>, chat_id: i64) {
     let sender_block = if attribution.shared {
         format!(
             "\n\nSeveral people talk in this chat ({}). For every memory add \"sender\": the exact name shown in brackets of the person the fact is about (their preferences, attributes, plans), or \"shared\": true when it is about the group as a whole. Never attribute one person's facts to another. Only use supersedes_id for a memory about the same person.",
-            attribution.senders.join(", ")
+            attribution.labels().join(", ")
         )
     } else {
         String::new()
