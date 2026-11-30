@@ -295,6 +295,7 @@ async fn run_case_inner(
                     channel: EVAL_CHANNEL.into(),
                     button_id: id,
                     clicker_name: step.sender.clone(),
+                    clicker_id: Some(step.sender.clone()),
                     handle: ButtonTapHandle {
                         external_chat_id: step.chat.clone(),
                         message_id: None,
