@@ -735,8 +735,10 @@ mod tests {
             !String::from_utf8_lossy(&listing.stdout).contains("microclaw.config.yaml"),
             "hidden directory listable"
         );
-        let write = run(format!("echo x > '{}/new.txt'", data.display())).await;
-        assert!(!write.status.success());
+        // Seatbelt refuses the write; bubblewrap lets it land in the empty
+        // tmpfs that hides the directory and is thrown away with the command.
+        // Either way nothing reaches the real directory.
+        let _ = run(format!("echo x > '{}/new.txt'", data.display())).await;
         assert!(!data.join("new.txt").exists());
         // The rest of the writable cache still works.
         let cache = run(format!("echo x > '{}/registry.txt'", cargo.display())).await;
