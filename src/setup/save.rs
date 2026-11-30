@@ -1047,7 +1047,9 @@ pub(crate) fn save_config_yaml(
             lower == "true" || lower == "1" || lower == "yes"
         })
         .unwrap_or(false);
-    yaml.push_str("# Optional container sandbox for bash tool execution\n");
+    yaml.push_str(
+        "# Optional sandbox for bash tool execution (auto: Docker, else the local OS sandbox)\n",
+    );
     yaml.push_str("sandbox:\n");
     if sandbox_enabled {
         yaml.push_str("  mode: \"all\"\n");

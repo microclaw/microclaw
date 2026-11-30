@@ -349,7 +349,7 @@ impl ProcessRegistry {
             spec,
             Some(working_dir),
         );
-        for (k, v) in envs {
+        for (k, v) in envs.iter().filter(|(k, _)| spec.env_allowed(k)) {
             cmd.env(k, v);
         }
         // A foreground command gets no stdin, like the plain foreground path

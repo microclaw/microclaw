@@ -29,6 +29,10 @@ pub async fn run(
     skills: SkillManager,
     mcp_manager: crate::mcp::McpManager,
 ) -> anyhow::Result<()> {
+    // Windows has no OS sandbox: refuse `sandbox.mode: all` without Docker
+    // rather than running shell commands unconfined.
+    microclaw::engine::tool_runtime::sandbox::startup_check(&config.sandbox)
+        .map_err(|e| anyhow!(e))?;
     let db = Arc::new(db);
     let llm = crate::llm::create_provider(&config);
     let embedding = crate::embedding::create_provider(&config);

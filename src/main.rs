@@ -813,7 +813,7 @@ async fn main() -> anyhow::Result<()> {
                 println!("Sandbox enabled in {path}");
                 if !setup_args.yes && !setup_args.quiet {
                     println!(
-                        "Tip: run `microclaw doctor sandbox` to verify container runtime and image readiness."
+                        "Tip: run `microclaw doctor sandbox` to see which sandbox is active (Docker, or the local OS sandbox when Docker is not running)."
                     );
                 }
             } else {
