@@ -38,6 +38,7 @@ const EXAMPLES: &str = concat!(
     "  microclaw skill audit           Audit local skills (duplicates, stale, thin)\n",
     "  microclaw audit verify          Verify the tamper-evident audit log\n",
     "  microclaw eval <file|dir>       Evaluate recorded session trajectories\n",
+    "  microclaw eval replay|compaction  Replay suites with a score table (live or --offline)\n",
     "  microclaw canary <model>        Probe a candidate model before switching config\n",
     "  microclaw canary providers      Run the provider regression matrix (keys from env)\n",
     "\n",
@@ -152,10 +153,26 @@ enum ConfigCheckAction {
 #[command(after_help = "\x1b[1mExamples:\x1b[22m\n  \
     microclaw eval session.json                 Check one recorded session\n  \
     microclaw eval docs/test/eval-fixtures      Check every fixture in a directory\n  \
-    microclaw eval fixtures --strict-tool-errors --json")]
+    microclaw eval fixtures --strict-tool-errors --json\n  \
+    microclaw eval replay                       Replay suite against DeepSeek (DEEPSEEK_API_KEY)\n  \
+    microclaw eval compaction --markdown s3.md  Compaction key-fact suite, Markdown score table\n  \
+    microclaw eval replay --offline             Deterministic offline run (no key, CI)")]
 struct EvalCommand {
-    /// Path to a session fixture (.json) or a directory of fixtures
+    /// Path to a session fixture (.json) or a directory of fixtures, or
+    /// `replay` / `compaction` to run a replay suite
     path: String,
+    /// Replay suites: use the deterministic offline model (no key needed)
+    #[arg(long)]
+    offline: bool,
+    /// Replay suites: provider-matrix row of the live model (default deepseek-chat)
+    #[arg(long)]
+    row: Option<String>,
+    /// Replay suites: run only these cases (comma-separated ids)
+    #[arg(long, value_delimiter = ',')]
+    cases: Vec<String>,
+    /// Replay suites: also write the Markdown score table to this file
+    #[arg(long)]
+    markdown: Option<String>,
     /// Maximum allowed tool calls per session before flagging
     #[arg(long, default_value_t = 100)]
     max_tool_calls: usize,
@@ -869,6 +886,21 @@ async fn main() -> anyhow::Result<()> {
             std::process::exit(code);
         }
         Some(MainCommand::Eval(eval_args)) => {
+            if let Some(suite) = eval::Suite::parse(&eval_args.path) {
+                let options = eval::SuiteOptions {
+                    offline: eval_args.offline,
+                    row: eval_args.row.clone(),
+                    cases: eval_args.cases.clone(),
+                };
+                let code = eval::run_suite_cli(
+                    suite,
+                    &options,
+                    eval_args.json,
+                    eval_args.markdown.as_deref(),
+                )
+                .await?;
+                std::process::exit(code);
+            }
             let thresholds = eval::EvalThresholds {
                 max_tool_calls: eval_args.max_tool_calls,
                 strict_tool_errors: eval_args.strict_tool_errors,

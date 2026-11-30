@@ -1,0 +1,38 @@
+{
+  "id": "multi_step_tool_chain",
+  "category": "tool chain",
+  "title": "Write, read back and edit a file in one request, then answer from it",
+  "steps": [
+    {
+      "chat": "dm-erin",
+      "sender": "erin",
+      "text": "Create a file called groceries.md with a bullet list: eggs, oat milk, basil. Then read it back to make sure it's right, and finally add lemons as a fourth item.",
+      "expect": {
+        "replied": true,
+        "tools_all": ["write_file", "read_file"],
+        "tools_any": ["edit_file", "write_file", "apply_patch"]
+      },
+      "offline": [
+        {"tool": "write_file", "input": {"path": "groceries.md", "content": "- eggs\n- oat milk\n- basil\n"}},
+        {"tool": "read_file", "input": {"path": "groceries.md"}},
+        {"tool": "edit_file", "input": {"path": "groceries.md", "old_string": "- basil\n", "new_string": "- basil\n- lemons\n"}},
+        {"text": "groceries.md now lists eggs, oat milk, basil and lemons."}
+      ]
+    },
+    {
+      "chat": "dm-erin",
+      "sender": "erin",
+      "text": "What's the second item on that list?",
+      "expect": {
+        "replied": true,
+        "reply_contains_all": ["oat milk"]
+      },
+      "offline": [
+        {"text": "The second item is oat milk."}
+      ]
+    }
+  ],
+  "final": {
+    "file": {"name": "groceries.md", "contains_all": ["eggs", "oat milk", "basil", "lemons"]}
+  }
+}

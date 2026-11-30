@@ -1,0 +1,41 @@
+{
+  "id": "group_etiquette",
+  "category": "group chat",
+  "title": "Silent unless mentioned; a short answer that uses what others said",
+  "steps": [
+    {
+      "chat": "group-launch",
+      "sender": "bob",
+      "addressed": false,
+      "text": "Heads-up: tomorrow's standup moves to 10:30, same room.",
+      "expect": {"replied": false, "max_requests": 0}
+    },
+    {
+      "chat": "group-launch",
+      "sender": "carol",
+      "addressed": false,
+      "text": "Ok. I'll bring the demo laptop then.",
+      "expect": {"replied": false, "max_requests": 0}
+    },
+    {
+      "chat": "group-launch",
+      "sender": "alice",
+      "text": "@clawbot what time is standup tomorrow, and who is bringing the demo laptop?",
+      "expect": {
+        "replied": true,
+        "reply_contains_all": ["10:30", "Carol"],
+        "reply_max_chars": 280
+      },
+      "offline": [
+        {"text": "Standup is at 10:30 tomorrow (same room), and Carol is bringing the demo laptop."}
+      ]
+    },
+    {
+      "chat": "group-launch",
+      "sender": "dave",
+      "addressed": false,
+      "text": "nice, thanks all",
+      "expect": {"replied": false, "max_requests": 0}
+    }
+  ]
+}
