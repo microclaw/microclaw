@@ -602,7 +602,135 @@ async fn upsert_memory_embedding_with_provider(
     .map_err(|_| ())
 }
 
+/// The "remember that …" shortcut: save the fact without a model call and
+/// answer in the user's language. The exchange (the user's message and this
+/// reply) is written into the chat's session like a normal turn, so the next
+/// turn does not see the message as unanswered.
 pub(crate) async fn maybe_handle_explicit_memory_command(
+    state: &AppState,
+    chat_id: i64,
+    override_prompt: Option<&str>,
+    image_data: Option<(String, String)>,
+) -> Result<Option<String>> {
+    let reply = explicit_memory_reply(state, chat_id, override_prompt, image_data).await?;
+    if let Some(reply) = reply.as_deref() {
+        record_shortcut_exchange(&state.db, chat_id, reply).await;
+    }
+    Ok(reply)
+}
+
+/// Localized replies of the "remember" shortcut: Chinese when the user wrote
+/// in a CJK script, English otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShortcutLang {
+    Zh,
+    En,
+}
+
+impl ShortcutLang {
+    pub(crate) fn of(text: &str) -> Self {
+        if text.chars().any(is_cjk) {
+            Self::Zh
+        } else {
+            Self::En
+        }
+    }
+
+    fn saved(self, id: i64, content: &str) -> String {
+        match self {
+            Self::Zh => format!("记住了（#{id}）：{content}"),
+            Self::En => format!("Noted. Saved memory #{id}: {content}"),
+        }
+    }
+
+    fn updated(self, id: i64, content: &str) -> String {
+        match self {
+            Self::Zh => format!("记住了，已更新（#{id}）：{content}"),
+            Self::En => format!("Noted. Updated memory #{id}: {content}"),
+        }
+    }
+
+    fn superseded(self, from: i64, id: i64, content: &str) -> String {
+        match self {
+            Self::Zh => format!("记住了，已替换 #{from}（#{id}）：{content}"),
+            Self::En => format!("Noted. Superseded memory #{from} with #{id}: {content}"),
+        }
+    }
+
+    fn too_vague(self) -> String {
+        match self {
+            Self::Zh => "这条太笼统，我没有记下。请说一个具体的事实。".to_string(),
+            Self::En => {
+                "I skipped saving that memory because it looked too vague. Please send a specific fact."
+                    .to_string()
+            }
+        }
+    }
+}
+
+/// Append the shortcut exchange to the session: every user message stored
+/// since the session was saved, then `reply` as the assistant's answer. A
+/// chat without a session is left alone: its next turn is built from the
+/// stored history, which already holds both messages.
+pub(crate) async fn record_shortcut_exchange(db: &Arc<Database>, chat_id: i64, reply: &str) {
+    use crate::protocol::llm_types::{Message, MessageContent};
+    let reply = reply.to_string();
+    let result = call_blocking(db.clone(), move |db| {
+        let Some((json, updated_at)) = db.load_session(chat_id)? else {
+            return Ok(());
+        };
+        let mut messages: Vec<Message> = serde_json::from_str(&json).unwrap_or_default();
+        if messages.is_empty() {
+            return Ok(());
+        }
+        let mut user_text = String::new();
+        for m in db.get_new_user_messages_since(chat_id, &updated_at)? {
+            if is_slash_command_text(&m.content) {
+                continue;
+            }
+            if !user_text.is_empty() {
+                user_text.push('\n');
+            }
+            user_text.push_str(&crate::engine::agent_engine::format_user_message(
+                &m.sender_name,
+                &m.content,
+                Some(&m.timestamp),
+            ));
+        }
+        if user_text.is_empty() {
+            return Ok(());
+        }
+        match messages.last_mut() {
+            Some(last) if last.role == "user" => {
+                if let MessageContent::Text(t) = &mut last.content {
+                    t.push('\n');
+                    t.push_str(&user_text);
+                } else {
+                    messages.push(Message {
+                        role: "user".into(),
+                        content: MessageContent::Text(user_text),
+                    });
+                }
+            }
+            _ => messages.push(Message {
+                role: "user".into(),
+                content: MessageContent::Text(user_text),
+            }),
+        }
+        messages.push(Message {
+            role: "assistant".into(),
+            content: MessageContent::Text(reply),
+        });
+        let json = serde_json::to_string(&messages)?;
+        db.save_session(chat_id, &json)
+    })
+    .await;
+    if let Err(e) = result {
+        tracing::warn!("could not record the memory shortcut in chat {chat_id}'s session: {e}");
+    }
+}
+
+async fn explicit_memory_reply(
     state: &AppState,
     chat_id: i64,
     override_prompt: Option<&str>,
@@ -624,15 +752,14 @@ pub(crate) async fn maybe_handle_explicit_memory_command(
         return Ok(None);
     };
     let last_user_text = last_user.content.clone();
+    let lang = ShortcutLang::of(&last_user_text);
 
     let Some(explicit_content) = memory_quality::extract_explicit_memory_command(&last_user_text)
     else {
         return Ok(None);
     };
     if !memory_quality::memory_quality_ok(&explicit_content) {
-        return Ok(Some(
-            "I skipped saving that memory because it looked too vague. Please send a specific fact.".to_string(),
-        ));
+        return Ok(Some(lang.too_vague()));
     }
 
     // "Remember ..." is about the person who said it: in a shared chat the
@@ -687,9 +814,7 @@ pub(crate) async fn maybe_handle_explicit_memory_command(
                 false,
             )
             .await;
-        return Ok(Some(format!(
-            "Noted. Updated memory #{memory_id}: {explicit_content}"
-        )));
+        return Ok(Some(lang.updated(memory_id, &explicit_content)));
     }
 
     if let Some(conflict) = existing.iter().find(|m| {
@@ -722,8 +847,10 @@ pub(crate) async fn maybe_handle_explicit_memory_command(
                 false,
             )
             .await;
-        return Ok(Some(format!(
-            "Noted. Superseded memory #{from_id} with #{superseded_id}: {explicit_content}"
+        return Ok(Some(lang.superseded(
+            from_id,
+            superseded_id,
+            &explicit_content,
         )));
     }
 
@@ -760,9 +887,7 @@ pub(crate) async fn maybe_handle_explicit_memory_command(
         }
     }
 
-    Ok(Some(format!(
-        "Noted. Saved memory #{inserted_id}: {explicit_content}"
-    )))
+    Ok(Some(lang.saved(inserted_id, &explicit_content)))
 }
 
 /// Sanitize a query string for memory retrieval.

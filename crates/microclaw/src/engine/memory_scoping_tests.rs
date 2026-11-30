@@ -41,10 +41,15 @@ impl ChannelAdapter for GroupAdapter {
     }
 }
 
+/// `(role, text)` of every message of one request.
+type Request = Vec<(String, String)>;
+
 /// Records every system prompt and message list the agent sends.
 #[derive(Clone, Default)]
 struct RecordingLlm {
     seen: Arc<Mutex<Vec<String>>>,
+    /// `(role, text)` of every message, per request.
+    turns: Arc<Mutex<Vec<Request>>>,
 }
 
 #[async_trait]
@@ -61,6 +66,17 @@ impl LlmProvider for RecordingLlm {
             request.push_str(&crate::engine::agent_engine::message_to_text(m));
         }
         self.seen.lock().unwrap().push(request);
+        self.turns.lock().unwrap().push(
+            messages
+                .iter()
+                .map(|m| {
+                    (
+                        m.role.clone(),
+                        crate::engine::agent_engine::message_to_text(m),
+                    )
+                })
+                .collect(),
+        );
         Ok(MessagesResponse {
             content: vec![ResponseContentBlock::Text { text: "ok".into() }],
             stop_reason: Some("end_turn".into()),
@@ -617,4 +633,90 @@ fn compaction_record_lists_summarized_messages_and_reinjected_words() {
         .as_str()
         .unwrap()
         .contains("Kyoto"));
+}
+
+async fn turn_in(state: &AppState, chat_id: i64, chat_type: &str) -> String {
+    process_with_agent(
+        state,
+        AgentRequestContext {
+            caller_channel: "webhook",
+            chat_id,
+            chat_type,
+        },
+        None,
+        None,
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn the_remember_shortcut_is_part_of_the_conversation_and_answers_in_chinese() {
+    let dir = std::env::temp_dir().join(format!("mc_p3_{}", uuid::Uuid::new_v4()));
+    let llm = RecordingLlm::default();
+    let state = state_with(&dir, llm.clone());
+    state.db.upsert_chat(55, Some("dm"), "webhook_dm").unwrap();
+
+    // A normal turn first, so the chat has a session.
+    say(&state.db, 55, "m-1", "lin", "你好");
+    turn_in(&state, 55, "private").await;
+    let calls_before = llm.turns.lock().unwrap().len();
+
+    // The shortcut: no model call, a Chinese reply.
+    say(
+        &state.db,
+        55,
+        "m-2",
+        "lin",
+        "记住：我喝咖啡不加糖，每天早上 8 点开站会。",
+    );
+    let reply = turn_in(&state, 55, "private").await;
+    assert!(reply.starts_with("记住了（#"), "{reply}");
+    assert!(reply.contains("我喝咖啡不加糖"), "{reply}");
+    assert_eq!(
+        llm.turns.lock().unwrap().len(),
+        calls_before,
+        "no model call"
+    );
+
+    // The next turn sees the shortcut as an answered exchange.
+    say(&state.db, 55, "m-3", "lin", "帮我写一句早安问候");
+    turn_in(&state, 55, "private").await;
+    let turns = llm.turns.lock().unwrap();
+    let request = turns.last().unwrap();
+    let (last_role, last_text) = request.last().unwrap();
+    assert_eq!(last_role, "user");
+    assert!(last_text.contains("帮我写一句早安问候"), "{last_text}");
+    assert!(
+        !last_text.contains("我喝咖啡不加糖"),
+        "the remembered message was handed to the model again as unanswered: {last_text}"
+    );
+    let shortcut_reply = request
+        .iter()
+        .position(|(role, text)| role == "assistant" && text.contains(&reply))
+        .expect("the shortcut reply is in the history");
+    let shortcut_user = request
+        .iter()
+        .position(|(role, text)| role == "user" && text.contains("我喝咖啡不加糖"))
+        .expect("the remembered message is in the history");
+    assert!(shortcut_user < shortcut_reply);
+    drop(turns);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn the_remember_shortcut_answers_in_english_for_latin_text() {
+    let dir = std::env::temp_dir().join(format!("mc_p3_{}", uuid::Uuid::new_v4()));
+    let state = state_with(&dir, RecordingLlm::default());
+    state.db.upsert_chat(56, Some("dm"), "webhook_dm").unwrap();
+    say(
+        &state.db,
+        56,
+        "m-1",
+        "sam",
+        "remember that I take my coffee black",
+    );
+    let reply = turn_in(&state, 56, "private").await;
+    assert!(reply.starts_with("Noted. Saved memory #"), "{reply}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

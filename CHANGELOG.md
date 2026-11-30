@@ -69,6 +69,10 @@ The format is loosely based on Keep a Changelog. Dates use UTC.
   stable id (IRC, Web console, ACP) keep memories chat-wide. A group's
   `USER.md` is not injected or updated in shared chats. Existing memories
   stay chat-wide. `write_memory` gains an optional `shared` flag.
+- The "remember that …" / "记住：…" shortcut (saved without a model call)
+  now becomes part of the conversation: the message and its reply are written
+  to the session, so the next turn no longer answers it again. The reply is
+  in the user's script (Chinese for CJK text, English otherwise).
 - Database schema v47 (adds columns to `memories` and
   `memory_injection_logs`, and the `compaction_records` and
   `message_senders` tables). Upgrading

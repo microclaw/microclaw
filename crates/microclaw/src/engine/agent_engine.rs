@@ -997,7 +997,11 @@ fn format_message_timestamp(stored_timestamp: &str) -> Option<String> {
     )
 }
 
-fn format_user_message(sender_name: &str, content: &str, timestamp: Option<&str>) -> String {
+pub(crate) fn format_user_message(
+    sender_name: &str,
+    content: &str,
+    timestamp: Option<&str>,
+) -> String {
     match timestamp.and_then(format_message_timestamp) {
         Some(stamp) => format!(
             "<user_message sender=\"{}\" ts=\"{}\">{}</user_message>",
