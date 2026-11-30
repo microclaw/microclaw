@@ -855,6 +855,7 @@ async fn handle_request_frame(
             let session_key = normalize_session_key(Some(&params.session_key));
             let send_body = SendRequest {
                 interactive_approvals: None,
+                timezone: None,
                 session_key: Some(session_key.clone()),
                 sender_name: Some("ws-user".to_string()),
                 message: params.message,
@@ -1079,6 +1080,7 @@ async fn handle_request_frame(
             };
             let send_body = SendRequest {
                 interactive_approvals: None,
+                timezone: None,
                 session_key: Some(session_key.clone()),
                 sender_name: Some("ws-user".to_string()),
                 message,
@@ -1224,6 +1226,7 @@ async fn handle_request_frame(
             }
             let send_body = SendRequest {
                 interactive_approvals: None,
+                timezone: None,
                 session_key: Some(session_key.clone()),
                 sender_name: Some("ws-user".to_string()),
                 message: params.task,

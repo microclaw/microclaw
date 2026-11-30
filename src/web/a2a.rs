@@ -85,6 +85,7 @@ pub(super) async fn api_a2a_message(
         state.clone(),
         super::SendRequest {
             interactive_approvals: None,
+            timezone: None,
             session_key: Some(session_key.clone()),
             sender_name: Some(sender_name),
             message,

@@ -335,6 +335,8 @@ export function useChat(authenticated: boolean, onUnauthorized: (message?: strin
       // A tool call that needs a human waits in the run and is answered
       // through the approvals route, from this tab or any other.
       interactive_approvals: true,
+      // Becomes the chat's timezone if it has none, so reminders use local time.
+      timezone: browserTimezone(),
     }).then((started) => {
       if (!started.run_id) throw new Error('missing run_id')
       job.runId = started.run_id
@@ -412,5 +414,13 @@ export function useChat(authenticated: boolean, onUnauthorized: (message?: strin
     deleteSession,
     send,
     cancel,
+  }
+}
+
+function browserTimezone(): string | undefined {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined
+  } catch {
+    return undefined
   }
 }

@@ -226,6 +226,26 @@ pub(crate) async fn send_and_store_response(
     send_and_store_response_with_events(state, body, None).await
 }
 
+/// A web chat without its own timezone takes the browser's, unless it is
+/// the server's anyway. `/timezone` changes it later; the browser never
+/// overrides a timezone the chat already has.
+async fn adopt_browser_timezone(state: &WebState, chat_id: i64, timezone: &str) {
+    use microclaw::engine::chat_timezone::{chat_timezone, normalize_timezone, set_chat_timezone};
+    let Some(tz) = normalize_timezone(timezone) else {
+        return;
+    };
+    if tz == state.app_state.config.timezone {
+        return;
+    }
+    let _ = call_blocking(state.app_state.db.clone(), move |db| {
+        if chat_timezone(db, chat_id).is_none() {
+            let _ = set_chat_timezone(db, chat_id, Some(&tz));
+        }
+        Ok(())
+    })
+    .await;
+}
+
 pub(crate) async fn send_and_store_response_with_events(
     state: WebState,
     body: SendRequest,
@@ -253,6 +273,9 @@ pub(crate) async fn send_and_store_response_with_events(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     };
+    if let Some(tz) = body.timezone.as_deref() {
+        adopt_browser_timezone(&state, chat_id, tz).await;
+    }
     // Opt-in in-run approvals: while this guard lives, a gated tool call
     // waits for `POST /api/v1/approvals/:id` instead of ending the run.
     let _approval_broker = (body.interactive_approvals == Some(true) && event_tx.is_some())

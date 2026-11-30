@@ -35,6 +35,10 @@ pub(crate) struct SendRequest {
     /// with a text prompt.
     #[serde(default)]
     pub(crate) interactive_approvals: Option<bool>,
+    /// The browser's IANA timezone. It becomes the chat's timezone when the
+    /// chat has none yet, so reminders use the user's local time.
+    #[serde(default)]
+    pub(crate) timezone: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

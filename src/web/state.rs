@@ -639,6 +639,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_browser_timezone_becomes_the_chat_timezone_once() {
+        let web_state = test_web_state(Box::new(DummyLlm), WebLimits::default());
+        let db = web_state.app_state.db.clone();
+        let server_tz = web_state.app_state.config.timezone.clone();
+        let app = build_router(web_state);
+        let send = |tz: &str| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/chat")
+                .header("content-type", "application/json")
+                .body(Body::from(format!(
+                    r#"{{"session_key":"main","sender_name":"u","message":"hi","timezone":"{tz}"}}"#
+                )))
+                .unwrap()
+        };
+        let tz = if server_tz == "Asia/Tokyo" {
+            "Asia/Shanghai"
+        } else {
+            "Asia/Tokyo"
+        };
+        let resp = app.clone().oneshot(send(tz)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let chat_id = call_blocking(db.clone(), |d| {
+            d.resolve_or_create_chat_id("web", "main", Some("main"), "web")
+        })
+        .await
+        .unwrap();
+        let stored = microclaw::engine::chat_timezone::chat_timezone(&db, chat_id);
+        assert_eq!(stored.as_deref(), Some(tz));
+        // A later browser in another zone does not override it.
+        let resp = app.oneshot(send("Europe/Paris")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let stored = microclaw::engine::chat_timezone::chat_timezone(&db, chat_id);
+        assert_eq!(stored.as_deref(), Some(tz));
+    }
+
+    #[tokio::test]
     async fn test_chat_stream_alias_works() {
         let web_state = test_web_state(Box::new(DummyLlm), WebLimits::default());
         let app = build_router(web_state);
