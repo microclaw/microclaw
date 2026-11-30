@@ -365,7 +365,12 @@ impl LlmProvider for ScriptedLlm {
                 text: "reply from agent".into(),
             }],
             stop_reason: Some("end_turn".into()),
-            usage: None,
+            usage: Some(microclaw::protocol::llm_types::Usage {
+                input_tokens: 1200,
+                output_tokens: 34,
+                cache_read_input_tokens: 1000,
+                cache_creation_input_tokens: 0,
+            }),
         })
     }
 }
@@ -813,6 +818,7 @@ async fn approval_prompt_uses_buttons_only_when_the_channel_has_them(case: &'sta
             channel: h.channel.clone(),
             button_id: ids[2].clone(),
             clicker_name: "alice".into(),
+            clicker_id: Some("alice".into()),
             handle: ButtonTapHandle {
                 external_chat_id: msg.external_chat_id.clone(),
                 message_id: Some("buttons-1".into()),
@@ -845,6 +851,7 @@ async fn approval_prompt_uses_buttons_only_when_the_channel_has_them(case: &'sta
         channel: h.channel.clone(),
         button_id: "someone-elses-button".into(),
         clicker_name: "alice".into(),
+        clicker_id: Some("alice".into()),
         handle: ButtonTapHandle::default(),
         thread: None,
         bot_username: BOT_NAME.into(),
@@ -1092,6 +1099,199 @@ async fn typing_indicator_follows_the_capability(case: &'static ChannelCase) {
     }
 }
 
+// --- 1.1: operators, usage footer, budgets ----------------------------------
+
+/// Audit rows of a channel instance (written in the background).
+async fn audit_rows(
+    h: &Harness,
+    want: usize,
+) -> Vec<microclaw::engine::storage::db::ToolCallAuditRecord> {
+    let mut rows = Vec::new();
+    for _ in 0..100 {
+        rows = h
+            .state
+            .db
+            .list_tool_call_audit(&microclaw::engine::storage::db::ToolCallAuditQuery {
+                channel: Some(h.channel.clone()),
+                limit: 100,
+                ..Default::default()
+            })
+            .unwrap();
+        if rows.len() >= want {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    rows
+}
+
+async fn non_operator_is_refused_high_risk_tools_and_told_why(case: &'static ChannelCase) {
+    let h = Harness::new(case, Script::HighRiskTool, |cfg, channel| {
+        cfg.high_risk_tool_user_confirmation_required = true;
+        cfg.approval_channels.push(channel.to_string());
+        cfg.operators
+            .insert(channel.to_string(), vec!["the-operator".into()]);
+    });
+    let mut msg = h.private("run something risky").await;
+    msg.sender_id = Some("mallory".into());
+    assert_eq!(h.run(msg).await, InboundOutcome::Replied);
+
+    // No approval prompt and no buttons: the call was refused outright and
+    // the model answered after reading the refusal.
+    let replies = h.replies();
+    assert!(
+        !replies
+            .iter()
+            .any(|r| r.contains("waiting for your confirmation")),
+        "{}: {replies:?}",
+        h.base()
+    );
+    assert!(
+        replies.iter().any(|r| r.contains("reply from agent")),
+        "{}: {replies:?}",
+        h.base()
+    );
+    assert!(
+        !h.adapter
+            .sent()
+            .iter()
+            .any(|s| matches!(s, Sent::Buttons { .. })),
+        "{}",
+        h.base()
+    );
+    let rows = audit_rows(&h, 1).await;
+    assert!(
+        rows.iter().any(|r| r.tool == "bash"
+            && r.outcome == "denied_operator"
+            && r.sender_id.as_deref() == Some("mallory")),
+        "{}: {rows:?}",
+        h.base()
+    );
+}
+
+async fn operator_keeps_the_approval_prompt(case: &'static ChannelCase) {
+    let h = Harness::new(case, Script::HighRiskTool, |cfg, channel| {
+        cfg.high_risk_tool_user_confirmation_required = true;
+        cfg.approval_channels.push(channel.to_string());
+        cfg.operators
+            .insert(channel.to_string(), vec!["the-operator".into()]);
+    });
+    let mut msg = h.private("run something risky").await;
+    msg.sender_id = Some("the-operator".into());
+    assert_eq!(h.run(msg).await, InboundOutcome::Replied);
+    let replies = h.replies();
+    assert!(
+        replies[0].contains("waiting for your confirmation"),
+        "{}: {replies:?}",
+        h.base()
+    );
+    let rows = audit_rows(&h, 1).await;
+    assert!(
+        rows.iter().any(|r| r.tool == "bash"
+            && r.outcome == "approval_required"
+            && r.sender_id.as_deref() == Some("the-operator")),
+        "{}: {rows:?}",
+        h.base()
+    );
+}
+
+async fn only_an_operator_may_tap_an_approval_button(case: &'static ChannelCase) {
+    if !case.declaration.capabilities.buttons {
+        return;
+    }
+    let h = Harness::new(case, Script::Reply, |cfg, channel| {
+        cfg.operators
+            .insert(channel.to_string(), vec!["the-operator".into()]);
+    });
+    let msg = h.private("hello").await;
+    assert_eq!(h.run(msg.clone()).await, InboundOutcome::Replied);
+    let chat_id = h
+        .state
+        .db
+        .resolve_or_create_chat_id(&msg.channel, &msg.external_chat_id, None, &msg.db_chat_type)
+        .unwrap();
+    let calls_before = h.calls();
+    let tap = |clicker: &str| ButtonTap {
+        channel: h.channel.clone(),
+        button_id: crate::channels::inbound::approval_button_id(
+            1,
+            chat_id,
+            ConversationKind::Private,
+        ),
+        clicker_name: clicker.into(),
+        clicker_id: Some(clicker.into()),
+        handle: ButtonTapHandle {
+            external_chat_id: msg.external_chat_id.clone(),
+            message_id: Some("buttons-9".into()),
+            callback_token: None,
+        },
+        thread: None,
+        bot_username: BOT_NAME.into(),
+    };
+    assert!(process_button_tap(h.state.clone(), tap("mallory")).await);
+    assert!(
+        h.adapter.sent().iter().any(|s| matches!(
+            s,
+            Sent::AnswerButton { ack, .. } if ack.contains("Only an operator")
+        )),
+        "{}: the tap is answered with the refusal",
+        h.base()
+    );
+    let history = h.state.db.get_all_messages(chat_id).unwrap();
+    assert!(
+        !history.iter().any(|m| m.content == "1" && !m.is_from_bot),
+        "{}: a non-operator's choice is not stored",
+        h.base()
+    );
+    assert_eq!(h.calls(), calls_before, "{}: no turn runs", h.base());
+}
+
+async fn usage_footer_is_shown_but_not_stored(case: &'static ChannelCase) {
+    let h = Harness::new(case, Script::Reply, |cfg, _| {
+        cfg.usage_footer = crate::config::UsageFooterMode::Tokens;
+    });
+    let msg = h.private("hello").await;
+    assert_eq!(h.run(msg.clone()).await, InboundOutcome::Replied);
+    let replies = h.replies();
+    let last = replies.last().expect("a reply");
+    assert!(
+        last.contains("reply from agent")
+            && last
+                .trim_end()
+                .ends_with("1,200 in · 34 out · 1,000 cached tokens"),
+        "{}: {last:?}",
+        h.base()
+    );
+    let stored = h.stored(&msg);
+    assert!(
+        stored
+            .iter()
+            .any(|(text, bot)| *bot && text == "reply from agent"),
+        "{}: the stored reply has no footer: {stored:?}",
+        h.base()
+    );
+}
+
+async fn turn_over_a_budget_is_refused_with_a_message(case: &'static ChannelCase) {
+    let h = Harness::new(case, Script::Reply, |cfg, _| {
+        cfg.budgets.daily_tokens = 1;
+    });
+    h.state
+        .db
+        .log_llm_usage(1, "elsewhere", "p", "m", 5, 5, "agent_loop")
+        .unwrap();
+    let msg = h.private("hello").await;
+    let calls_before = h.calls();
+    assert_eq!(h.run(msg).await, InboundOutcome::Replied);
+    let replies = h.replies();
+    assert!(
+        replies.iter().any(|r| r.contains("Usage limit reached")),
+        "{}: {replies:?}",
+        h.base()
+    );
+    assert_eq!(h.calls(), calls_before, "{}: no model call", h.base());
+}
+
 // --- the channels ----------------------------------------------------------
 
 macro_rules! contract {
@@ -1167,6 +1367,31 @@ macro_rules! contract {
             #[tokio::test]
             async fn typing_indicator_follows_the_capability() {
                 super::typing_indicator_follows_the_capability(&CASE).await;
+            }
+
+            #[tokio::test]
+            async fn non_operator_is_refused_high_risk_tools_and_told_why() {
+                super::non_operator_is_refused_high_risk_tools_and_told_why(&CASE).await;
+            }
+
+            #[tokio::test]
+            async fn operator_keeps_the_approval_prompt() {
+                super::operator_keeps_the_approval_prompt(&CASE).await;
+            }
+
+            #[tokio::test]
+            async fn only_an_operator_may_tap_an_approval_button() {
+                super::only_an_operator_may_tap_an_approval_button(&CASE).await;
+            }
+
+            #[tokio::test]
+            async fn usage_footer_is_shown_but_not_stored() {
+                super::usage_footer_is_shown_but_not_stored(&CASE).await;
+            }
+
+            #[tokio::test]
+            async fn turn_over_a_budget_is_refused_with_a_message() {
+                super::turn_over_a_budget_is_refused_with_a_message(&CASE).await;
             }
         }
     };

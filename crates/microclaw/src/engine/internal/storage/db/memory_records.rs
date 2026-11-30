@@ -1,5 +1,5 @@
 //! Memory transparency: sender scoping, provenance, recall tracking and
-//! compaction records (schema v46).
+//! compaction records (schema v47).
 
 use super::*;
 

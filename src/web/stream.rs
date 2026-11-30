@@ -414,7 +414,11 @@ async fn start_stream_run_internal(
                             .publish(
                                 &run_id_for_task,
                                 "done",
-                                json!({"response": response_text}).to_string(),
+                                json!({
+                                    "response": response_text,
+                                    "usage": resp.0.get("usage").cloned().unwrap_or(serde_json::Value::Null),
+                                })
+                                .to_string(),
                                 limits.run_history_limit,
                             )
                             .await;

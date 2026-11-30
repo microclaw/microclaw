@@ -1371,6 +1371,7 @@ fn parse_slack_button_tap(
         button_id,
         clicker_name: first(&["/user/username", "/user/name"])
             .unwrap_or_else(|| "slack-user".to_string()),
+        clicker_id: first(&["/user/id"]),
         handle: ButtonTapHandle {
             external_chat_id: channel,
             message_id: first(&["/message/ts", "/container/message_ts"]),

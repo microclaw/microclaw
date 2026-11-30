@@ -57,6 +57,97 @@ From a control chat:
 1. Repeat the same cross-chat request
 2. Expected: permission layer allows execution (final success depends on target chat reachability/tool behavior)
 
+## Operators (per-sender tool policy)
+
+In a shared bot everyone who can message it can ask for anything. Give each
+channel an operator list and only those senders can trigger the risky tools:
+
+```yaml
+channels:
+  telegram:
+    operators: ["123456789"]          # Telegram user ids
+  discord:
+    operators: ["987654321098765432"] # Discord user ids
+  webhook:
+    accounts:
+      ops:
+        operators: [alice]            # the sender_id your bridge posts
+# or, for any channel instance:
+operators:
+  slack: [U012ABCDEF]
+  webhook.ops: [alice]
+```
+
+A sender id is the platform id the adapter reads for the message: the
+Telegram user id, the Discord user id, the Slack user id, the Feishu
+`open_id`, the Weixin user id, the webhook `sender_id`, the IRC nick. All
+lists that apply to a channel instance are merged; an empty list means
+nobody is an operator.
+
+**A non-operator**, in groups and in private chats, cannot trigger:
+
+- `bash` and anything else rated high risk (`tool_risk_overrides` included),
+- file writes: `write_file`, `edit_file`, `apply_patch`,
+- background-process control: `bash_input`, `bash_kill`,
+- exec scheduling: `schedule_task` with `kind: exec` (rated like `bash`),
+- `a2a_send` (delegation to peer agents) and `sync_skills`,
+- a sub-agent on the ACP runtime (`sessions_spawn` with `runtime: acp`).
+
+Sensitive paths (`.ssh`, `.aws`, `.env`, credentials) are blocked for every
+sender by the path guard. The refused call does not run; the model gets a
+tool error saying the sender is not an operator, so it answers with a short
+explanation instead of going silent. Everything else (search, reading files,
+memory, scheduling an agent task) works as before.
+
+**Operators** keep today's behaviour, approvals included: on a channel in
+`approval_channels` (or in a control chat) a high-risk call still waits for
+an approval.
+
+The same sender follows the work it starts:
+
+| Path | Behaviour |
+|---|---|
+| Sub-agents (`sessions_spawn`, `explore`) | Carry the sender of the parent turn, also after that turn ended. |
+| ACP sub-agents | Refused for a non-operator (the external agent runs its own tools). |
+| Approval replies | Only an operator may approve. A non-operator's `1`/`2` reply resolves the pause as a denial, and records no "always allow". |
+| Approval buttons | A tap by a non-operator is answered with "Only an operator can approve this." and nothing runs. |
+| Queued messages | The rerun that answers them is restricted when any queued sender is a non-operator. |
+| Scheduled tasks | The task records who created it; every run acts for that sender, judged against today's list. Tasks created before 1.1 or from the console keep operator rights. |
+| Web console and `/api/v1` | Authenticated operators; `channels.web` has no operator list. |
+| Restart recovery | A resumed turn on a channel with an operator list runs without high-risk tools (the sender is not known). |
+
+Without any operator list nothing changes, but `microclaw doctor` and the
+Web config self-check (`channel_operators_missing`) warn about every enabled
+channel that has none.
+
+## Audit trail
+
+Every tool call is recorded: time, channel, chat, session, sender,
+principal (`main`, `scheduler`, `subagent:<id>`), tool, risk, outcome and
+duration. Outcomes:
+
+| Outcome | Meaning |
+|---|---|
+| `allowed` | Ran without needing an approval. |
+| `approved` | Ran after an approval (once, standing grant, or embedder gate). |
+| `approval_required` | Paused for an approval. |
+| `denied_operator` | Refused: the sender is not an operator. |
+| `denied_policy` | Refused by `tool_policy`, egress policy, execution policy, a tool gate or a read-only principal. |
+| `denied_user` | A person denied the paused call. |
+| `budget` | A [budget](./usage-and-budgets) refused or stopped the turn (tool `(turn)`). |
+
+```yaml
+tool_audit:
+  enabled: true        # default
+  retention_days: 90   # default; 0 keeps rows forever
+```
+
+Read it on the Web System page (**Activity**, filter by sender, tool and
+outcome) or from `GET /api/v1/audit/tool-calls` (admin scope) with the query
+parameters `sender`, `tool`, `outcome`, `channel`, `chat_id`, `since`,
+`until` (RFC 3339), `before_id` and `limit` (default 100, max 500). The
+response carries `next_before_id` for the next page.
+
 ## Notes
 
 - This is authorization at tool execution time, using trusted caller context from runtime.

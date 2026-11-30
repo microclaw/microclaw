@@ -224,6 +224,8 @@ async fn tool_auth_for_chat(
         principal: "operator".to_string(),
         control_chat_ids: state.app_state.config.control_chat_ids.clone(),
         env_files: Vec::new(),
+        sender_id: None,
+        restricted: false,
     }
 }
 

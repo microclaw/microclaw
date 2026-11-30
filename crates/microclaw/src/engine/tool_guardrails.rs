@@ -579,6 +579,8 @@ mod tests {
             principal: principal.into(),
             control_chat_ids: vec![],
             env_files: vec![],
+            sender_id: None,
+            restricted: false,
         }
     }
 

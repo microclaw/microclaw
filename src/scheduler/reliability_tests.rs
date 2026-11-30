@@ -520,6 +520,8 @@ fn tool_auth(
         principal: "user".to_string(),
         control_chat_ids: Vec::new(),
         env_files: Vec::new(),
+        sender_id: None,
+        restricted: false,
     }
 }
 
@@ -623,4 +625,108 @@ async fn scheduling_a_dangerous_command_needs_approval_on_any_channel() {
         .get_tasks_for_chat(FLAKY_CHAT)
         .unwrap()
         .is_empty());
+}
+
+#[tokio::test]
+async fn task_run_over_its_budget_is_failed_with_reason_budget_and_reported() {
+    // The daily limit is already spent, so the run is refused before any
+    // model call, recorded failed with reason `budget` and reported.
+    // Its own chat: turn scopes are per (channel, chat) process-wide.
+    const BUDGET_CHAT: i64 = 9010;
+    let h = harness(|cfg| cfg.budgets.daily_tokens = 10);
+    h.state
+        .db
+        .upsert_chat(BUDGET_CHAT, Some("budget"), "web")
+        .unwrap();
+    h.state
+        .db
+        .log_llm_usage(BUDGET_CHAT, "web", "p", "m", 20, 0, "agent_loop")
+        .unwrap();
+    let task = h.add_task(TASK_KIND_AGENT, BUDGET_CHAT, "write the report");
+    h.run(task).await;
+
+    let runs = h.runs(task);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, "failed", "{:?}", runs[0]);
+    let error = runs[0].error.as_deref().unwrap();
+    assert!(error.starts_with("budget:"), "{error}");
+    assert_eq!(
+        h.calls.load(Ordering::SeqCst),
+        0,
+        "no model call over budget"
+    );
+    let notices = h.notices(BUDGET_CHAT);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("budget"), "{}", notices[0]);
+    assert!(
+        !h.bot_messages(BUDGET_CHAT)
+            .iter()
+            .any(|m| m.starts_with(microclaw::engine::budget::BUDGET_MESSAGE_PREFIX)),
+        "the refusal itself is not delivered as the task's output"
+    );
+}
+
+#[test]
+fn task_created_by_a_non_operator_runs_without_high_risk_tools() {
+    use microclaw::engine::storage::db::TaskCreator;
+    let mut cfg = test_config_template();
+    cfg.operators
+        .insert("webhook.ops".into(), vec!["alice".into()]);
+    let non_op = TaskCreator {
+        sender_id: Some("bob".into()),
+        operator: Some(false),
+    };
+    assert!(!task_actor_for(&cfg, "webhook.ops", &non_op).operator);
+    // An operator removed from the list since loses the rights too.
+    let was_op = TaskCreator {
+        sender_id: Some("carol".into()),
+        operator: Some(true),
+    };
+    assert!(!task_actor_for(&cfg, "webhook.ops", &was_op).operator);
+    let op = TaskCreator {
+        sender_id: Some("alice".into()),
+        operator: Some(true),
+    };
+    assert!(task_actor_for(&cfg, "webhook.ops", &op).operator);
+    // Unknown creator (before 1.1, operator console): today's rights.
+    assert!(task_actor_for(&cfg, "webhook.ops", &TaskCreator::default()).operator);
+}
+
+#[tokio::test]
+async fn schedule_task_records_a_non_operator_creator_and_its_run_is_restricted() {
+    let h = harness(|_| {});
+    let mut auth = tool_auth("web", WEB_CHAT);
+    auth.sender_id = Some("bob".into());
+    auth.restricted = true;
+    let result = h
+        .state
+        .tools
+        .execute_with_auth(
+            "schedule_task",
+            serde_json::json!({
+                "prompt": "summarise the news",
+                "schedule_type": "once",
+                "schedule_value": (Utc::now() + chrono::Duration::hours(1)).to_rfc3339(),
+                "chat_id": WEB_CHAT,
+            }),
+            &auth,
+        )
+        .await;
+    assert!(!result.is_error, "{}", result.content);
+    let task = h
+        .state
+        .db
+        .get_tasks_for_chat(WEB_CHAT)
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    let creator = h.state.db.get_task_creator(task.id).unwrap();
+    assert_eq!(creator.sender_id.as_deref(), Some("bob"));
+    assert_eq!(creator.operator, Some(false));
+    let actor = task_actor(&h.state, &task, "web").await;
+    assert!(
+        !actor.operator,
+        "the unattended run keeps the creator's restriction"
+    );
 }

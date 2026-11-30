@@ -1606,6 +1606,18 @@ async fn process_with_agent_logic(
         }
     }
 
+    // Budgets (`budgets.*`): refuse to start once a limit is crossed.
+    if let Some(text) = crate::engine::budget::check_turn(
+        state,
+        context.caller_channel,
+        chat_id,
+        crate::engine::budget::BudgetPhase::BeforeTurn,
+    )
+    .await
+    {
+        return Ok(text);
+    }
+
     // Load messages first so we can use the latest user message as the relevance query
     let mut messages = if let Some((json, updated_at)) =
         call_blocking(state.db.clone(), move |db| db.load_session(chat_id)).await?
@@ -1770,7 +1782,19 @@ async fn process_with_agent_logic(
         if let Some(tool) =
             pending.and_then(|value| pending_approval_tool(&value, chrono::Utc::now()))
         {
-            let reply = parse_approval_reply(&latest_user_text_for_approval);
+            // Only an operator may approve (`operators`): a non-operator's
+            // reply resolves the pause as a denial.
+            let reply = if crate::engine::turn_scope::actor_for(
+                &state.config,
+                context.caller_channel,
+                chat_id,
+            )
+            .operator
+            {
+                parse_approval_reply(&latest_user_text_for_approval)
+            } else {
+                ApprovalReply::DenyOrOther
+            };
             explicit_user_approval = reply != ApprovalReply::DenyOrOther;
             if explicit_user_approval {
                 // A bare "1" / "approve" after an approval_required tool
@@ -1786,6 +1810,26 @@ async fn process_with_agent_logic(
                     messages[idx].content =
                         MessageContent::Text(approval_denied_instruction(&tool));
                 }
+                crate::engine::tools::record_user_denial(
+                    &state.config,
+                    state.db.clone(),
+                    &crate::engine::internal::tool_runtime::runtime::ToolAuthContext {
+                        caller_channel: context.caller_channel.to_string(),
+                        caller_chat_id: chat_id,
+                        principal: "main".into(),
+                        control_chat_ids: Vec::new(),
+                        env_files: Vec::new(),
+                        sender_id: crate::engine::turn_scope::actor_for(
+                            &state.config,
+                            context.caller_channel,
+                            chat_id,
+                        )
+                        .sender_id,
+                        restricted: false,
+                    },
+                    &tool,
+                )
+                .await;
             }
             if reply == ApprovalReply::ApproveAlways {
                 let grant_key = format!("approved_tool:{chat_id}:{tool}");
@@ -2136,6 +2180,9 @@ async fn process_with_agent_logic(
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default()
     };
+    // Per-sender tool policy: the sender behind this turn (`operators`).
+    let turn_actor =
+        crate::engine::turn_scope::actor_for(&state.config, context.caller_channel, chat_id);
     let mut tool_auth = ToolAuthContext {
         caller_channel: context.caller_channel.to_string(),
         caller_chat_id: chat_id,
@@ -2146,6 +2193,8 @@ async fn process_with_agent_logic(
         },
         control_chat_ids: state.config.control_chat_ids.clone(),
         env_files: skill_env_files.clone(),
+        sender_id: turn_actor.sender_id.clone(),
+        restricted: !turn_actor.operator,
     };
     // Catalog already narrowed by the operator's tool_policy: tools the
     // choke point would block are not offered to the model at all.
@@ -2390,6 +2439,34 @@ async fn process_with_agent_logic(
     let mut tools_used_this_turn: Vec<String> = Vec::new();
     let mut self_recheck_done = false;
     for iteration in 0..state.config.max_tool_iterations {
+        // Budgets: stop at this iteration boundary once a limit is crossed
+        // (every earlier tool call already has its result).
+        if iteration > 0 {
+            if let Some(text) = crate::engine::budget::check_turn(
+                state,
+                context.caller_channel,
+                chat_id,
+                crate::engine::budget::BudgetPhase::MidTurn,
+            )
+            .await
+            {
+                messages.push(Message {
+                    role: "assistant".into(),
+                    content: MessageContent::Text(text.clone()),
+                });
+                persist_session_with_skill_env_files(
+                    state,
+                    chat_id,
+                    &mut messages,
+                    &skill_env_files,
+                )
+                .await;
+                if let Some(tx) = event_tx {
+                    let _ = tx.send(AgentEvent::FinalResponse { text: text.clone() });
+                }
+                return Ok(text);
+            }
+        }
         // Context-pressure compaction: when the previous request already
         // used more than the automatic-compaction threshold of the model's
         // window, reduce the conversation before the next call overflows.
@@ -2692,14 +2769,16 @@ async fn process_with_agent_logic(
             let model = effective_model.clone();
             let input_tokens = i64::from(usage.input_tokens);
             let output_tokens = i64::from(usage.output_tokens);
+            let cache_read_tokens = i64::from(usage.cache_read_input_tokens);
             let _ = call_blocking(state.db.clone(), move |db| {
-                db.log_llm_usage(
+                db.log_llm_usage_with_cache(
                     chat_id,
                     &channel,
                     &provider,
                     &model,
                     input_tokens,
                     output_tokens,
+                    cache_read_tokens,
                     "agent_loop",
                 )
                 .map(|_| ())

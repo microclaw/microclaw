@@ -668,7 +668,7 @@ fn translate_discord_message(
 fn discord_button_tap(
     runtime: &DiscordRuntimeContext,
     custom_id: &str,
-    clicker_name: &str,
+    (clicker_name, clicker_id): (&str, u64),
     channel_id: u64,
     message_id: u64,
     interaction_id: u64,
@@ -678,6 +678,7 @@ fn discord_button_tap(
         channel: runtime.channel_name.clone(),
         button_id: custom_id.to_string(),
         clicker_name: clicker_name.to_string(),
+        clicker_id: Some(clicker_id.to_string()),
         handle: ButtonTapHandle {
             external_chat_id: channel_id.to_string(),
             message_id: Some(message_id.to_string()),
@@ -838,7 +839,7 @@ impl EventHandler for Handler {
         let tap = discord_button_tap(
             &self.runtime,
             &comp.data.custom_id,
-            &comp.user.name,
+            (&comp.user.name, comp.user.id.get()),
             comp.channel_id.get(),
             comp.message.id.get(),
             comp.id.get(),
@@ -1122,7 +1123,7 @@ mod tests {
         let tap = discord_button_tap(
             &runtime(false),
             "apv:2:77:g",
-            "alice",
+            ("alice", 42),
             1122334455,
             555,
             999,

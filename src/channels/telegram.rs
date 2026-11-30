@@ -1191,6 +1191,7 @@ async fn handle_callback_query(
             channel: ctx.channel_name.clone(),
             button_id,
             clicker_name,
+            clicker_id: Some(q.from.id.0.to_string()),
             handle: ButtonTapHandle {
                 external_chat_id: m.chat().id.0.to_string(),
                 message_id: Some(m.id().0.to_string()),

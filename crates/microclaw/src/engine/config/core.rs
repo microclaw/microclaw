@@ -350,6 +350,22 @@ pub struct Config {
     pub heartbeat: HeartbeatConfig,
     #[serde(default)]
     pub token_budget: TokenBudgetConfig,
+    /// One line with the turn's tokens (and estimated cost) under each final
+    /// reply: `off` (default), `tokens` or `cost`. Overridable per channel
+    /// with `channels.<name>.usage_footer`.
+    #[serde(default)]
+    pub usage_footer: UsageFooterMode,
+    /// Token and cost limits per day, chat, session and task run.
+    #[serde(default)]
+    pub budgets: BudgetsConfig,
+    /// Operator sender ids per channel instance (`telegram`, `webhook.ops`).
+    /// Merged with `channels.<name>.operators`. Non-operators cannot trigger
+    /// high-risk tools; unset keeps today's behaviour.
+    #[serde(default)]
+    pub operators: HashMap<String, Vec<String>>,
+    /// The per-tool-call audit trail.
+    #[serde(default)]
+    pub tool_audit: ToolAuditConfig,
     #[serde(default)]
     pub alerts: AlertsConfig,
     #[serde(default)]
@@ -486,7 +502,7 @@ pub struct Config {
     pub web_fetch_validation: WebContentValidationConfig,
     #[serde(default)]
     pub web_fetch_url_validation: WebFetchUrlValidationConfig,
-    /// Pluggable web-search backend (duckduckgo | searxng | brave | tavily | keenable).
+    /// Pluggable web-search backend (duckduckgo | searxng | brave | tavily | keenable | specstream).
     /// Defaults to DuckDuckGo, preserving historical behavior.
     #[serde(default)]
     pub web_search: SearchProviderConfig,
@@ -1104,6 +1120,10 @@ impl Config {
             working_dir_isolation: WorkingDirIsolation::Chat,
             high_risk_tool_user_confirmation_required: true,
             approval_channels: default_approval_channels(),
+            usage_footer: UsageFooterMode::Off,
+            budgets: BudgetsConfig::default(),
+            operators: HashMap::new(),
+            tool_audit: ToolAuditConfig::default(),
             read_only_subagent_channels: default_read_only_subagent_channels(),
             bash_dangerous_patterns: default_bash_dangerous_patterns(),
             rtk: RtkConfig::default(),
@@ -1820,7 +1840,16 @@ Use operator password + API keys for Web auth."
         if self.memory_token_budget == 0 {
             self.memory_token_budget = default_memory_token_budget();
         }
+        self.budgets.validate().map_err(MicroClawError::Config)?;
         for price in &mut self.model_prices {
+            if let Some(cached) = price.cached_input_per_million_usd {
+                if !(cached.is_finite() && cached >= 0.0) {
+                    return Err(MicroClawError::Config(format!(
+                        "model_prices[{}].cached_input_per_million_usd must be >= 0",
+                        price.model
+                    )));
+                }
+            }
             price.model = price.model.trim().to_string();
             if price.model.is_empty() {
                 return Err(MicroClawError::Config(

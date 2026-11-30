@@ -705,6 +705,25 @@ fn check_channels(report: &mut DoctorReport) {
             None,
         );
     }
+    let open = config.channels_without_operators();
+    if !open.is_empty() {
+        report.push(
+            "channels.operators",
+            "Channel operators",
+            CheckStatus::Warn,
+            format!(
+                "{} {} no `operators` list: every sender, in groups too, can trigger shell \
+                 commands and file writes",
+                open.join(", "),
+                if open.len() == 1 { "has" } else { "have" }
+            ),
+            Some(format!(
+                "Set `channels.{}.operators: [<your sender id>]` (or `operators.<channel>`). \
+                 Guide: https://microclaw.org/docs/permissions",
+                open[0].split('.').next().unwrap_or(&open[0])
+            )),
+        );
+    }
     if !configured_but_disabled.is_empty() {
         report.push(
             "channels.configured_disabled",

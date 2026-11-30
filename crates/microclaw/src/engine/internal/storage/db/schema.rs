@@ -7,7 +7,7 @@
 
 use super::*;
 
-pub(crate) const SCHEMA_VERSION_CURRENT: i64 = 46;
+pub(crate) const SCHEMA_VERSION_CURRENT: i64 = 47;
 
 /// Oldest schema this binary upgrades from: the one MicroClaw 0.31.0 shipped.
 /// An older data directory must be opened by 0.31.0 first (see
@@ -26,8 +26,13 @@ pub(crate) const MIGRATION_NOTES: &[(i64, &str)] = &[
     ),
     (
         46,
-        "memory transparency: memory sender scope and provenance, recall tracking, \
-         compaction records",
+        "usage and audit (1.1): cached-token counts on LLM usage rows, who created \
+         each scheduled task, and the per-tool-call audit table",
+    ),
+    (
+        47,
+        "memory transparency (1.1): memory owner (sender) and provenance, recall \
+         tracking, compaction records",
     ),
 ];
 
@@ -1851,7 +1856,57 @@ pub(crate) fn apply_schema_migrations(conn: &Connection) -> Result<(), MicroClaw
         set_schema_version(conn, 45)?;
         version = 45;
     }
+    // v46 (1.1 usage + audit): cached prompt tokens per LLM request (usage
+    // footer and cost), the sender that created a scheduled task (per-sender
+    // tool policy for unattended runs) and one row per tool call.
     if version < 46 {
+        for (table, column, ddl) in [
+            (
+                "llm_usage_logs",
+                "cache_read_tokens",
+                "ALTER TABLE llm_usage_logs ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "scheduled_tasks",
+                "created_by",
+                "ALTER TABLE scheduled_tasks ADD COLUMN created_by TEXT",
+            ),
+            (
+                "scheduled_tasks",
+                "created_by_operator",
+                "ALTER TABLE scheduled_tasks ADD COLUMN created_by_operator INTEGER",
+            ),
+        ] {
+            if !table_has_column(conn, table, column)? {
+                conn.execute(ddl, [])?;
+            }
+        }
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS tool_call_audit (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                chat_id INTEGER NOT NULL,
+                session_key TEXT,
+                sender_id TEXT,
+                principal TEXT NOT NULL,
+                tool TEXT NOT NULL,
+                risk TEXT NOT NULL,
+                outcome TEXT NOT NULL,
+                detail TEXT,
+                duration_ms INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE INDEX IF NOT EXISTS idx_tool_call_audit_created
+                ON tool_call_audit(created_at);
+             CREATE INDEX IF NOT EXISTS idx_tool_call_audit_sender
+                ON tool_call_audit(sender_id, created_at);
+             CREATE INDEX IF NOT EXISTS idx_tool_call_audit_tool
+                ON tool_call_audit(tool, created_at);",
+        )?;
+        set_schema_version(conn, 46)?;
+        version = 46;
+    }
+    if version < 47 {
         // Memory transparency (1.1). `sender` is the group member a memory
         // belongs to (NULL = chat-wide; every older row stays chat-wide).
         for (table, column, ddl) in [
@@ -1925,8 +1980,8 @@ pub(crate) fn apply_schema_migrations(conn: &Connection) -> Result<(), MicroClaw
              CREATE INDEX IF NOT EXISTS idx_compaction_records_chat_created
                 ON compaction_records(chat_id, created_at);",
         )?;
-        set_schema_version(conn, 46)?;
-        version = 46;
+        set_schema_version(conn, 47)?;
+        version = 47;
     }
     if version != SCHEMA_VERSION_CURRENT {
         set_schema_version(conn, SCHEMA_VERSION_CURRENT)?;

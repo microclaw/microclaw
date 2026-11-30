@@ -77,6 +77,17 @@ pub fn approval_choice_ack(lang: UserMessageLanguage, label: &str) -> String {
     }
 }
 
+/// Shown to a non-operator who taps an approval button (`operators`).
+pub fn operator_only_approval(lang: UserMessageLanguage) -> &'static str {
+    match lang {
+        UserMessageLanguage::Zh => "只有管理员可以批准此操作。",
+        UserMessageLanguage::Bilingual => {
+            "Only an operator can approve this. / 只有管理员可以批准此操作。"
+        }
+        _ => "Only an operator can approve this.",
+    }
+}
+
 /// Suffix appended after the (stable, test-guarded) budget refusal prefix.
 pub fn budget_refusal_body(lang: UserMessageLanguage, used: i64, budget: i64) -> String {
     let en = format!(

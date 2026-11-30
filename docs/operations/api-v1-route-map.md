@@ -148,6 +148,8 @@ document must be updated together with it.
 |---|---|---|---|
 | GET | `/api/audit` | `/api/v1/audit` | |
 | GET | `/api/usage` | `/api/v1/usage` | |
+| GET | — | `/api/v1/usage/summary` | 1.1: today's usage, busiest chats, budgets with what is left. |
+| GET | — | `/api/v1/audit/tool-calls` | 1.1: per-tool-call audit trail; filters `sender`, `tool`, `outcome`, `channel`, `chat_id`, `since`, `until`, `before_id`, `limit`. Admin scope. |
 | GET | `/api/governance` | `/api/v1/governance` | |
 | GET | `/api/metrics` | `/api/v1/metrics` | |
 | GET | `/api/metrics/summary` | `/api/v1/metrics/summary` | |

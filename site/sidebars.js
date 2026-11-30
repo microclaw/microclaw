@@ -62,7 +62,7 @@ const sidebars = {
     {
       type: 'category',
       label: 'Usage',
-      items: ['usage', 'upgrade-1.0', 'commands', 'plugins', 'web-operator-api', 'http-hook-trigger', 'skills', 'learning-foundry', 'tools', 'memory', 'scheduler'],
+      items: ['usage', 'usage-and-budgets', 'upgrade-1.0', 'commands', 'plugins', 'web-operator-api', 'http-hook-trigger', 'skills', 'learning-foundry', 'tools', 'memory', 'scheduler'],
     },
     {
       type: 'category',

@@ -1487,6 +1487,14 @@ impl Tool for SessionsSpawnTool {
                 None,
             ),
             SubagentExecutionRuntime::Acp => {
+                // An ACP agent runs its own tools outside this registry, so
+                // a non-operator may not start one (`operators`).
+                if auth.restricted {
+                    return ToolResult::error(crate::engine::tools::operator_refusal(
+                        "sessions_spawn (ACP runtime)",
+                    ))
+                    .with_error_type("operator_required");
+                }
                 if !self.config.subagents.acp.default_target.enabled {
                     return ToolResult::error(
                         "ACP runtime is disabled. Set `subagents.acp.enabled: true` and configure `subagents.acp.command` or `subagents.acp.targets` first."
@@ -1572,6 +1580,10 @@ impl Tool for SessionsSpawnTool {
             principal: format!("subagent:{run_id}"),
             control_chat_ids: auth.control_chat_ids.clone(),
             env_files: auth.env_files.clone(),
+            // The sub-agent acts for the sender of the parent turn, also
+            // after that turn has ended.
+            sender_id: auth.sender_id.clone(),
+            restricted: auth.restricted,
         };
         let channel_registry = self.channel_registry.clone();
         let subagent_channel_registry = self.channel_registry.clone();
@@ -3070,6 +3082,29 @@ mod tests {
             .await;
         assert!(result.is_error);
         assert!(result.content.contains("Unsupported subagent runtime"));
+    }
+
+    #[tokio::test]
+    async fn non_operator_cannot_spawn_an_acp_subagent() {
+        // Bypass check (P1): an ACP agent runs its own tools outside the
+        // registry, so a restricted caller is refused before anything else.
+        let mut cfg = test_config();
+        cfg.subagents.acp.default_target.enabled = true;
+        let tool = SessionsSpawnTool::new(&cfg, test_db(), Arc::new(ChannelRegistry::new()));
+        let result = tool
+            .execute(json!({
+                "task": "run",
+                "runtime": "acp",
+                "__microclaw_auth": {
+                    "caller_channel": "webhook.ops",
+                    "caller_chat_id": 1,
+                    "sender_id": "bob",
+                    "restricted": true
+                }
+            }))
+            .await;
+        assert!(result.is_error);
+        assert_eq!(result.error_type.as_deref(), Some("operator_required"));
     }
 
     #[tokio::test]

@@ -271,6 +271,168 @@ impl Database {
     }
 }
 
+/// One tool call as the audit trail records it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ToolCallAuditRecord {
+    pub id: i64,
+    pub created_at: String,
+    pub channel: String,
+    pub chat_id: i64,
+    /// `channel:chat_id` of the conversation the call ran in.
+    pub session_key: Option<String>,
+    /// The platform sender whose message started the turn, when known.
+    pub sender_id: Option<String>,
+    /// Authorization principal (`main`, `scheduler`, `subagent:<id>`, ...).
+    pub principal: String,
+    pub tool: String,
+    /// `low`, `medium` or `high`.
+    pub risk: String,
+    /// `allowed`, `approved`, `approval_required`, `denied_policy`,
+    /// `denied_operator`, `denied_user`, `budget` or `failed`.
+    pub outcome: String,
+    pub detail: Option<String>,
+    pub duration_ms: i64,
+}
+
+/// Filters for [`Database::list_tool_call_audit`]. Empty fields match all.
+#[derive(Debug, Clone, Default)]
+pub struct ToolCallAuditQuery {
+    pub sender_id: Option<String>,
+    pub tool: Option<String>,
+    pub outcome: Option<String>,
+    pub channel: Option<String>,
+    pub chat_id: Option<i64>,
+    /// Inclusive RFC 3339 lower bound.
+    pub since: Option<String>,
+    /// Exclusive RFC 3339 upper bound.
+    pub until: Option<String>,
+    /// Only rows with an id below this (paging backwards).
+    pub before_id: Option<i64>,
+    pub limit: usize,
+}
+
+impl Database {
+    /// Append one tool call to the audit trail. Returns the row id.
+    pub fn record_tool_call_audit(
+        &self,
+        record: &ToolCallAuditRecord,
+    ) -> Result<i64, MicroClawError> {
+        let conn = self.lock_conn();
+        let created_at = if record.created_at.is_empty() {
+            chrono::Utc::now().to_rfc3339()
+        } else {
+            record.created_at.clone()
+        };
+        conn.execute(
+            "INSERT INTO tool_call_audit
+                (created_at, channel, chat_id, session_key, sender_id, principal, tool, risk,
+                 outcome, detail, duration_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                created_at,
+                record.channel,
+                record.chat_id,
+                record.session_key,
+                record.sender_id,
+                record.principal,
+                record.tool,
+                record.risk,
+                record.outcome,
+                record.detail,
+                record.duration_ms.max(0),
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// Recent tool calls, newest first, narrowed by `query`.
+    pub fn list_tool_call_audit(
+        &self,
+        query: &ToolCallAuditQuery,
+    ) -> Result<Vec<ToolCallAuditRecord>, MicroClawError> {
+        let conn = self.lock_conn();
+        let mut sql = String::from(
+            "SELECT id, created_at, channel, chat_id, session_key, sender_id, principal, tool,
+                    risk, outcome, detail, duration_ms
+               FROM tool_call_audit WHERE 1 = 1",
+        );
+        let mut args: Vec<rusqlite::types::Value> = Vec::new();
+        let mut push = |sql: &mut String, clause: &str, value: rusqlite::types::Value| {
+            args.push(value);
+            sql.push_str(&format!(" AND {clause} ?{}", args.len()));
+        };
+        if let Some(v) = query.sender_id.as_deref().filter(|v| !v.is_empty()) {
+            push(&mut sql, "sender_id =", v.to_string().into());
+        }
+        if let Some(v) = query.tool.as_deref().filter(|v| !v.is_empty()) {
+            push(&mut sql, "tool =", v.to_string().into());
+        }
+        if let Some(v) = query.outcome.as_deref().filter(|v| !v.is_empty()) {
+            push(&mut sql, "outcome =", v.to_string().into());
+        }
+        if let Some(v) = query.channel.as_deref().filter(|v| !v.is_empty()) {
+            push(&mut sql, "channel =", v.to_string().into());
+        }
+        if let Some(v) = query.chat_id {
+            push(&mut sql, "chat_id =", v.into());
+        }
+        if let Some(v) = query.since.as_deref().filter(|v| !v.is_empty()) {
+            push(&mut sql, "created_at >=", v.to_string().into());
+        }
+        if let Some(v) = query.until.as_deref().filter(|v| !v.is_empty()) {
+            push(&mut sql, "created_at <", v.to_string().into());
+        }
+        if let Some(v) = query.before_id {
+            push(&mut sql, "id <", v.into());
+        }
+        let limit = query.limit.clamp(1, 1000) as i64;
+        args.push(limit.into());
+        sql.push_str(&format!(" ORDER BY id DESC LIMIT ?{}", args.len()));
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args), |row| {
+            Ok(ToolCallAuditRecord {
+                id: row.get(0)?,
+                created_at: row.get(1)?,
+                channel: row.get(2)?,
+                chat_id: row.get(3)?,
+                session_key: row.get(4)?,
+                sender_id: row.get(5)?,
+                principal: row.get(6)?,
+                tool: row.get(7)?,
+                risk: row.get(8)?,
+                outcome: row.get(9)?,
+                detail: row.get(10)?,
+                duration_ms: row.get(11)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    /// Tool calls per outcome since `since`: `(outcome, count)`.
+    pub fn count_tool_call_outcomes_since(
+        &self,
+        since: &str,
+    ) -> Result<Vec<(String, i64)>, MicroClawError> {
+        let conn = self.lock_conn();
+        let mut stmt = conn.prepare(
+            "SELECT outcome, COUNT(*) FROM tool_call_audit WHERE created_at >= ?1
+              GROUP BY outcome ORDER BY outcome",
+        )?;
+        let rows = stmt.query_map(params![since], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    /// Delete tool-call audit rows older than `before` (RFC 3339). Returns
+    /// how many were removed.
+    pub fn prune_tool_call_audit(&self, before: &str) -> Result<usize, MicroClawError> {
+        let conn = self.lock_conn();
+        Ok(conn.execute(
+            "DELETE FROM tool_call_audit WHERE created_at < ?1",
+            params![before],
+        )?)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,6 +505,85 @@ mod tests {
         assert!(!status.intact);
         assert!(status.broken_at.is_some());
         assert!(status.reason.unwrap().contains("deleted"));
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn tool_call_audit_filters_and_prunes() {
+        let (db, dir) = test_db();
+        let base = ToolCallAuditRecord {
+            channel: "webhook.ops".into(),
+            chat_id: 7,
+            session_key: Some("webhook.ops:7".into()),
+            principal: "main".into(),
+            risk: "high".into(),
+            ..Default::default()
+        };
+        db.record_tool_call_audit(&ToolCallAuditRecord {
+            created_at: "2026-01-01T00:00:00+00:00".into(),
+            sender_id: Some("alice".into()),
+            tool: "bash".into(),
+            outcome: "approved".into(),
+            duration_ms: 12,
+            ..base.clone()
+        })
+        .unwrap();
+        db.record_tool_call_audit(&ToolCallAuditRecord {
+            sender_id: Some("bob".into()),
+            tool: "bash".into(),
+            outcome: "denied_operator".into(),
+            ..base.clone()
+        })
+        .unwrap();
+        db.record_tool_call_audit(&ToolCallAuditRecord {
+            sender_id: Some("bob".into()),
+            tool: "web_search".into(),
+            risk: "low".into(),
+            outcome: "allowed".into(),
+            ..base.clone()
+        })
+        .unwrap();
+
+        let all = db
+            .list_tool_call_audit(&ToolCallAuditQuery {
+                limit: 50,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].tool, "web_search", "newest first");
+
+        let bob_bash = db
+            .list_tool_call_audit(&ToolCallAuditQuery {
+                sender_id: Some("bob".into()),
+                tool: Some("bash".into()),
+                limit: 50,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(bob_bash.len(), 1);
+        assert_eq!(bob_bash[0].outcome, "denied_operator");
+
+        let early = db
+            .list_tool_call_audit(&ToolCallAuditQuery {
+                until: Some("2026-06-01T00:00:00+00:00".into()),
+                limit: 50,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(early.len(), 1);
+        assert_eq!(early[0].sender_id.as_deref(), Some("alice"));
+
+        let counts = db
+            .count_tool_call_outcomes_since("2000-01-01T00:00:00+00:00")
+            .unwrap();
+        assert_eq!(counts.len(), 3);
+
+        assert_eq!(
+            db.prune_tool_call_audit("2026-06-01T00:00:00+00:00")
+                .unwrap(),
+            1
+        );
         cleanup(&dir);
     }
 }

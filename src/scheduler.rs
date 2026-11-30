@@ -15,8 +15,8 @@ const MAX_CONCURRENT_SCHEDULED_TASKS: usize = 4;
 /// stopped, marked failed (and DLQ'd) rather than pinning a slot indefinitely.
 const SCHEDULED_TASK_TIMEOUT_SECS: u64 = 600;
 
+use crate::agent_engine::process_with_agent;
 use crate::agent_engine::AgentRequestContext;
-use crate::agent_engine::{process_with_agent, process_with_agent_with_experience_id};
 use crate::memory_service::{apply_reflector_extractions_attributed, ReflectorAttribution};
 use crate::runtime::AppState;
 use microclaw::engine::channel::{
@@ -74,9 +74,15 @@ pub fn spawn_scheduler(state: Arc<AppState>) {
             // If processing falls behind, skip missed ticks instead of burst catch-up runs.
             ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
+            prune_tool_audit(&state).await;
+            let mut ticks: u64 = 0;
             loop {
                 ticker.tick().await;
                 run_due_tasks(&state).await;
+                ticks += 1;
+                if ticks.is_multiple_of(60) {
+                    prune_tool_audit(&state).await;
+                }
             }
         }
     });
@@ -294,6 +300,8 @@ async fn verify_task_contract(
             principal: "scheduler".to_string(),
             control_chat_ids: state.config.control_chat_ids.clone(),
             env_files: Vec::new(),
+            sender_id: None,
+            restricted: false,
         },
     };
     let outcomes = crate::completion_contract::verify_criteria(
@@ -408,6 +416,58 @@ async fn deliver_run_output(
     }
 }
 
+/// Drop tool-call audit rows older than `tool_audit.retention_days`.
+async fn prune_tool_audit(state: &Arc<AppState>) {
+    let days = state.config.tool_audit.retention_days;
+    if days == 0 {
+        return;
+    }
+    let before = (Utc::now() - chrono::Duration::days(i64::from(days))).to_rfc3339();
+    match call_blocking(state.db.clone(), move |db| {
+        db.prune_tool_call_audit(&before)
+    })
+    .await
+    {
+        Ok(n) if n > 0 => info!("Scheduler: pruned {n} tool-call audit row(s) past retention"),
+        Ok(_) => {}
+        Err(e) => warn!("Scheduler: tool-call audit pruning failed: {e}"),
+    }
+}
+
+/// The sender a task run acts for: its recorded creator, judged against the
+/// channel's current operator list. Tasks without a recorded creator
+/// (created before 1.1 or from the operator console) keep today's rights.
+async fn task_actor(
+    state: &Arc<AppState>,
+    task: &microclaw::engine::storage::db::ScheduledTask,
+    channel: &str,
+) -> microclaw::engine::turn_scope::TurnActor {
+    let task_id = task.id;
+    let creator = call_blocking(state.db.clone(), move |db| db.get_task_creator(task_id))
+        .await
+        .unwrap_or_default();
+    task_actor_for(&state.config, channel, &creator)
+}
+
+pub(crate) fn task_actor_for(
+    config: &crate::config::Config,
+    channel: &str,
+    creator: &microclaw::engine::storage::db::TaskCreator,
+) -> microclaw::engine::turn_scope::TurnActor {
+    let operator = match creator.operator {
+        Some(false) => false,
+        // A recorded sender is judged by today's list (it may have changed).
+        Some(true) => {
+            creator.sender_id.is_none() || config.is_operator(channel, creator.sender_id.as_deref())
+        }
+        None => true,
+    };
+    microclaw::engine::turn_scope::TurnActor {
+        sender_id: creator.sender_id.clone(),
+        operator,
+    }
+}
+
 /// Longest command output posted to the chat by a direct-exec task.
 const EXEC_OUTPUT_MAX_CHARS: usize = 3500;
 
@@ -421,12 +481,15 @@ async fn run_exec_task(
     task: &microclaw::engine::storage::db::ScheduledTask,
     routing: &ChatRouting,
 ) -> TaskRunResult {
+    let actor = task_actor(state, task, &routing.channel_name).await;
     let auth = microclaw::engine::tool_runtime::runtime::ToolAuthContext {
         caller_channel: routing.channel_name.clone(),
         caller_chat_id: task.chat_id,
         principal: "scheduler".to_string(),
         control_chat_ids: state.config.control_chat_ids.clone(),
         env_files: Vec::new(),
+        sender_id: actor.sender_id,
+        restricted: !actor.operator,
     };
     let mut input = serde_json::json!({ "command": task.prompt });
     input[microclaw::engine::tool_runtime::runtime::HIGH_RISK_APPROVED_KEY] =
@@ -482,16 +545,35 @@ async fn run_agent_task(
     routing: &ChatRouting,
     experience_run_id: &str,
 ) -> TaskRunResult {
-    let mut agent_future = Box::pin(process_with_agent_with_experience_id(
+    // Hold the chat's turn lock, then open the turn scope: the run acts for
+    // the task's creator (`operators`) and counts against the per-task-run
+    // budget.
+    let actor = task_actor(state, task, &routing.channel_name).await;
+    let turn_guard = state
+        .chat_turn_queue
+        .acquire(&routing.channel_name, task.chat_id)
+        .await;
+    let usage_watermark = microclaw::engine::budget::usage_watermark(state.db.clone()).await;
+    let scope = microclaw::engine::turn_scope::enter(
+        &routing.channel_name,
+        task.chat_id,
+        microclaw::engine::turn_scope::TurnScope {
+            actor,
+            task_id: Some(task.id),
+            usage_watermark,
+            ..Default::default()
+        },
+    );
+    let mut agent_future = Box::pin(crate::agent_engine::run_agent_turn(
         state,
-        AgentRequestContext {
+        crate::agent_engine::AgentTurn::new(AgentRequestContext {
             caller_channel: &routing.channel_name,
             chat_id: task.chat_id,
             chat_type: routing.conversation.as_agent_chat_type(),
-        },
-        Some(&task.prompt),
-        None,
-        experience_run_id.to_string(),
+        })
+        .override_prompt(Some(&task.prompt))
+        .experience_run_id(Some(experience_run_id.to_string()))
+        .turn_guard(turn_guard),
     ));
     let timeout = Duration::from_secs(SCHEDULED_TASK_TIMEOUT_SECS);
     match tokio::time::timeout(timeout, &mut agent_future).await {
@@ -537,6 +619,23 @@ async fn run_agent_task(
                 error: Some(format!(
                     "timed out after {SCHEDULED_TASK_TIMEOUT_SECS}s and was stopped"
                 )),
+                delivery_status: "none",
+                delivery_id: None,
+            }
+        }
+        Ok(Ok(_)) if scope.budget_stop().is_some() => {
+            // A budget refused or stopped the run: it failed, and the
+            // failure notice says why.
+            let reason = scope.budget_stop().unwrap_or_default();
+            let reason = reason
+                .strip_prefix(microclaw::engine::budget::BUDGET_MESSAGE_PREFIX)
+                .unwrap_or(&reason)
+                .to_string();
+            warn!("Scheduler: task #{} stopped by a budget: {reason}", task.id);
+            TaskRunResult {
+                success: false,
+                summary: Some(format!("budget: {reason}")),
+                error: Some(format!("budget: {reason}")),
                 delivery_status: "none",
                 delivery_id: None,
             }

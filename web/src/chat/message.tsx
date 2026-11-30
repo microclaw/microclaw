@@ -136,7 +136,16 @@ export const Message = memo(function Message({ message }: { message: ChatMessage
         </div>
       ) : null}
       {message.status === 'stopped' ? <div className="muted small">Stopped.</div> : null}
-      {message.status !== 'running' ? <time>{formatTime(message.createdAt)}</time> : null}
+      {message.status !== 'running' ? (
+        <div className="msg-meta">
+          <time>{formatTime(message.createdAt)}</time>
+          {message.usageFooter ? (
+            <span className="usage-footer" data-testid="usage-footer" title="Tokens (and estimated cost) of this reply">
+              {message.usageFooter}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   )
 })

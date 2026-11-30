@@ -356,6 +356,46 @@ textarea::placeholder {
   overflow-wrap: anywhere;
 }
 
+.meter {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.meter > span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--tone, var(--ok));
+}
+
+.plain-list {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plain-list .truncate {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10em, 1fr));
+  gap: var(--gap);
+  align-items: end;
+}
+
+.wrap-anywhere {
+  overflow-wrap: anywhere;
+}
+
 .report {
   max-height: 260px;
   overflow: auto;

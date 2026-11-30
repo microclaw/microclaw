@@ -82,7 +82,9 @@ export function applyRunEvent(message: ChatMessage, event: StreamEvent): ChatMes
       const parts = response && !seen.includes(response)
         ? appendText(message.parts, seen.trim() ? `\n\n${response}` : response)
         : message.parts
-      return { ...message, parts, status: 'done' }
+      const usage = data.usage && typeof data.usage === 'object' ? (data.usage as Record<string, unknown>) : null
+      const usageFooter = usage && typeof usage.footer === 'string' ? usage.footer : undefined
+      return { ...message, parts, status: 'done', ...(usageFooter ? { usageFooter } : {}) }
     }
 
     case 'aborted': {

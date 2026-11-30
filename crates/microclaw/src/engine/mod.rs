@@ -45,6 +45,7 @@ pub mod acp_subagent;
 pub mod agent_engine;
 pub mod alerts;
 pub mod approval_broker;
+pub mod budget;
 pub mod chat_commands;
 pub mod chat_turn_queue;
 pub mod checkpoint;
@@ -90,6 +91,7 @@ pub mod tool_guardrails;
 pub mod tools;
 pub mod trust_report;
 pub mod turn_recovery;
+pub mod turn_scope;
 pub mod voice;
 
 pub mod channels;
