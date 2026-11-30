@@ -6,7 +6,7 @@
   background:
     radial-gradient(circle at 16% 10%, rgba(187, 154, 247, 0.26), transparent 40%),
     radial-gradient(circle at 84% 18%, rgba(125, 207, 255, 0.26), transparent 42%),
-    linear-gradient(155deg, #0b0d18 0%, #101228 46%, #152047 100%);
+    linear-gradient(155deg, #161616 0%, #161616 46%, #202020 100%);
 }
 
 .heroBackdrop {
@@ -557,7 +557,7 @@
 }
 
 .proofStrip {
-  background: #070810;
+  background: #161616;
   color: rgba(233, 240, 255, 0.92);
   padding: 1.4rem 0;
   border-top: 1px solid rgba(138, 176, 255, 0.14);
@@ -711,7 +711,7 @@
   min-height: 34rem;
   padding: 1.15rem;
   border-radius: 8px;
-  background: #151a17;
+  background: #191919;
   color: #e9ebe6;
 }
 
@@ -732,7 +732,7 @@
   border: 1px solid color-mix(in srgb, var(--arch-accent) 45%, transparent);
   border-top: 3px solid var(--arch-accent);
   border-radius: 7px;
-  background: #1d231f;
+  background: #212121;
 }
 
 .archEntrySdk {
@@ -773,7 +773,7 @@
 
 .archConnector span {
   height: 1px;
-  background: #3b4540;
+  background: #434343;
 }
 
 .archConnector em {
@@ -794,7 +794,7 @@
   overflow: hidden;
   border: 1px solid #53645b;
   border-radius: 8px;
-  background: linear-gradient(145deg, #24322c, #1b2521);
+  background: linear-gradient(145deg, #2f2f2f, #232323);
 }
 
 .archEngine::after {
@@ -834,9 +834,9 @@
 
 .archCapabilityGrid span {
   padding: 0.58rem 0.5rem;
-  border: 1px solid #343d38;
+  border: 1px solid #3b3b3b;
   border-radius: 5px;
-  background: #1b211e;
+  background: #202020;
   color: #bfc5c0;
   font-family: var(--ifm-font-family-monospace);
   font-size: 0.68rem;
@@ -915,7 +915,7 @@
   background:
     radial-gradient(circle at 0% 0%, rgba(187, 154, 247, 0.22), transparent 45%),
     radial-gradient(circle at 100% 100%, rgba(125, 207, 255, 0.18), transparent 50%),
-    linear-gradient(150deg, #101228, #172350);
+    linear-gradient(150deg, #161616, #242424);
   color: #f3f5ff;
   border: 1px solid rgba(122, 162, 247, 0.32);
   display: flex;
@@ -945,22 +945,22 @@
 
 :global([data-theme='dark']) .hero {
   background:
-    radial-gradient(circle at 12% 14%, rgba(187, 154, 247, 0.24), transparent 48%),
-    radial-gradient(circle at 84% 22%, rgba(125, 207, 255, 0.26), transparent 54%),
-    linear-gradient(160deg, #0b0d18 0%, #101228 46%, #152047 100%);
+    radial-gradient(circle at 12% 14%, rgba(168, 168, 168, 0.24), transparent 48%),
+    radial-gradient(circle at 84% 22%, rgba(193, 193, 193, 0.26), transparent 54%),
+    linear-gradient(160deg, #161616 0%, #161616 46%, #202020 100%);
 }
 
 :global([data-theme='dark']) .heroPattern {
   background-image:
-    linear-gradient(rgba(170, 205, 255, 0.09) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(170, 205, 255, 0.09) 1px, transparent 1px);
+    linear-gradient(rgba(201, 201, 201, 0.09) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(201, 201, 201, 0.09) 1px, transparent 1px);
 }
 
 :global([data-theme='dark']) .eyebrow,
 :global([data-theme='dark']) .heroMetaRow span {
   background: rgba(255, 255, 255, 0.08);
   border-color: rgba(255, 255, 255, 0.2);
-  color: rgba(220, 226, 245, 0.88);
+  color: rgba(226, 226, 226, 0.88);
 }
 
 :global([data-theme='dark']) .heroSubtext,
@@ -1012,7 +1012,7 @@
 }
 
 :global([data-theme='dark']) .proofStrip {
-  background: #070810;
+  background: #161616;
 }
 
 @media (max-width: 1120px) {
@@ -1088,8 +1088,8 @@
 :global([data-theme='dark']) .hero {
   color: #dfe3df;
   background:
-    radial-gradient(circle at 78% 8%, rgba(111, 152, 173, 0.12), transparent 34rem),
-    linear-gradient(155deg, #111412 0%, #181d19 58%, #1d2728 100%);
+    radial-gradient(circle at 78% 8%, rgba(145, 145, 145, 0.12), transparent 34rem),
+    linear-gradient(155deg, #111412 0%, #1c1c1c 58%, #252525 100%);
 }
 
 .heroBackdrop {
@@ -1108,8 +1108,8 @@
 
 .eyebrow,
 :global([data-theme='dark']) .eyebrow {
-  border-color: rgba(143, 181, 197, 0.34);
-  background: rgba(143, 181, 197, 0.08);
+  border-color: rgba(174, 174, 174, 0.34);
+  background: rgba(174, 174, 174, 0.08);
   color: #a9c4cf;
 }
 
@@ -1164,7 +1164,7 @@
 }
 
 .pathCommandRow code {
-  background: #111512;
+  background: #161616;
   color: #e7e8e2;
 }
 
@@ -1217,7 +1217,7 @@
 
 .ctaCard {
   border-radius: 10px;
-  background: linear-gradient(150deg, #171b18, #23302f);
+  background: linear-gradient(150deg, #1a1a1a, #2d2d2d);
   border-color: rgba(143, 181, 197, 0.25);
   box-shadow: 0 22px 44px rgba(20, 25, 21, 0.22);
 }
@@ -1323,7 +1323,7 @@
 }
 
 :global([data-theme='light']) .heroSubtitle {
-  color: #2d3440;
+  color: #333333;
 }
 
 :global([data-theme='light']) .heroSubtext {
@@ -1365,7 +1365,7 @@
 }
 
 :global([data-theme='light']) .pathBenefits li {
-  color: #2d3440;
+  color: #333333;
 }
 
 :global([data-theme='light']) .pathCommandLabel {
@@ -1404,7 +1404,7 @@
 :global([data-theme='light']) .proofStrip {
   background: var(--mc-surface-alt);
   border-color: var(--mc-hairline);
-  color: #2d3440;
+  color: #333333;
 }
 
 :global([data-theme='light']) .proofLabel {
@@ -1456,7 +1456,7 @@
 
 :global([data-theme='light']) .archCapabilityGrid span {
   background: #ffffff;
-  color: #2d3440;
+  color: #333333;
 }
 
 :global([data-theme='light']) .ctaCard {
@@ -1469,7 +1469,7 @@
 }
 
 :global([data-theme='light']) .ctaCard p {
-  color: #3d4654;
+  color: #454545;
 }
 
 :global([data-theme='light']) .ctaCard :global(.button--secondary) {
