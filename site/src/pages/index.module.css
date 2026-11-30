@@ -1089,7 +1089,7 @@
   color: #dfe3df;
   background:
     radial-gradient(circle at 78% 8%, rgba(145, 145, 145, 0.12), transparent 34rem),
-    linear-gradient(155deg, #111412 0%, #1c1c1c 58%, #252525 100%);
+    linear-gradient(155deg, #131313 0%, #1c1c1c 58%, #252525 100%);
 }
 
 .heroBackdrop {
@@ -1179,7 +1179,7 @@
 
 .proofStrip,
 :global([data-theme='dark']) .proofStrip {
-  background: #0e110f;
+  background: #101010;
   border-color: rgba(223, 227, 221, 0.1);
 }
 
