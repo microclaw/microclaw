@@ -561,7 +561,7 @@ async fn check_final(case: &ReplayCase, state: &crate::runtime::AppState, checks
         let found = find_file(&root, &file.name);
         match found {
             Some(path) => {
-                let content = std::fs::read_to_string(&path).unwrap_or_default();
+                let content = read_text_any_encoding(&path);
                 checks.push(Check::new(
                     format!("final: file `{}` exists", file.name),
                     true,
@@ -637,6 +637,23 @@ fn substitute_chat_id(
     }
 }
 
+/// Reads a file the agent wrote. Windows PowerShell 5 redirection (`>`) writes
+/// UTF-16 LE with a BOM, so decode that as well as UTF-8.
+fn read_text_any_encoding(path: &std::path::Path) -> String {
+    let Ok(bytes) = std::fs::read(path) else {
+        return String::new();
+    };
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 fn find_file(root: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
     let entries = std::fs::read_dir(root).ok()?;
     for entry in entries.flatten() {
@@ -650,4 +667,21 @@ fn find_file(root: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod encoding_tests {
+    #[test]
+    fn reads_utf16_files_written_by_windows_powershell() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("approved.txt");
+        let mut bytes = vec![0xFF, 0xFE];
+        for unit in "APPROVED\r\n".encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(super::read_text_any_encoding(&path).trim(), "APPROVED");
+        std::fs::write(&path, b"\xEF\xBB\xBFok").unwrap();
+        assert_eq!(super::read_text_any_encoding(&path), "ok");
+    }
 }

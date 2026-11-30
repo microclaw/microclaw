@@ -739,15 +739,33 @@ pub async fn process_inbound(state: Arc<AppState>, mut msg: InboundMessage) -> I
     // The stable sender id owns this member's memories in a shared chat.
     let sender_key =
         microclaw::engine::storage::db::stable_sender_key(&msg.channel, msg.sender_id.as_deref());
-    let inserted = call_blocking(state.db.clone(), move |db| {
+    let channel_name = msg.channel.clone();
+    let stored_result = call_blocking(state.db.clone(), move |db| {
         let inserted = db.store_message_if_new(&stored)?;
         if let (true, Some(key)) = (inserted, sender_key.as_deref()) {
-            db.record_message_sender(stored.chat_id, &stored.id, key)?;
+            // A missing sender record only narrows memory scoping for this
+            // message; it must never cost the user their reply.
+            if let Err(e) = db.record_message_sender(stored.chat_id, &stored.id, key) {
+                warn!(
+                    "{channel_name}: could not record the sender of message {}: {e}",
+                    stored.id
+                );
+            }
         }
         Ok::<_, microclaw::protocol::error::MicroClawError>(inserted)
     })
-    .await
-    .unwrap_or(false);
+    .await;
+    let inserted = match stored_result {
+        Ok(inserted) => inserted,
+        Err(e) => {
+            // Storage failed: answer anyway rather than misreport a duplicate.
+            warn!(
+                "{}: could not store message chat_id={chat_id} message_id={}: {e}",
+                msg.channel, msg.message_id
+            );
+            true
+        }
+    };
     if !inserted {
         info!(
             "{}: skipping duplicate message chat_id={chat_id} message_id={}",
