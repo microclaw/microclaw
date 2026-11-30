@@ -10,16 +10,24 @@ llm_provider: "anthropic"
 api_key: ""
 # Model name (leave empty for provider default)
 model: ""
-# Optional token pricing table for /usage cost estimation.
-# Prices are USD per 1M tokens, matched by exact model name.
-# Add a "*" row as fallback for unknown models if desired.
+# Optional token pricing table for the usage footer, /usage and cost budgets.
+# Prices are USD per 1M tokens, matched by model name (a "-<date>" suffix
+# matches too); `provider` limits an entry to one provider name or profile
+# alias. Entries win over the built-in list prices; a model with no price
+# shows tokens only. Add a "*" row as fallback for unknown models if desired.
 # model_prices:
-#   - model: "claude-sonnet-4-5-20250929"
-#     input_per_million_usd: 3.0
-#     output_per_million_usd: 15.0
+#   - provider: "deepseek"
+#     model: "deepseek-chat"
+#     input_per_million_usd: 0.28
+#     output_per_million_usd: 0.42
+#     cached_input_per_million_usd: 0.028
 #   - model: "*"
 #     input_per_million_usd: 0.0
 #     output_per_million_usd: 0.0
+
+# One line with the turn's tokens under every final reply: off | tokens | cost.
+# Override per channel with channels.<name>.usage_footer.
+# usage_footer: off
 # Custom base URL (optional, null to use provider default)
 # llm_base_url: null
 
@@ -505,6 +513,35 @@ web_session_idle_ttl_seconds: 300
 # token_budget:
 #   daily_per_chat: 0
 #   exempt_control_chats: true
+
+# Budgets (0 = off). A turn over a limit is not started; a turn that crosses
+# one stops at the next step; a scheduled run over a limit ends failed with
+# reason `budget`. Days are calendar days in `timezone`; costs count only
+# priced models (see model_prices).
+# budgets:
+#   daily_tokens: 0
+#   daily_cost_usd: 0
+#   per_chat_daily_tokens: 0
+#   per_chat_daily_cost_usd: 0
+#   per_session_tokens: 0
+#   per_session_cost_usd: 0
+#   per_task_run_tokens: 0
+#   per_task_run_cost_usd: 0
+#   exempt_control_chats: true
+
+# Operator sender ids per channel instance. On a channel with a list, only
+# operators can trigger shell commands, file writes, exec scheduling and other
+# high-risk tools; everyone else gets a short refusal. Also settable as
+# channels.<name>.operators. Unset = everyone (and `doctor` warns).
+# operators:
+#   telegram: ["123456789"]
+#   webhook.ops: ["alice"]
+
+# Every tool call is recorded (sender, tool, risk, outcome, duration) for the
+# Activity list and /api/v1/audit/tool-calls.
+# tool_audit:
+#   enabled: true
+#   retention_days: 90
 
 # Operational webhook alerts: a supervised loop polls runtime health and POSTs
 # a JSON alert ({class, message, generated_at}) to webhook_url when a condition

@@ -379,6 +379,27 @@ If set, it overrides global `bot_username` for that channel.
 - OAuth token source: `~/.codex/auth.json` (or `$CODEX_HOME/auth.json`)
 - or configure `api_key` for your OpenAI-compatible proxy endpoint
 
+## Usage, budgets, operators and audit (1.1)
+
+| Key | Default | Description |
+|---|---|---|
+| `usage_footer` | `off` | One line with the turn's tokens under every final reply: `off`, `tokens` or `cost` (adds the estimated cost when the model has a price) |
+| `channels.<name>.usage_footer` | inherit | Per-channel override (also `channels.<name>.accounts.<id>.usage_footer`) |
+| `model_prices[].provider` | unset | Limit a price entry to one provider name or profile alias |
+| `model_prices[].cached_input_per_million_usd` | unset | Price of prompt tokens served from the provider cache; unset = normal input price |
+| `budgets.daily_tokens` / `budgets.daily_cost_usd` | `0` (off) | All chats together, per calendar day in `timezone` |
+| `budgets.per_chat_daily_tokens` / `budgets.per_chat_daily_cost_usd` | `0` (off) | One chat, per day |
+| `budgets.per_session_tokens` / `budgets.per_session_cost_usd` | `0` (off) | One chat session, until `/reset` |
+| `budgets.per_task_run_tokens` / `budgets.per_task_run_cost_usd` | `0` (off) | One scheduled task run |
+| `budgets.exempt_control_chats` | `true` | Control chats skip the per-chat and per-session limits |
+| `operators` | `{}` | Operator sender ids per channel instance, e.g. `{telegram: ["123"], webhook.ops: [alice]}` |
+| `channels.<name>.operators` | unset | Operator sender ids of a channel (also `channels.<name>.accounts.<id>.operators`); unset = everyone may use every tool |
+| `tool_audit.enabled` | `true` | Record every tool call in the audit trail |
+| `tool_audit.retention_days` | `90` | Delete audit rows older than this; `0` keeps them |
+
+See [Usage, Cost and Budgets](./usage-and-budgets) and
+[Permissions](./permissions#operators-per-sender-tool-policy).
+
 ## Multi-chat permissions
 
 `control_chat_ids` defines which chats can perform cross-chat tool actions.
