@@ -22,7 +22,8 @@ use microclaw::engine::channel_adapter::{
 };
 use microclaw::protocol::error::MicroClawError;
 use microclaw::protocol::llm_types::{
-    Message, MessageContent, MessagesResponse, ResponseContentBlock, ToolDefinition, Usage,
+    ContentBlock, Message, MessageContent, MessagesResponse, ResponseContentBlock, ToolDefinition,
+    Usage,
 };
 
 /// Version of the JSON report layout.
@@ -112,6 +113,8 @@ pub struct CallRecord {
     pub tools: Vec<String>,
     /// The request was a compaction summary, not an agent step.
     pub summary: bool,
+    /// Text of the request's last user message (with its `<turn_context>`).
+    pub last_user_text: String,
 }
 
 pub type CallLog = Arc<Mutex<Vec<CallRecord>>>;
@@ -157,9 +160,17 @@ impl RecordingLlm {
         Self { inner, log }
     }
 
-    fn note(&self, system: &str, result: &Result<MessagesResponse, MicroClawError>) {
+    fn note(
+        &self,
+        system: &str,
+        last_user_text: String,
+        result: &Result<MessagesResponse, MicroClawError>,
+    ) {
         let Ok(response) = result else {
-            lock(&self.log).push(CallRecord::default());
+            lock(&self.log).push(CallRecord {
+                last_user_text,
+                ..CallRecord::default()
+            });
             return;
         };
         let usage = response.usage.unwrap_or_default();
@@ -177,6 +188,7 @@ impl RecordingLlm {
             cached: u64::from(usage.cache_read_input_tokens),
             tools,
             summary: system == microclaw::engine::context_window::SUMMARY_SYSTEM_PROMPT,
+            last_user_text,
         });
     }
 
@@ -188,6 +200,7 @@ impl RecordingLlm {
         text_tx: Option<&UnboundedSender<String>>,
         model_override: Option<&str>,
     ) -> Result<MessagesResponse, MicroClawError> {
+        let last_user_text = last_user_text(&messages);
         let result = match &self.inner {
             Inner::Live(provider) => {
                 provider
@@ -230,8 +243,25 @@ impl RecordingLlm {
                 Ok(response)
             }
         };
-        self.note(system, &result);
+        self.note(system, last_user_text, &result);
         result
+    }
+}
+
+fn last_user_text(messages: &[Message]) -> String {
+    let Some(last) = messages.iter().rev().find(|m| m.role == "user") else {
+        return String::new();
+    };
+    match &last.content {
+        MessageContent::Text(text) => text.clone(),
+        MessageContent::Blocks(blocks) => blocks
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
     }
 }
 

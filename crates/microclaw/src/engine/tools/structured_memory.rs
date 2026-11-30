@@ -305,8 +305,8 @@ impl Tool for StructuredMemoryUpdateTool {
                     },
                     "category": {
                         "type": "string",
-                        "description": "Category: PROFILE, KNOWLEDGE, or EVENT",
-                        "enum": ["PROFILE", "KNOWLEDGE", "EVENT"]
+                        "description": "Category: PROFILE, KNOWLEDGE, EVENT, or RAPPORT (running jokes, nicknames)",
+                        "enum": ["PROFILE", "KNOWLEDGE", "EVENT", "RAPPORT"]
                     }
                 }),
                 &["id", "content"],
@@ -366,10 +366,10 @@ impl Tool for StructuredMemoryUpdateTool {
             .unwrap_or(&mem.category)
             .to_string();
 
-        let valid_categories = ["PROFILE", "KNOWLEDGE", "EVENT"];
+        let valid_categories = ["PROFILE", "KNOWLEDGE", "EVENT", "RAPPORT"];
         if !valid_categories.contains(&category.as_str()) {
             return ToolResult::error(format!(
-                "Invalid category '{category}'. Must be one of: PROFILE, KNOWLEDGE, EVENT"
+                "Invalid category '{category}'. Must be one of: PROFILE, KNOWLEDGE, EVENT, RAPPORT"
             ));
         }
 

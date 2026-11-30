@@ -392,6 +392,9 @@ pub struct Config {
     pub sleep_time: SleepTimeConfig,
     #[serde(default)]
     pub interjection: InterjectionConfig,
+    /// Persona layer: expression variation, the bot's own mood, rapport memories.
+    #[serde(default)]
+    pub persona: PersonaConfig,
     #[serde(default)]
     pub a2a: A2AConfig,
 
@@ -1201,6 +1204,7 @@ impl Config {
             user_message_language: UserMessageLanguage::default(),
             sleep_time: SleepTimeConfig::default(),
             interjection: InterjectionConfig::default(),
+            persona: PersonaConfig::default(),
             a2a: A2AConfig::default(),
             openai_compat_body_overrides: HashMap::new(),
             openai_compat_body_overrides_by_provider: HashMap::new(),

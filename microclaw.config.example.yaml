@@ -438,7 +438,9 @@ web_run_history_limit: 512
 web_session_idle_ttl_seconds: 300
 
 # Soul file: defines your bot's personality, voice, values, and behavior.
-# Supports markdown format. If not set, checks data_dir/SOUL.md then ./SOUL.md.
+# Supports markdown format, with optional `persona:` YAML frontmatter (traits,
+# humour, verbal tics, phrases to avoid, mood baseline; see site/docs/persona.md).
+# If not set, checks data_dir/SOUL.md then ./SOUL.md.
 # Per-chat overrides: place SOUL.md in <data_dir>/runtime/groups/<chat_id>/SOUL.md
 # soul_path: "./SOUL.md"
 
@@ -596,6 +598,18 @@ web_session_idle_ttl_seconds: 300
 #   enabled: false
 #   min_interval_secs: 900         # at most one unprompted interjection per chat per this window
 #   lookback_mins: 10              # only consider chats with user messages this recent
+
+# Persona layer on top of SOUL.md (see the optional `persona:` frontmatter in
+# SOUL.md and site/docs/persona.md). Interactive turns on chat channels only;
+# it shapes wording, never which tools run. No extra LLM calls.
+# persona:
+#   expression_variation: true     # vary length/opener/humour/emoji per turn, avoid repeating recent openers
+#   affect:
+#     enabled: false               # the bot's own mood (pleasure/arousal/dominance), per chat
+#     half_life_hours: 6           # how fast the mood drifts back to the SOUL baseline
+#   rapport_memory: true           # keep running jokes as RAPPORT memories, recall them when humour fits
+#   disabled_channels: []          # e.g. ["slack"] to keep a work channel plain
+#   extra_channels: []             # further chat channels (an embedding host's own chat surface)
 
 # Multimedia tools. All OFF by default. Credentials are shared via media.api_key
 # / media.base_url (falling back to MICROCLAW_OPENAI_API_KEY, OPENAI_API_KEY, or

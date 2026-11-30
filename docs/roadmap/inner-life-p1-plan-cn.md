@@ -1,6 +1,6 @@
 # 内在生活 P1：人格结构、表达变化、自身情绪、内部梗
 
-> 状态：设计稿（2026-11-30）。
+> 状态：已在 1.1.2 实现（2026-11-30），实现与设计的差异见文末「交付记录」。
 > 上游：`docs/being-more-human.md`（总纲）、`docs/how-to-be-a-human.md`（已做 / 未做）、
 > `docs/humanlike-chat-analysis.md`。本文只写**增量**，已有能力不重复。
 
@@ -254,3 +254,18 @@ persona:
   - 发言阈值随 extraversion 和当前情绪变化
   - 新增 agenda，记机器人自己想做的事
   - 所有自主行为照常走审计、预算和 operator
+
+## 11. 交付记录（1.1.2）
+
+与上文设计的差异：
+
+- **渠道开关**：没有做 `channels.<name>.persona.*` 嵌套覆盖（渠道段会校验未知键），改为
+  `persona.disabled_channels` 和 `persona.extra_channels`；后者也让嵌入方把自己的聊天界面纳入。
+- **Web 设置面板**：现有的 autonomy 类开关（interjection、sleep_time 等）都不在设置面板里，persona 保持一致，只走配置文件；
+  Web 只在记忆筛选里加了「Running joke」。
+- **系统提示**：幽默段加了两行（以 Style 行为准；共情和老梗优先），升级后缓存前缀会变一次。
+  没有 frontmatter 的 SOUL 正文仍与以前逐字一致。
+- **情绪写入**：本轮没有任何事件时不写库（回落在读取时计算）。
+- **replay 用例**：做了两个（`persona_no_joke_when_upset`、`persona_opener_variety`），并给 replay 加了
+  `prompt_contains_all` / `prompt_excludes`，直接检查发给模型的 `<turn_context>`。情绪回落和内部梗召回由单元测试覆盖。
+- **在线 A/B 盲评**尚未做；`persona.affect.enabled` 因此保持默认关闭。

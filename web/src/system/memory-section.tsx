@@ -66,6 +66,7 @@ const KIND_OPTIONS = [
   { value: 'PROFILE', label: 'Profile' },
   { value: 'KNOWLEDGE', label: 'Knowledge' },
   { value: 'EVENT', label: 'Event' },
+  { value: 'RAPPORT', label: 'Running joke' },
 ]
 
 const SOURCE_LABELS: Record<string, string> = {

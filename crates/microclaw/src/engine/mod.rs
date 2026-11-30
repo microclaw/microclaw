@@ -42,6 +42,7 @@ pub mod acp_subagent;
 #[cfg(not(feature = "acp"))]
 #[path = "acp_subagent_stub.rs"]
 pub mod acp_subagent;
+pub mod affect;
 pub mod agent_engine;
 pub mod alerts;
 pub mod approval_broker;
@@ -59,6 +60,7 @@ pub mod context_references;
 pub mod context_window;
 pub mod embedder;
 pub mod embedding;
+pub mod expression;
 pub mod headless;
 pub mod hooks;
 pub mod http_client;
@@ -72,6 +74,7 @@ mod memory_scoping_tests;
 pub mod memory_service;
 pub mod messages;
 pub mod mood;
+pub mod persona;
 pub mod plugins;
 pub mod prompt_cache;
 pub mod relationship;

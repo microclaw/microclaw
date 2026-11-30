@@ -80,6 +80,7 @@ pub fn build_help_response() -> String {
         "                       Inspect, correct or delete what I remember",
         "  /user [clear]        View or clear your USER.md profile",
         "  /usage [detail]      Today's usage, this chat, remaining budget",
+        "  /persona [reset]     My persona, mood and last reply style here",
         "  /timezone [Area/City|reset]  This chat's timezone for reminders and the clock",
         "  /learning [run_id|journal] Show run evidence or the self-learning journal",
         "  /rewind [id]         List or restore conversation checkpoints",
@@ -717,6 +718,20 @@ pub async fn handle_chat_command(
             &state.config.timezone,
             args,
         ));
+    }
+
+    if trimmed == "/persona" || trimmed.starts_with("/persona ") {
+        let args = trimmed.strip_prefix("/persona").unwrap_or_default();
+        return Some(
+            crate::engine::persona::handle_persona_command(
+                state,
+                chat_id,
+                caller_channel,
+                args,
+                sender_id,
+            )
+            .await,
+        );
     }
 
     if trimmed == "/usage" {
@@ -2472,6 +2487,7 @@ mod slash_command_tests {
             "/learn",
             "/user",
             "/usage",
+            "/persona",
             "/timezone",
             "/learning",
             "/rewind",

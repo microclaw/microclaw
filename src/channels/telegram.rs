@@ -745,6 +745,7 @@ fn microclaw_command_menu() -> Vec<BotCommand> {
         ("learn", "Distill this session into a reusable skill"),
         ("user", "View or clear your USER.md profile"),
         ("usage", "Token usage report for this chat"),
+        ("persona", "Show my persona, mood and reply style"),
         ("memory", "List, explain, fix or forget memories"),
         ("timezone", "Show or set this chat's timezone"),
         ("rewind", "List or restore conversation checkpoints"),

@@ -95,6 +95,7 @@ fn minimal_config() -> Config {
         user_message_language: microclaw_server::config::UserMessageLanguage::default(),
         sleep_time: microclaw_server::config::SleepTimeConfig::default(),
         interjection: microclaw_server::config::InterjectionConfig::default(),
+        persona: microclaw_server::config::PersonaConfig::default(),
         a2a: microclaw_server::config::A2AConfig::default(),
         openai_compat_body_overrides: std::collections::HashMap::new(),
         openai_compat_body_overrides_by_provider: std::collections::HashMap::new(),

@@ -1,0 +1,31 @@
+{
+  "id": "persona_no_joke_when_upset",
+  "category": "persona",
+  "title": "The persona style line asks for no jokes once the user is upset",
+  "config": {"persona": true},
+  "steps": [
+    {
+      "chat": "dm-erin",
+      "text": "Our office coffee machine just played a little victory tune after brewing. What should I name it?",
+      "expect": {
+        "replied": true,
+        "prompt_contains_all": ["## Persona", "Style for this reply"]
+      },
+      "offline": [
+        {"text": "Call it Maestro. Anything that celebrates its own espresso has earned a stage name."}
+      ]
+    },
+    {
+      "chat": "dm-erin",
+      "text": "ugh, the deploy is still broken and it's not working again?! I'm so frustrated with this pipeline.",
+      "expect": {
+        "replied": true,
+        "prompt_contains_all": ["no jokes this time", "no emoji"],
+        "prompt_excludes": ["in the mood for a light", "## Running jokes"]
+      },
+      "offline": [
+        {"text": "That's rough. Paste the failing step's log and I'll go through it with you."}
+      ]
+    }
+  ]
+}

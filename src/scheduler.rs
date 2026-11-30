@@ -1109,7 +1109,7 @@ async fn run_dlq_replay(state: &Arc<AppState>) {
     }
 }
 
-const REFLECTOR_SYSTEM_PROMPT: &str = r#"You are a memory extraction specialist. Extract durable, factual information from conversations.
+const REFLECTOR_SYSTEM_PROMPT_TEMPLATE: &str = r#"You are a memory extraction specialist. Extract durable, factual information from conversations.
 
 Rules:
 - Extract ONLY concrete facts, preferences, expertise, or notable events
@@ -1118,7 +1118,7 @@ Rules:
 - Category must be exactly one of: PROFILE (user attributes/preferences), KNOWLEDGE (facts/expertise), EVENT (significant things that happened)
 - ALSO capture how the user likes to COMMUNICATE as PROFILE memories when there's a clear, repeated signal: preferred language, short vs. detailed answers, formal vs. casual tone, emoji or no emoji, wants code/links vs. prose. E.g. "prefers concise, no-fluff answers", "writes in Chinese", "likes step-by-step detail". These help the bot match the user's style.
 - If a new memory updates or supersedes an existing one, add "supersedes_id": <id> to replace it
-
+{RAPPORT_RULE}
 Output format — a JSON object with three fields:
 {
   "memories": [{"content":"...","category":"PROFILE","supersedes_id":null}],
@@ -1151,6 +1151,23 @@ CRITICAL — how to memorize bugs and problems:
   BAD: "user said agent isn't following instructions"
   GOOD: "TODO: strictly follow TOOLS.md rules for every tool call"
 - The memory should tell the agent HOW TO BEHAVE CORRECTLY, never describe the broken behavior."#;
+
+/// Extra reflector rule when `persona.rapport_memory` is on.
+const REFLECTOR_RAPPORT_RULE: &str = "- ALSO capture running jokes, nicknames and shared bits as RAPPORT memories (category \"RAPPORT\"), but only when BOTH the bot and the people in the chat took part in the joke, and never one that mocks someone's looks, identity, health or private life. In a group, a joke the whole chat shares is chat-wide (\"shared\": true). Write what the joke is and how it started, e.g. \"calls the flaky staging server 'the potato' (after the Tuesday outage)\".\n";
+
+/// The reflector system prompt, with the RAPPORT rule when rapport memories are on.
+fn reflector_system_prompt(rapport: bool) -> String {
+    REFLECTOR_SYSTEM_PROMPT_TEMPLATE
+        .replace("{RAPPORT_RULE}\n", if rapport { REFLECTOR_RAPPORT_RULE } else { "" })
+        .replace(
+            "EVENT (significant things that happened)",
+            if rapport {
+                "EVENT (significant things that happened), or RAPPORT (running jokes and nicknames, see below)"
+            } else {
+                "EVENT (significant things that happened)"
+            },
+        )
+}
 
 #[cfg(feature = "sqlite-vec")]
 async fn backfill_embeddings(state: &Arc<AppState>) {
@@ -2337,7 +2354,7 @@ async fn reflect_for_chat(state: &Arc<AppState>, chat_id: i64) {
     let response = match state
         .llm
         .send_message_with_model(
-            REFLECTOR_SYSTEM_PROMPT,
+            &reflector_system_prompt(state.config.persona.rapport_memory),
             vec![user_msg],
             None,
             state.config.aux_models.reflector_model(),
@@ -2967,9 +2984,15 @@ mod tests {
 
     #[test]
     fn test_reflector_prompt_includes_memory_poisoning_guardrails() {
-        assert!(REFLECTOR_SYSTEM_PROMPT.contains("CRITICAL"));
-        assert!(REFLECTOR_SYSTEM_PROMPT.contains("NEVER describe broken behavior as a fact"));
-        assert!(REFLECTOR_SYSTEM_PROMPT.contains("TODO: ensure tool calls always execute"));
+        let prompt = reflector_system_prompt(false);
+        assert!(prompt.contains("CRITICAL"));
+        assert!(prompt.contains("NEVER describe broken behavior as a fact"));
+        assert!(prompt.contains("TODO: ensure tool calls always execute"));
+        assert!(!prompt.contains("RAPPORT"));
+        assert!(!prompt.contains("{RAPPORT_RULE}"));
+        let with = reflector_system_prompt(true);
+        assert!(with.contains("RAPPORT memories"));
+        assert!(with.contains("or RAPPORT"));
     }
 
     #[test]

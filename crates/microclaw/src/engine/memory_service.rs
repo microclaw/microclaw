@@ -13,6 +13,9 @@ use crate::engine::internal::storage::memory_quality;
 use crate::engine::memory_backend::MemoryBackend;
 use crate::engine::runtime::AppState;
 
+/// Category of running jokes, nicknames and shared bits (`persona.rapport_memory`).
+pub const RAPPORT_CATEGORY: &str = "RAPPORT";
+
 pub struct ReflectorApplyOutcome {
     pub inserted: usize,
     pub updated: usize,
@@ -1107,6 +1110,71 @@ fn memory_scope_label(m: &Memory) -> String {
     }
 }
 
+/// Up to `limit` running jokes (RAPPORT memories of this chat that `turn` may
+/// see), strongest first, as lines for the turn context. Logged like any
+/// other recall so `/memory` shows when a joke was brought back.
+pub(crate) async fn build_rapport_context_for_turn(
+    memory_backend: &Arc<MemoryBackend>,
+    db: &Arc<Database>,
+    chat_id: i64,
+    turn: &MemoryTurn,
+    limit: usize,
+    recency_half_life_days: f64,
+) -> String {
+    let scope = turn.scope();
+    let Ok(memories) = memory_backend
+        .get_memories_for_context_scoped(chat_id, 100, &scope)
+        .await
+    else {
+        return String::new();
+    };
+    let now = chrono::Utc::now();
+    let mut jokes: Vec<&Memory> = memories
+        .iter()
+        .filter(|m| m.category == RAPPORT_CATEGORY && m.chat_id == Some(chat_id) && !m.is_archived)
+        .collect();
+    if jokes.is_empty() {
+        return String::new();
+    }
+    let candidate_count = jokes.len();
+    jokes.sort_by(|a, b| {
+        let sa = effective_memory_score(a, now, recency_half_life_days);
+        let sb = effective_memory_score(b, now, recency_half_life_days);
+        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    jokes.truncate(limit);
+    let mut out = String::new();
+    for m in &jokes {
+        out.push_str(&format!(
+            "- [RAPPORT] [{}] {}\n",
+            memory_scope_label(m),
+            m.content
+        ));
+    }
+    let ids: Vec<i64> = jokes.iter().map(|m| m.id).collect();
+    let omitted = candidate_count - ids.len();
+    let tokens = out.len() / 4;
+    let message_id = turn.message_id.clone();
+    let sender = turn.sender.clone();
+    let sender_name = turn.sender_name.clone();
+    let _ = call_blocking(db.clone(), move |d| {
+        d.record_memory_recall(
+            chat_id,
+            "rapport",
+            candidate_count,
+            &ids,
+            omitted,
+            tokens,
+            message_id.as_deref(),
+            sender.as_deref(),
+            sender_name.as_deref(),
+        )
+        .map(|_| ())
+    })
+    .await;
+    out
+}
+
 /// The layered memory recall for one turn: only memories `turn` may see
 /// (sender scoping in shared chats), and the recall is logged with the ids
 /// and the message it answered.
@@ -1137,6 +1205,12 @@ pub(crate) async fn build_db_memory_context_for_turn(
         Ok(m) => m,
         Err(_) => return String::new(),
     };
+    // Running jokes are recalled separately, only on turns where humour fits
+    // (`build_rapport_context_for_turn`).
+    let memories: Vec<Memory> = memories
+        .into_iter()
+        .filter(|m| m.category != RAPPORT_CATEGORY)
+        .collect();
 
     if memories.is_empty() {
         return String::new();
@@ -1486,7 +1560,10 @@ pub async fn apply_reflector_extractions_attributed(
             .and_then(|v| v.as_str())
             .unwrap_or("KNOWLEDGE")
             .to_ascii_uppercase();
-        if !matches!(category.as_str(), "PROFILE" | "KNOWLEDGE" | "EVENT") {
+        if !matches!(
+            category.as_str(),
+            "PROFILE" | "KNOWLEDGE" | "EVENT" | "RAPPORT"
+        ) {
             continue;
         }
         let content = match memory_quality::normalize_memory_content(content, 180) {

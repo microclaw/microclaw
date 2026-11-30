@@ -43,6 +43,12 @@ pub struct TurnContext {
     pub verified_experiences: String,
     pub relationship_hint: Option<String>,
     pub plugin_context: String,
+    /// The bot's own mood line (`engine::affect`), when it is off its baseline.
+    pub affect: Option<String>,
+    /// The per-turn style line (`engine::expression`).
+    pub expression: Option<String>,
+    /// Running jokes and nicknames (RAPPORT memories), only on turns where humour fits.
+    pub rapport: String,
 }
 
 impl TurnContext {
@@ -58,6 +64,15 @@ impl TurnContext {
         let mut ctx = self.clone();
         ctx.query_scoped_memories = drop_seen_lines(&ctx.query_scoped_memories, &earlier_lines);
         ctx.verified_experiences = drop_seen_lines(&ctx.verified_experiences, &earlier_lines);
+        ctx.rapport = drop_seen_lines(&ctx.rapport, &earlier_lines);
+        if ctx
+            .affect
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|line| earlier_lines.contains(line))
+        {
+            ctx.affect = None;
+        }
         ctx.ranked_skills = ctx
             .ranked_skills
             .into_iter()
@@ -184,6 +199,30 @@ pub fn build_turn_context(ctx: &TurnContext, configured_timezone: &str) -> Strin
     {
         out.push_str("\n## Relationship\n");
         out.push_str(hint);
+        out.push('\n');
+    }
+
+    let affect = ctx
+        .affect
+        .as_deref()
+        .map(str::trim)
+        .filter(|l| !l.is_empty());
+    let expression = ctx
+        .expression
+        .as_deref()
+        .map(str::trim)
+        .filter(|l| !l.is_empty());
+    if affect.is_some() || expression.is_some() {
+        out.push_str("\n## Persona\n");
+        for line in [affect, expression].into_iter().flatten() {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+
+    if !ctx.rapport.trim().is_empty() {
+        out.push_str("\n## Running jokes\nThings you and this chat joke about. Call one back only if it fits naturally; never force it.\n");
+        out.push_str(ctx.rapport.trim_end());
         out.push('\n');
     }
 
@@ -414,6 +453,7 @@ mod tests {
             verified_experiences: "- task_type=deploy verdict=pass\n".into(),
             relationship_hint: Some("Long-time chat partner.".into()),
             plugin_context: String::new(),
+            ..TurnContext::default()
         };
         let block = build_turn_context(&ctx, "Europe/Berlin");
         assert!(block.starts_with("<turn_context>"));
@@ -536,6 +576,27 @@ mod tests {
             other => panic!("unexpected content: {other:?}"),
         }
         assert_eq!(body(&strip_turn_context_message(&history[0])), "look");
+    }
+
+    #[test]
+    fn persona_lines_render_and_repeated_mood_is_not_repeated() {
+        let ctx = TurnContext {
+            affect: Some("Your own mood right now: a bit deflated.".into()),
+            expression: Some("Style for this reply: no emoji.".into()),
+            rapport: "- [RAPPORT] calls the staging box \"the potato\"\n".into(),
+            ..TurnContext::default()
+        };
+        let first = ctx.render_for_history("UTC", &[]);
+        assert!(first.contains("## Persona\nYour own mood right now: a bit deflated.\nStyle for this reply: no emoji.\n"));
+        assert!(first.contains("## Running jokes"));
+        let history = vec![Message {
+            role: "user".into(),
+            content: MessageContent::Text(format!("{first}hi")),
+        }];
+        let second = ctx.render_for_history("UTC", &history);
+        assert!(!second.contains("a bit deflated"));
+        assert!(second.contains("Style for this reply"));
+        assert!(!second.contains("## Running jokes"));
     }
 
     #[test]

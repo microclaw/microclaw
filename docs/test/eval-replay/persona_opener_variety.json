@@ -1,0 +1,29 @@
+{
+  "id": "persona_opener_variety",
+  "category": "persona",
+  "title": "Openers of recent replies are named so the next reply opens differently",
+  "config": {"persona": true},
+  "steps": [
+    {
+      "chat": "dm-frank",
+      "text": "What's a good name for a staging server?",
+      "expect": {"replied": true, "prompt_excludes": ["open differently this time"]},
+      "offline": [{"text": "Sure, how about Rehearsal?"}]
+    },
+    {
+      "chat": "dm-frank",
+      "text": "And one for the database box?",
+      "expect": {"replied": true},
+      "offline": [{"text": "Sure, Ledger works."}]
+    },
+    {
+      "chat": "dm-frank",
+      "text": "And the queue worker?",
+      "expect": {
+        "replied": true,
+        "prompt_contains_all": ["Your recent replies opened with", "\"Sure,\"", "open differently this time"]
+      },
+      "offline": [{"text": "Courier, since it only ever carries messages."}]
+    }
+  ]
+}

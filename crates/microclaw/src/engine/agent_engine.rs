@@ -1345,6 +1345,40 @@ struct ToolOutcomeEvidence {
 /// match on this to stay silent instead of delivering the refusal to chat.
 pub const TOKEN_BUDGET_REFUSAL_PREFIX: &str = "Daily token budget reached";
 
+/// Move the bot's own mood for this chat by what happened in the turn
+/// (`engine::affect`).
+async fn update_bot_affect(
+    state: &AppState,
+    context: AgentRequestContext<'_>,
+    metrics: &AgentMetrics,
+    failed: bool,
+) {
+    let chat_id = context.chat_id;
+    let persona = load_soul_content(&state.config, context.caller_channel, chat_id)
+        .map(|raw| crate::engine::persona::parse_soul(&raw).persona)
+        .unwrap_or_default();
+    let user_mood = crate::engine::mood::detect_mood(&metrics.input_text);
+    let signals = crate::engine::affect::TurnSignals {
+        user_mood,
+        complaint_at_bot: crate::engine::affect::looks_like_complaint_at_bot(&metrics.input_text),
+        tool_calls: metrics.tool_calls,
+        tool_errors: metrics.tool_errors,
+        llm_requests: metrics.llm_requests,
+        failed,
+    };
+    let prev = crate::engine::affect::load(&state.db, chat_id).await;
+    if let Some(next) = crate::engine::affect::update(
+        prev.as_ref(),
+        persona.baseline_affect,
+        &persona.traits,
+        &signals,
+        chrono::Utc::now(),
+        state.config.persona.affect.half_life_hours,
+    ) {
+        crate::engine::affect::store(&state.db, chat_id, &next).await;
+    }
+}
+
 pub(crate) async fn process_with_agent_impl(
     state: &AppState,
     context: AgentRequestContext<'_>,
@@ -1373,6 +1407,13 @@ pub(crate) async fn process_with_agent_impl(
         &root_span_id,
     )
     .await;
+
+    if override_prompt.is_none()
+        && state.config.persona.affect.enabled
+        && state.config.persona.applies_to(context.caller_channel)
+    {
+        update_bot_affect(state, context, &metrics, result.is_err()).await;
+    }
 
     if let Some(exp) = &state.trace_exporter {
         let mut attrs = vec![
@@ -1944,7 +1985,17 @@ async fn process_with_agent_logic(
             .skills
             .build_skills_hot_sections_for_query(&query, state.config.skills_catalog_top_k),
     };
-    let soul_content = load_soul_content(&state.config, context.caller_channel, chat_id);
+    let soul_raw = load_soul_content(&state.config, context.caller_channel, chat_id);
+    // SOUL.md frontmatter (if any) is the structured persona; only the body is
+    // the identity text the model reads.
+    let parsed_soul = soul_raw
+        .as_deref()
+        .map(|raw| crate::engine::persona::parse_soul_logged(raw, "SOUL.md"));
+    let persona = parsed_soul
+        .as_ref()
+        .map(|p| p.persona.clone())
+        .unwrap_or_default();
+    let soul_content = parsed_soul.map(|p| p.body);
     let user_model = load_user_model(state, context.caller_channel, chat_id);
     let project_context = load_project_context(&state.config, context.caller_channel, chat_id);
     let bot_username = state
@@ -1966,6 +2017,10 @@ async fn process_with_agent_logic(
         project_context.as_deref(),
         user_model.as_deref(),
     );
+    // Stable per SOUL, so it belongs to the cached prefix.
+    if let Some(voice) = crate::engine::persona::render_static_guidance(&persona) {
+        system_prompt.push_str(&voice);
+    }
     if let Some(agent_prompt) = runtime_profile
         .as_ref()
         .and_then(|profile| profile.system_prompt.as_deref())
@@ -2108,6 +2163,102 @@ async fn process_with_agent_logic(
     let relationship_hint =
         crate::engine::relationship::familiarity_hint(message_count).map(str::to_string);
 
+    // Persona layer (SOUL frontmatter + `persona` config): the bot's own mood,
+    // per-turn expression knobs and running jokes. Interactive chat turns only;
+    // it shapes wording, never which tools run.
+    let persona_cfg = &state.config.persona;
+    let persona_on = override_prompt.is_none() && persona_cfg.applies_to(context.caller_channel);
+    let user_mood = crate::engine::mood::detect_mood(&latest_user_text_for_approval);
+    let now = chrono::Utc::now();
+    let half_life = persona_cfg.affect.half_life_hours;
+    let affect_state = if persona_on && persona_cfg.affect.enabled {
+        crate::engine::affect::load(&state.db, chat_id).await
+    } else {
+        None
+    };
+    let affect_line = affect_state
+        .as_ref()
+        .and_then(|s| crate::engine::affect::render(s, persona.baseline_affect, now, half_life));
+    let pleasure_delta = affect_state
+        .as_ref()
+        .map(|s| {
+            crate::engine::affect::decay(
+                s.pad,
+                persona.baseline_affect,
+                s.updated_at,
+                now,
+                half_life,
+            )
+            .pleasure
+                - persona.baseline_affect.pleasure
+        })
+        .unwrap_or(0.0);
+    let knobs = (persona_on && persona_cfg.expression_variation).then(|| {
+        crate::engine::expression::sample(&crate::engine::expression::KnobInputs {
+            persona: &persona,
+            user_mood,
+            user_text: &latest_user_text_for_approval,
+            message_count,
+            is_group: context.chat_type == "group",
+            pleasure_delta,
+            seed: crate::engine::expression::seed_for(
+                chat_id,
+                message_count,
+                &latest_user_text_for_approval,
+            ),
+        })
+    });
+    let expression_line = match knobs.as_ref() {
+        Some(k) => {
+            let recent = call_blocking(state.db.clone(), move |db| {
+                db.get_recent_messages(chat_id, 40)
+            })
+            .await
+            .unwrap_or_default();
+            let openers = crate::engine::expression::recent_openers(
+                recent
+                    .iter()
+                    .rev()
+                    .filter(|m| m.is_from_bot)
+                    .take(8)
+                    .map(|m| m.content.as_str()),
+                4,
+            );
+            let line = crate::engine::expression::render(k, &persona, &openers);
+            crate::engine::expression::remember_last(chat_id, &line);
+            Some(line)
+        }
+        None => None,
+    };
+    let humor_fits = knobs.as_ref().map_or_else(
+        || {
+            !matches!(
+                user_mood,
+                Some(
+                    crate::engine::mood::Mood::Frustrated
+                        | crate::engine::mood::Mood::Sad
+                        | crate::engine::mood::Mood::Urgent
+                        | crate::engine::mood::Mood::Confused
+                )
+            )
+        },
+        |k| k.humor.allows_jokes(),
+    );
+    let rapport = if persona_on && persona_cfg.rapport_memory && humor_fits {
+        crate::engine::memory_service::build_rapport_context_for_turn(
+            &state.memory_backend,
+            &state.db,
+            chat_id,
+            &memory_turn,
+            2,
+            crate::engine::memory_service::MemoryRecallBudget::from_config(&state.config)
+                .recency_half_life_days,
+        )
+        .await
+    } else {
+        String::new()
+    };
+
     let turn_context = TurnContext {
         query_scoped_memories: query_scoped_db_memory,
         ranked_skills,
@@ -2115,6 +2266,9 @@ async fn process_with_agent_logic(
         verified_experiences: verified_experiences_text,
         relationship_hint,
         plugin_context: plugin_context_text,
+        affect: affect_line,
+        expression: expression_line,
+        rapport,
     };
     // The `<turn_context>` block is rendered and frozen into this turn's user
     // message once the history is final for the turn (after the pre-turn
@@ -4187,6 +4341,8 @@ Humor (read the room):
 - A light, well-placed quip is welcome when the mood is relaxed and you have rapport, and it never gets in the way of the task.
 - Do NOT joke when the user is frustrated, sad, stressed, in a hurry, or the topic is serious/sensitive — be sincere and straightforward instead. Check the mood read above before reaching for humor.
 - Never force it. No jokes-on-a-schedule, no canned puns. Skipping the joke is always fine.
+- When the turn context has a `## Persona` style line, it decides whether a joke is welcome this turn.
+- The funny that lands is the one that shows you understood the person and the moment, not the cleverest line. A running joke from `## Running jokes` beats a new one.
 
 Execution reliability requirements:
 - For actions with external side effects (for example: sending messages/files, scheduling, writing/editing files, running commands), do not claim completion until the relevant tool call has returned success.

@@ -46,6 +46,14 @@ pub const BUILTIN_CASES: &[(&str, &str)] = &[
         "approval_flow",
         include_str!("../../docs/test/eval-replay/approval_flow.json"),
     ),
+    (
+        "persona_no_joke_when_upset",
+        include_str!("../../docs/test/eval-replay/persona_no_joke_when_upset.json"),
+    ),
+    (
+        "persona_opener_variety",
+        include_str!("../../docs/test/eval-replay/persona_opener_variety.json"),
+    ),
 ];
 
 #[derive(Debug, Clone, Deserialize)]
@@ -70,6 +78,10 @@ pub struct CaseConfig {
     pub approval_channels: Option<Vec<String>>,
     #[serde(default)]
     pub timezone: Option<String>,
+    /// Turn the persona layer on for the eval channel, with the bot's own
+    /// mood tracked.
+    #[serde(default)]
+    pub persona: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -146,6 +158,13 @@ pub struct StepExpect {
     /// Upper bound on model requests in this step (0 = the model was not
     /// called at all, e.g. an unaddressed group message).
     pub max_requests: Option<u64>,
+    /// The step's first agent request (its last user message, with the
+    /// `<turn_context>` block) contains every one of these (case-sensitive).
+    #[serde(default)]
+    pub prompt_contains_all: Vec<String>,
+    /// The step's first agent request contains none of these (case-sensitive).
+    #[serde(default)]
+    pub prompt_excludes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -244,6 +263,13 @@ async fn run_case_inner(
     }
     if let Some(timezone) = &case.config.timezone {
         config.timezone = timezone.clone();
+    }
+    if case.config.persona {
+        config.persona.extra_channels = vec![EVAL_CHANNEL.to_string()];
+        config.persona.affect.enabled = true;
+    } else {
+        config.persona.expression_variation = false;
+        config.persona.rapport_memory = false;
     }
     let script = Script::default();
     let offline = {
@@ -452,6 +478,27 @@ fn check_step(
             requests <= max,
             format!("{requests} model requests"),
         ));
+    }
+    if !expect.prompt_contains_all.is_empty() || !expect.prompt_excludes.is_empty() {
+        let prompt = calls
+            .iter()
+            .find(|c| !c.summary)
+            .map(|c| c.last_user_text.as_str())
+            .unwrap_or("");
+        for needle in &expect.prompt_contains_all {
+            checks.push(Check::new(
+                format!("{label}: request contains `{needle}`"),
+                prompt.contains(needle.as_str()),
+                format!("request: {}", super::clip(prompt, 300)),
+            ));
+        }
+        for needle in &expect.prompt_excludes {
+            checks.push(Check::new(
+                format!("{label}: request avoids `{needle}`"),
+                !prompt.contains(needle.as_str()),
+                format!("request: {}", super::clip(prompt, 300)),
+            ));
+        }
     }
 }
 

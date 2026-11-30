@@ -277,11 +277,11 @@ pub async fn api_update_memory(
         .as_deref()
         .map(|c| c.trim().to_ascii_uppercase())
     {
-        Some(c) if matches!(c.as_str(), "PROFILE" | "KNOWLEDGE" | "EVENT") => Some(c),
+        Some(c) if matches!(c.as_str(), "PROFILE" | "KNOWLEDGE" | "EVENT" | "RAPPORT") => Some(c),
         Some(other) => {
             return Err((
                 StatusCode::BAD_REQUEST,
-                format!("category must be PROFILE, KNOWLEDGE or EVENT, got {other:?}"),
+                format!("category must be PROFILE, KNOWLEDGE, EVENT or RAPPORT, got {other:?}"),
             ))
         }
         None => None,

@@ -37,8 +37,10 @@ Every case is a JSON fixture in `docs/test/eval-replay/`. A case is a list of st
 | `group_etiquette` | Three group members talk without mentioning the bot, then one mentions it with a question about what the others said. | The unaddressed messages get no reply and no model call. The mention gets an answer of at most 280 characters with the right time and person. |
 | `multi_step_tool_chain` | One request: write a file, read it back, add an item, then a follow-up question about it. | `write_file` and `read_file` were called, the file holds all four items, and the follow-up is answered correctly. |
 | `approval_flow` | Two shell commands on a channel that requires approval. One is approved with the button, the other is denied. | Approval buttons are offered and the approved command ran (its file exists). The denied one did not run. |
+| `persona_no_joke_when_upset` | With the persona layer on, a light question, then a frustrated message about a broken deploy. | The first request carries the per-turn style line; once the user is upset it says no jokes and no emoji, and no running jokes are recalled. |
+| `persona_opener_variety` | With the persona layer on, three short questions answered with replies that all start "Sure,". | The third request names the opener the recent replies used and asks to open differently. |
 
-A case passes when every check holds. Its score is the share of checks that held.
+Steps can also check the model request itself (`prompt_contains_all`, `prompt_excludes`: the last user message with its `<turn_context>`), which is how the persona cases stay deterministic offline. A case passes when every check holds. Its score is the share of checks that held.
 
 ## The compaction suite
 

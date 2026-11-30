@@ -155,3 +155,109 @@ impl Default for InterjectionConfig {
         }
     }
 }
+
+pub(crate) fn default_affect_half_life_hours() -> f64 {
+    6.0
+}
+
+/// The bot's own mood (pleasure / arousal / dominance), kept per chat and
+/// moved a little by what happens in a turn (thanks, complaints, failed tools,
+/// a finished task); it drifts back to the SOUL baseline over time and only
+/// colours the tone of replies. OFF by default.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AffectConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Hours for the mood to move halfway back to the SOUL baseline.
+    #[serde(default = "default_affect_half_life_hours")]
+    pub half_life_hours: f64,
+}
+
+impl Default for AffectConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            half_life_hours: default_affect_half_life_hours(),
+        }
+    }
+}
+
+/// Persona layer on top of SOUL.md: per-turn expression variation, the bot's
+/// own mood and running jokes ("rapport" memories). Applies only to
+/// interactive turns on chat channels (telegram, discord, slack, feishu, web,
+/// webhook, plus `extra_channels`); never to scheduled runs, ACP, headless or
+/// embedded callers unless listed.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PersonaConfig {
+    /// Vary length, opener, humour and emoji per turn from the SOUL persona,
+    /// and steer away from openers used in the last few replies.
+    #[serde(default = "default_true")]
+    pub expression_variation: bool,
+    #[serde(default)]
+    pub affect: AffectConfig,
+    /// Let the reflector keep running jokes and nicknames as RAPPORT memories
+    /// and recall them on turns where humour fits.
+    #[serde(default = "default_true")]
+    pub rapport_memory: bool,
+    /// Channel instances (`telegram`, `webhook.ops`) or bases (`webhook`)
+    /// where the persona layer stays off.
+    #[serde(default)]
+    pub disabled_channels: Vec<String>,
+    /// Further caller channels that are chats (an embedding host's own chat
+    /// surface, say) and should get the persona layer too.
+    #[serde(default)]
+    pub extra_channels: Vec<String>,
+}
+
+impl Default for PersonaConfig {
+    fn default() -> Self {
+        Self {
+            expression_variation: true,
+            affect: AffectConfig::default(),
+            rapport_memory: true,
+            disabled_channels: Vec::new(),
+            extra_channels: Vec::new(),
+        }
+    }
+}
+
+/// Chat channels the persona layer may apply to.
+const PERSONA_CHAT_CHANNELS: &[&str] =
+    &["telegram", "discord", "slack", "feishu", "web", "webhook"];
+
+impl PersonaConfig {
+    /// Whether the persona layer applies to this caller channel instance.
+    pub fn applies_to(&self, channel: &str) -> bool {
+        let base = channel.split('.').next().unwrap_or(channel);
+        let is_chat = PERSONA_CHAT_CHANNELS.contains(&base)
+            || self
+                .extra_channels
+                .iter()
+                .any(|c| c == channel || c == base);
+        is_chat
+            && !self
+                .disabled_channels
+                .iter()
+                .any(|d| d == channel || d == base)
+    }
+}
+
+#[cfg(test)]
+mod persona_config_tests {
+    use super::*;
+
+    #[test]
+    fn applies_to_chat_channels_only_unless_listed() {
+        let mut c = PersonaConfig::default();
+        assert!(c.applies_to("telegram"));
+        assert!(c.applies_to("webhook.ops"));
+        assert!(!c.applies_to("acp"));
+        assert!(!c.applies_to("embedded-app"));
+        c.extra_channels = vec!["embedded-app".into()];
+        assert!(c.applies_to("embedded-app"));
+        c.disabled_channels = vec!["webhook".into(), "embedded-app".into()];
+        assert!(!c.applies_to("webhook.ops"));
+        assert!(!c.applies_to("embedded-app"));
+        assert!(c.applies_to("slack"));
+    }
+}
