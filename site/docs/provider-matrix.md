@@ -56,7 +56,8 @@ Two more variables tune the run:
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `MICROCLAW_MATRIX_CACHE_MIN_RATIO` | `0.5` | Minimum cached share of the measured request's input tokens for the two cache cases. |
+| `MICROCLAW_MATRIX_CACHE_MIN_RATIO` | `0.5` | Minimum cached share of the repeated request's input tokens for `prompt_cache`. |
+| `MICROCLAW_MATRIX_AGENT_CACHE_MIN_RATIO` | `0.9` | Minimum cached share of a later agent turn's first request for `agent_cache` (since 1.1 every message already sent is replayed byte for byte). |
 | `MICROCLAW_MATRIX_CASE_TIMEOUT_SECS` | `300` | Time limit per case. A case that exceeds it fails. |
 
 If `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is already set in your shell, those rows run and bill that key. Use `--only` to limit the run.
@@ -75,7 +76,7 @@ Every case is a real request. The provider-level cases call the provider the Ser
 | `thinking_visible` | The same with `show_thinking: true`, where the engine keeps the reasoning and sends it back as `reasoning_content`. | Reasoning comes back, the follow-up carrying it is accepted, and the answer contains the tool result. |
 | `prompt_cache` | A long system prompt (about 8,000 tokens) and three tools are sent twice. | The repeat reports cached input tokens at or above the minimum ratio. The request is repeated up to three times, three seconds apart, because providers need a moment to make a new prefix available. |
 | `agent_turn` | One agent turn with two tools: look up a code, submit it, report the receipt. | Both tools run, the second receives the code the first returned, and the final answer contains the receipt. |
-| `agent_cache` | A second turn in the same session. | The first request of that turn reports cached input tokens at or above the minimum ratio. This checks that the engine's system prompt and tool list are byte-identical from one turn to the next. |
+| `agent_cache` | Later turns in the same session (turn 2, and turns 3 and 4 if needed). | The first request of a later turn reports cached input tokens at or above the minimum ratio (90%). This checks that the system prompt, the tool list and every message already sent are byte-identical from one turn to the next. The detail lists the ratio of each turn tried. |
 | `auth_error` | A streaming and a non-streaming request with an invalid key. | Both fail as a provider error that is not retryable and carries HTTP 401 or 403, the engine's classification of a bad key. |
 | `compaction` | A turn whose tool returns about 60,000 characters, a second turn, a forced compaction, then a third turn. | The long result is answered, the older history is summarized by the model, and the turn after compaction is answered. |
 
@@ -98,7 +99,7 @@ Three points help when reading the numbers:
 
 - Latency covers every request of the case and, for the cache cases, the three-second pause before the repeat.
 - A `tool_call` or `parallel_tools` failure of the form "the model did not call the tool" is a model behaviour failure, not a wire-format one. Run the row again before treating it as a regression.
-- `agent_cache` measures the first request of a new turn. In the 1.0.0 run it is about 65%, not 100%: the system prompt and tool list are served from cache, while the per-turn context block (clock, matched skill instructions) is new on every turn and moves from the previous user message to the latest one. The previous turn's messages are therefore read uncached once, on the first request of the next turn.
+- `agent_cache` measures the first request of a new turn. In the 1.0.0 run it was about 65%: the per-turn context block (clock, matched skill instructions) moved from the previous user message to the latest one each turn, so the previous turn's messages were read uncached once. Since 1.1 the block is frozen into the message it was built for and replayed unchanged, so only the new tail of a turn (the previous answer, the new message and its block) misses the cache. A turn whose question ranks new skills pays for their instructions once; in the 1.1 DeepSeek run turn 2 measured 73–84% for that reason (every token sent before was a hit, up to the 64-token cache granularity) and turn 3, which repeats the question, 94–97%.
 
 ## Results for 1.0.0
 

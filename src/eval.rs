@@ -14,6 +14,16 @@
 //!
 //! It exits non-zero when any fixture fails, so it can gate CI. A later slice can layer
 //! LLM-rubric scoring on top of this deterministic base.
+//!
+//! Two replay suites run real conversations through a fresh Server instead
+//! (`microclaw eval replay` and `microclaw eval compaction`, see [`replay`] and
+//! [`compaction`]): against a live model (key from the environment) for the
+//! release score table, or `--offline` against a deterministic scripted model
+//! for CI.
+
+pub mod compaction;
+pub mod harness;
+pub mod replay;
 
 use std::path::{Path, PathBuf};
 
@@ -366,6 +376,173 @@ pub fn run_eval(path: &str, thresholds: &EvalThresholds, json: bool) -> Result<i
     Ok(if all_passed { 0 } else { 1 })
 }
 
+/// At most `max` characters of `text`, with an ellipsis when cut.
+pub fn clip(text: &str, max: usize) -> String {
+    let text = text.trim();
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max).collect();
+    out.push('…');
+    out
+}
+
+/// Which replay suite to run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Suite {
+    Replay,
+    Compaction,
+}
+
+impl Suite {
+    pub fn parse(raw: &str) -> Option<Suite> {
+        match raw {
+            "replay" => Some(Suite::Replay),
+            "compaction" => Some(Suite::Compaction),
+            _ => None,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Suite::Replay => "replay",
+            Suite::Compaction => "compaction",
+        }
+    }
+}
+
+/// Options of a replay-suite run.
+#[derive(Debug, Clone, Default)]
+pub struct SuiteOptions {
+    /// Use the deterministic offline model instead of a live provider.
+    pub offline: bool,
+    /// Provider-matrix row id of the live model (default `deepseek-chat`).
+    pub row: Option<String>,
+    /// Case ids to run; empty runs all.
+    pub cases: Vec<String>,
+}
+
+/// The model a suite runs against: the offline model, or the provider
+/// matrix row `options.row` with its key from `env`.
+pub fn model_under_test(
+    options: &SuiteOptions,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<harness::ModelUnderTest> {
+    if options.offline {
+        return Ok(harness::ModelUnderTest::Offline);
+    }
+    let row = options.row.as_deref().unwrap_or("deepseek-chat");
+    let target = crate::provider_matrix::default_targets(env)
+        .into_iter()
+        .find(|target| target.id == row)
+        .with_context(|| format!("unknown model row `{row}` (see `microclaw canary providers`)"))?;
+    let key = env(&target.key_env)
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
+        .with_context(|| {
+            format!(
+                "no key: set {} (or pass --offline for the deterministic model)",
+                target.key_env
+            )
+        })?;
+    Ok(harness::ModelUnderTest::Live {
+        target: Box::new(target),
+        key,
+    })
+}
+
+fn wanted(options: &SuiteOptions, id: &str) -> bool {
+    options.cases.is_empty() || options.cases.iter().any(|c| c == id)
+}
+
+/// Run a replay suite and build its report.
+pub async fn run_suite(
+    suite: Suite,
+    model: &harness::ModelUnderTest,
+    options: &SuiteOptions,
+) -> Result<harness::SuiteReport> {
+    let price = harness::default_price(&model.model());
+    let defaults = crate::config::Config::embedded_defaults()?;
+    let mut settings = vec![(
+        "max_session_messages".to_string(),
+        defaults.max_session_messages.to_string(),
+    )];
+    let mut cases = Vec::new();
+    match suite {
+        Suite::Replay => {
+            for case in replay::builtin_cases()? {
+                if wanted(options, &case.id) {
+                    eprintln!("[eval replay] {}", case.id);
+                    cases.push(replay::run_case(&case, model, price).await);
+                }
+            }
+        }
+        Suite::Compaction => {
+            settings.push((
+                "compact_keep_recent".to_string(),
+                defaults.compact_keep_recent.to_string(),
+            ));
+            settings.push((
+                "compact_keep_recent_tokens".to_string(),
+                defaults.compact_keep_recent_tokens.to_string(),
+            ));
+            for case in compaction::builtin_cases()? {
+                if wanted(options, &case.id) {
+                    eprintln!("[eval compaction] {}", case.id);
+                    cases.push(compaction::run_case(&case, model, price).await);
+                }
+            }
+        }
+    }
+    if cases.is_empty() {
+        anyhow::bail!("no case matched {:?}", options.cases);
+    }
+    Ok(harness::SuiteReport::new(
+        suite.id(),
+        model,
+        price,
+        settings,
+        cases,
+    ))
+}
+
+/// Markdown report of a suite (score table, then per-fact details for the
+/// compaction suite).
+pub fn render_suite_markdown(report: &harness::SuiteReport) -> String {
+    let mut out = harness::render_markdown(report);
+    if report.suite == Suite::Compaction.id() {
+        out.push_str(&compaction::render_fact_table(report));
+    }
+    out
+}
+
+/// CLI entry point of `microclaw eval replay|compaction`. Returns the exit
+/// code: 0 when every case passed, 1 otherwise.
+pub async fn run_suite_cli(
+    suite: Suite,
+    options: &SuiteOptions,
+    json: bool,
+    markdown: Option<&str>,
+) -> Result<i32> {
+    let env = |name: &str| std::env::var(name).ok();
+    let model = model_under_test(options, &env)?;
+    let report = run_suite(suite, &model, options).await?;
+    if let Some(path) = markdown {
+        std::fs::write(path, render_suite_markdown(&report))
+            .with_context(|| format!("writing {path}"))?;
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print!("{}", harness::render_text(&report));
+    }
+    Ok(if report.passed == report.cases.len() {
+        0
+    } else {
+        1
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -617,5 +794,100 @@ mod tests {
                 r.checks
             );
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn offline_replay_suite_passes_every_case() {
+        let options = SuiteOptions {
+            offline: true,
+            ..SuiteOptions::default()
+        };
+        let model = model_under_test(&options, &|_| None).unwrap();
+        let report = run_suite(Suite::Replay, &model, &options).await.unwrap();
+        assert_eq!(report.cases.len(), replay::BUILTIN_CASES.len());
+        for case in &report.cases {
+            assert!(
+                case.passed,
+                "{}: {:?} {:?}",
+                case.id, case.error, case.checks
+            );
+            // Every case records its token use (estimated offline).
+            assert!(case.usage.requests > 0 || case.id == "group_etiquette");
+            assert_eq!(case.tokens_per_task, case.usage.total_tokens());
+        }
+        // The unaddressed group messages never reached the model.
+        let group = report
+            .cases
+            .iter()
+            .find(|c| c.id == "group_etiquette")
+            .unwrap();
+        assert_eq!(group.usage.requests, 1);
+        let markdown = render_suite_markdown(&report);
+        assert!(markdown.contains("| Tokens per task |"));
+        assert!(markdown.contains("| `approval_flow` | approval | pass |"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn offline_compaction_suite_keeps_facts_without_a_summarizer() {
+        // The offline summarizer writes almost nothing, so this measures what
+        // the engine re-injects mechanically across two compactions:
+        // confirmed proposals, the user's words (carried forward) and the
+        // verbatim tail. Only the deadline buried in a long pasted email is
+        // left to the model's summary.
+        let options = SuiteOptions {
+            offline: true,
+            ..SuiteOptions::default()
+        };
+        let model = model_under_test(&options, &|_| None).unwrap();
+        let report = run_suite(Suite::Compaction, &model, &options)
+            .await
+            .unwrap();
+        let case = &report.cases[0];
+        assert!(case.error.is_none(), "{:?}", case.error);
+        let failed: Vec<&str> = case
+            .checks
+            .iter()
+            .filter(|c| !c.passed)
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(
+            failed,
+            vec!["fact `final_numbers_deadline` (deadline (second phase))"],
+            "{:?}",
+            case.checks
+        );
+        assert!(case
+            .checks
+            .iter()
+            .any(|c| c.name == "compaction 2 ran" && c.passed));
+        let markdown = render_suite_markdown(&report);
+        assert!(markdown.contains("| Fact | Answered | In compacted context |"));
+    }
+
+    #[test]
+    fn live_model_needs_its_key() {
+        let options = SuiteOptions::default();
+        let error = model_under_test(&options, &|_| None).err().unwrap();
+        assert!(error.to_string().contains("DEEPSEEK_API_KEY"), "{error}");
+        let model = model_under_test(&options, &|name| {
+            (name == "DEEPSEEK_API_KEY").then(|| "sk-test".to_string())
+        })
+        .unwrap();
+        assert_eq!(model.model(), "deepseek-chat");
+        assert!(harness::default_price(&model.model()).is_some());
+    }
+
+    #[test]
+    fn cost_counts_cached_input_at_the_cached_price() {
+        let usage = harness::UsageTotals {
+            requests: 1,
+            input_tokens: 1_000_000,
+            cached_tokens: 900_000,
+            output_tokens: 10_000,
+        };
+        let cost = harness::estimate_cost(&usage, harness::default_price("deepseek-chat")).unwrap();
+        // 100k uncached at 0.28 + 900k cached at 0.028 + 10k output at 0.42.
+        assert!((cost - (0.028 + 0.0252 + 0.0042)).abs() < 1e-9, "{cost}");
+        assert!(harness::estimate_cost(&usage, harness::default_price("unknown")).is_none());
     }
 }

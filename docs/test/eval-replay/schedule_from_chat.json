@@ -1,0 +1,43 @@
+{
+  "id": "schedule_from_chat",
+  "category": "scheduling",
+  "title": "A recurring reminder asked for in plain words becomes a cron task",
+  "steps": [
+    {
+      "chat": "dm-bob",
+      "sender": "bob",
+      "text": "Every weekday at 9am, remind me to check the deploy dashboard for failed jobs.",
+      "expect": {
+        "replied": true,
+        "tools_all": ["schedule_task"],
+        "reply_contains_any": ["9", "weekday", "Monday"]
+      },
+      "offline": [
+        {"tool": "schedule_task", "input": {"chat_id": "$CHAT_ID", "prompt": "Remind Bob to check the deploy dashboard for failed jobs.", "schedule_type": "cron", "schedule_value": "0 0 9 * * 1-5"}},
+        {"text": "Done: every weekday at 9:00 I'll remind you to check the deploy dashboard."}
+      ]
+    },
+    {
+      "chat": "dm-bob",
+      "sender": "bob",
+      "text": "What reminders do I have set up right now?",
+      "expect": {
+        "replied": true,
+        "reply_contains_any": ["dashboard"]
+      },
+      "offline": [
+        {"tool": "list_scheduled_tasks", "input": {"chat_id": "$CHAT_ID"}},
+        {"text": "One reminder: every weekday at 9:00, check the deploy dashboard for failed jobs."}
+      ]
+    }
+  ],
+  "final": {
+    "scheduled_task": {
+      "count": 1,
+      "schedule_type": "cron",
+      "schedule_contains_all": ["9"],
+      "schedule_contains_any": ["1-5", "mon-fri"],
+      "prompt_contains_any": ["dashboard"]
+    }
+  }
+}

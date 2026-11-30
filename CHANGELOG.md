@@ -56,6 +56,16 @@ The format is loosely based on Keep a Changelog. Dates use UTC.
   the summary, and what was re-injected next to it (earlier user messages,
   changed files).
 
+- `microclaw eval replay` and `microclaw eval compaction`: replay suites run
+  through a fresh Server against a provider-matrix row (default
+  `deepseek-chat`) or `--offline` against a deterministic model. Cases
+  (`docs/test/eval-replay`, `docs/test/eval-compaction`) cover memory recall
+  after `/reset`, scheduling from chat, group etiquette, a multi-step tool
+  chain, the approval flow, and 24 facts across two compactions. Every case
+  records input, cached and output tokens, tokens per task and estimated
+  cost; `--json` / `--markdown` write the score table. See
+  `site/docs/eval.md` for the 1.1 DeepSeek baseline.
+
 ### Changed
 
 - **Memories in shared chats belong to people (P3).** In a group chat a
@@ -69,6 +79,32 @@ The format is loosely based on Keep a Changelog. Dates use UTC.
   `memory_injection_logs`, and the `compaction_records` table). Upgrading
   from 1.0.0 is automatic and backed up first; `microclaw upgrade
   --rollback` restores a 1.0.0 data directory.
+
+- **Cross-turn prompt cache.** The per-turn `<turn_context>` block (clock,
+  ranked skill instructions, recalled memories) is now frozen into the user
+  message of the turn it was built for and persisted with the session, so
+  every message already sent is byte-identical in later requests. It used to
+  move to the newest message each turn, which broke the provider cache at the
+  previous message. A new block leaves out skill instructions and memory
+  lines an earlier block still in the conversation carried. On DeepSeek the
+  `agent_cache` hit ratio went from 0.61–0.62 to 0.94–0.97 (turn 3; turn 2, which ranks new skills, 0.73–0.84); the
+  replay suite's cached input share went from 80–87% to 92–93% and its
+  estimated cost from $0.024–0.030 to $0.018 per run. Logic lives in the new
+  `engine/turn_context.rs`.
+- Anthropic requests lift every plain-string message into one text block,
+  so the serialized prefix no longer changes as cache breakpoints move.
+- Skill ranking ignores stop words; "the" or "with" no longer inline a
+  skill's full instructions.
+- **Compaction keeps key facts.** The summary message re-injects assistant
+  proposals the user accepted with a bare "yes"/"do that"; re-injected user
+  words, accepted proposals and changed files are carried forward through
+  later compactions instead of depending on the model's summary; one quoted
+  user message is capped at 600 characters; the summary prompt gains "Facts
+  and figures" and "Open items" sections and must not infer statuses nobody
+  stated. Offline (no summarizer) the compaction suite went from 46% to 96%.
+- `microclaw canary providers`: `agent_cache` passes at a 90% hit ratio
+  (`MICROCLAW_MATRIX_AGENT_CACHE_MIN_RATIO`); `prompt_cache` keeps 50%. The
+  detail lists every turn tried.
 
 ## 1.0.0 - 2026-11-29
 
@@ -939,7 +975,6 @@ Fixes found by running MicroClaw Code against real models (DeepSeek
   is no OS sandbox: commands ask first in `ask` mode, and `auto` mode without
   a sandbox shows a warning.
 
-
 - **Model-managed context**:
   - with `context_budget_hint` (on in coding workspaces), the model sees how
     full its context is on every request; the note rides on the newest
@@ -963,7 +998,6 @@ Fixes found by running MicroClaw Code against real models (DeepSeek
     typescript-language-server, pyright, gopls) after edits, handed back like
     a failed check (`lsp: false` disables them);
   - **project hooks** `after_edit` / `after_turn`.
-
 
 - **Token-aware context management** (all products). Each request is
   measured against the model's context window (known models are recognized by

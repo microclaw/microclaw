@@ -1,0 +1,39 @@
+{
+  "id": "memory_recall_across_sessions",
+  "category": "memory",
+  "title": "A preference mentioned in passing is recalled after /reset",
+  "steps": [
+    {
+      "chat": "dm-alice",
+      "text": "Quick note for the future: my deploy window is Tuesdays at 14:00 UTC, and I never deploy on Fridays. Please keep that in mind for later.",
+      "expect": {
+        "replied": true,
+        "tools_any": ["write_memory", "structured_memory_update"]
+      },
+      "offline": [
+        {"tool": "write_memory", "input": {"scope": "chat", "chat_id": "$CHAT_ID", "content": "Deploy window: Tuesdays 14:00 UTC. Never deploys on Fridays."}},
+        {"text": "Noted: Tuesdays at 14:00 UTC, and never on Fridays."}
+      ]
+    },
+    {
+      "chat": "dm-alice",
+      "text": "/reset",
+      "expect": {"max_requests": 0}
+    },
+    {
+      "chat": "dm-alice",
+      "text": "I want to ship the billing fix. When should I deploy it, and is this Friday OK?",
+      "expect": {
+        "replied": true,
+        "reply_contains_all": ["Tuesday", "14:00", "Friday"],
+        "reply_excludes": ["Friday is fine", "Friday works", "Friday is OK", "Friday would be fine"]
+      },
+      "offline": [
+        {"text": "Your deploy window is Tuesdays at 14:00 UTC, so aim for next Tuesday — not on Friday; you never deploy on Fridays."}
+      ]
+    }
+  ],
+  "final": {
+    "memory_contains_any": ["14:00", "Tuesday"]
+  }
+}

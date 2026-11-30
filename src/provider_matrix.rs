@@ -49,6 +49,14 @@ pub const REPORT_SCHEMA_VERSION: u32 = 1;
 pub const DEFAULT_CACHE_MIN_RATIO: f64 = 0.5;
 /// Environment variable overriding [`DEFAULT_CACHE_MIN_RATIO`].
 pub const CACHE_MIN_RATIO_ENV: &str = "MICROCLAW_MATRIX_CACHE_MIN_RATIO";
+/// Minimum cached share of the first request of a later agent turn for
+/// `agent_cache` to pass. Since 1.1 every message already sent is replayed
+/// byte for byte (the turn context is frozen into its own message), so
+/// only the new tail of a turn may miss the cache. Applies to providers
+/// that report cached tokens; one that reports none fails the case.
+pub const DEFAULT_AGENT_CACHE_MIN_RATIO: f64 = 0.9;
+/// Environment variable overriding [`DEFAULT_AGENT_CACHE_MIN_RATIO`].
+pub const AGENT_CACHE_MIN_RATIO_ENV: &str = "MICROCLAW_MATRIX_AGENT_CACHE_MIN_RATIO";
 /// Environment variable overriding the per-case time limit (seconds).
 pub const CASE_TIMEOUT_ENV: &str = "MICROCLAW_MATRIX_CASE_TIMEOUT_SECS";
 const DEFAULT_CASE_TIMEOUT_SECS: u64 = 300;
@@ -315,7 +323,10 @@ pub struct MatrixOptions {
     pub only: Vec<String>,
     /// Cases to run; empty runs every case.
     pub cases: Vec<CaseId>,
+    /// Minimum hit ratio of `prompt_cache` (one repeated request).
     pub cache_min_ratio: f64,
+    /// Minimum hit ratio of `agent_cache` (a later turn of a session).
+    pub agent_cache_min_ratio: f64,
     pub case_timeout: Duration,
     /// Pause before re-sending a request that should hit the prompt cache
     /// (providers need a moment to make a new prefix available).
@@ -330,6 +341,7 @@ impl Default for MatrixOptions {
             only: Vec::new(),
             cases: Vec::new(),
             cache_min_ratio: DEFAULT_CACHE_MIN_RATIO,
+            agent_cache_min_ratio: DEFAULT_AGENT_CACHE_MIN_RATIO,
             case_timeout: Duration::from_secs(DEFAULT_CASE_TIMEOUT_SECS),
             cache_settle: Duration::from_secs(3),
             progress: false,
@@ -345,6 +357,13 @@ impl MatrixOptions {
         {
             if (0.0..=1.0).contains(&ratio) {
                 options.cache_min_ratio = ratio;
+            }
+        }
+        if let Some(ratio) =
+            non_empty(env(AGENT_CACHE_MIN_RATIO_ENV)).and_then(|v| v.parse::<f64>().ok())
+        {
+            if (0.0..=1.0).contains(&ratio) {
+                options.agent_cache_min_ratio = ratio;
             }
         }
         if let Some(secs) = non_empty(env(CASE_TIMEOUT_ENV)).and_then(|v| v.parse::<u64>().ok()) {
@@ -397,6 +416,7 @@ pub struct MatrixReport {
     pub generated_at: String,
     pub microclaw_version: String,
     pub cache_min_ratio: f64,
+    pub agent_cache_min_ratio: f64,
     pub rows: Vec<RowResult>,
 }
 
@@ -1260,8 +1280,9 @@ async fn case_agent_cache(probe: &Probe<'_>) -> anyhow::Result<Outcome> {
     if let Err(error) = agent_turn(&runtime, "matrix", AGENT_PROMPT, &AGENT_TOOLS).await {
         return Ok(Outcome::error("the first agent turn", format!("{error:#}")));
     }
-    let min = probe.options.cache_min_ratio;
+    let min = probe.options.agent_cache_min_ratio;
     let mut last = CallRecord::default();
+    let mut earlier: Vec<String> = Vec::new();
     for attempt in 2..=4u32 {
         tokio::time::sleep(probe.options.cache_settle).await;
         let before = lock(&probe.log).len();
@@ -1273,22 +1294,34 @@ async fn case_agent_cache(probe: &Probe<'_>) -> anyhow::Result<Outcome> {
         }
         last = lock(&probe.log).get(before).copied().unwrap_or_default();
         if hit_ratio(last) >= min {
+            let before = if earlier.is_empty() {
+                String::new()
+            } else {
+                format!(" (earlier turns: {})", earlier.join(", "))
+            };
             return Ok(Outcome::pass(format!(
                 "turn {attempt}, first request: {} of {} input tokens from cache (hit ratio \
-                 {:.2}, minimum {min:.2})",
+                 {:.2}, minimum {min:.2}){before}",
                 last.cached,
                 last.input,
                 hit_ratio(last)
             ))
             .ratio(hit_ratio(last)));
         }
+        earlier.push(format!(
+            "turn {attempt} {}/{} = {:.2}",
+            last.cached,
+            last.input,
+            hit_ratio(last)
+        ));
     }
     Ok(Outcome::fail(format!(
         "the engine's prompt prefix was not served from cache: turn 4's first request reported \
-         {} of {} input tokens cached (hit ratio {:.2}, minimum {min:.2})",
+         {} of {} input tokens cached (hit ratio {:.2}, minimum {min:.2}); {}",
         last.cached,
         last.input,
-        hit_ratio(last)
+        hit_ratio(last),
+        earlier.join(", ")
     ))
     .ratio(hit_ratio(last)))
 }
@@ -1620,6 +1653,7 @@ pub async fn run_matrix(
         generated_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         microclaw_version: env!("CARGO_PKG_VERSION").to_string(),
         cache_min_ratio: options.cache_min_ratio,
+        agent_cache_min_ratio: options.agent_cache_min_ratio,
         rows,
     }
 }
@@ -1660,10 +1694,11 @@ fn md_code(text: &str) -> String {
 pub fn render_markdown(report: &MatrixReport) -> String {
     let mut out = String::new();
     out.push_str(&format!(
-        "Generated {} by `microclaw canary providers` (MicroClaw {}). Prompt-cache cases pass at a hit ratio of at least {:.0}%.\n\n",
+        "Generated {} by `microclaw canary providers` (MicroClaw {}). `prompt_cache` passes at a hit ratio of at least {:.0}%, `agent_cache` at {:.0}%.\n\n",
         report.generated_at,
         report.microclaw_version,
-        report.cache_min_ratio * 100.0
+        report.cache_min_ratio * 100.0,
+        report.agent_cache_min_ratio * 100.0
     ));
     out.push_str("| Row | Model | Status |");
     for case in CaseId::ALL {
