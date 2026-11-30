@@ -4,22 +4,49 @@ use std::sync::Arc;
 use tracing::info;
 
 use crate::engine::internal::storage::db::Database;
-use crate::engine::internal::storage::db::Memory;
+use crate::engine::internal::storage::db::{Memory, MemoryScope};
 use crate::engine::memory_backend::MemoryBackend;
+use crate::engine::memory_service::current_memory_turn;
 use crate::protocol::llm_types::ToolDefinition;
 
 use super::{auth_context_from_input, authorize_chat_access, schema_object, Tool, ToolResult};
 
 // ── Search ────────────────────────────────────────────────────────────────────
 
+/// What the member being answered may see in `chat_id` (sender scoping in
+/// shared chats).
+fn caller_scope(db: &Database, chat_id: i64) -> MemoryScope {
+    current_memory_turn(db, chat_id).scope()
+}
+
+/// Refuse to touch another member's memory from a shared chat.
+fn check_owner(db: &Database, chat_id: i64, mem: &Memory) -> Result<(), String> {
+    if caller_scope(db, chat_id).allows(mem) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Permission denied: memory id={} belongs to another member of this chat",
+            mem.id
+        ))
+    }
+}
+
+fn scope_label(m: &Memory) -> String {
+    match (m.chat_id, m.sender.as_deref()) {
+        (None, _) => "global".into(),
+        (Some(_), Some(owner)) if !owner.trim().is_empty() => format!("about {}", owner.trim()),
+        _ => "chat".into(),
+    }
+}
+
 pub struct StructuredMemorySearchTool {
+    db: Arc<Database>,
     memory_backend: Arc<MemoryBackend>,
 }
 
 impl StructuredMemorySearchTool {
     pub fn new(db: Arc<Database>, memory_backend: Arc<MemoryBackend>) -> Self {
-        let _ = db;
-        Self { memory_backend }
+        Self { db, memory_backend }
     }
 
     fn filter_visible_memories(chat_id: i64, memories: Vec<Memory>) -> Vec<Memory> {
@@ -83,6 +110,7 @@ impl Tool for StructuredMemorySearchTool {
         info!(
             "structured_memory_search: query={query:?} chat_id={chat_id} limit={limit} include_archived={include_archived}"
         );
+        let scope = caller_scope(&self.db, chat_id);
 
         let result = if query.is_empty() {
             let mut memories = match self
@@ -102,11 +130,12 @@ impl Tool for StructuredMemorySearchTool {
             if !include_archived {
                 memories.retain(|m| !m.is_archived);
             }
+            memories.retain(|m| scope.allows(m));
             memories.truncate(limit);
             Ok(memories)
         } else {
             self.memory_backend
-                .search_memories_with_options(chat_id, &query, limit, include_archived, true)
+                .search_memories_scoped(chat_id, &query, limit, include_archived, true, &scope)
                 .await
         };
 
@@ -140,12 +169,13 @@ impl Tool for StructuredMemorySearchTool {
                 let lines: Vec<String> = memories
                     .iter()
                     .map(|m| {
-                        let scope = if m.chat_id.is_none() {
-                            "global"
-                        } else {
-                            "chat"
-                        };
-                        format!("[id={}] [{}] [{}] {}", m.id, m.category, scope, m.content)
+                        format!(
+                            "[id={}] [{}] [{}] {}",
+                            m.id,
+                            m.category,
+                            scope_label(m),
+                            m.content
+                        )
                     })
                     .collect();
                 ToolResult::success(lines.join("\n"))
@@ -158,13 +188,13 @@ impl Tool for StructuredMemorySearchTool {
 // ── Delete ────────────────────────────────────────────────────────────────────
 
 pub struct StructuredMemoryDeleteTool {
+    db: Arc<Database>,
     memory_backend: Arc<MemoryBackend>,
 }
 
 impl StructuredMemoryDeleteTool {
     pub fn new(db: Arc<Database>, memory_backend: Arc<MemoryBackend>) -> Self {
-        let _ = db;
-        Self { memory_backend }
+        Self { db, memory_backend }
     }
 }
 
@@ -212,6 +242,11 @@ impl Tool for StructuredMemoryDeleteTool {
                             "{e} (memory id={id}, owner_chat_id={mem_chat_id})"
                         ));
                     }
+                    if mem_chat_id == auth.caller_chat_id {
+                        if let Err(e) = check_owner(&self.db, mem_chat_id, &mem) {
+                            return ToolResult::error(e);
+                        }
+                    }
                 }
                 None => {
                     // Global memory — requires control chat
@@ -238,13 +273,13 @@ impl Tool for StructuredMemoryDeleteTool {
 // ── Update ────────────────────────────────────────────────────────────────────
 
 pub struct StructuredMemoryUpdateTool {
+    db: Arc<Database>,
     memory_backend: Arc<MemoryBackend>,
 }
 
 impl StructuredMemoryUpdateTool {
     pub fn new(db: Arc<Database>, memory_backend: Arc<MemoryBackend>) -> Self {
-        let _ = db;
-        Self { memory_backend }
+        Self { db, memory_backend }
     }
 }
 
@@ -307,6 +342,11 @@ impl Tool for StructuredMemoryUpdateTool {
                         return ToolResult::error(format!(
                             "{e} (memory id={id}, owner_chat_id={mem_chat_id})"
                         ));
+                    }
+                    if mem_chat_id == auth.caller_chat_id {
+                        if let Err(e) = check_owner(&self.db, mem_chat_id, &mem) {
+                            return ToolResult::error(e);
+                        }
                     }
                 }
                 None => {

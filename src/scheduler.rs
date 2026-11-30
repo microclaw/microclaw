@@ -17,7 +17,7 @@ const SCHEDULED_TASK_TIMEOUT_SECS: u64 = 600;
 
 use crate::agent_engine::AgentRequestContext;
 use crate::agent_engine::{process_with_agent, process_with_agent_with_experience_id};
-use crate::memory_service::apply_reflector_extractions;
+use crate::memory_service::{apply_reflector_extractions_attributed, ReflectorAttribution};
 use crate::runtime::AppState;
 use microclaw::engine::channel::{
     deliver_and_store_bot_message, deliver_and_store_bot_message_with_status, get_chat_routing,
@@ -2117,6 +2117,12 @@ async fn reflect_for_chat(state: &Arc<AppState>, chat_id: i64) {
         return;
     }
     let latest_message_ts = messages.last().map(|m| m.timestamp.clone());
+    // Who said what: in a shared chat each fact belongs to the person it is
+    // about, and is only recalled when that person is being answered.
+    let shared_chat = call_blocking(state.db.clone(), move |db| db.chat_is_shared(chat_id))
+        .await
+        .unwrap_or(false);
+    let attribution = ReflectorAttribution::from_messages(&messages, shared_chat);
 
     // 3. Format conversation for the LLM
     // Strip thinking tags from message content so they don't confuse the LLM's JSON output
@@ -2147,7 +2153,15 @@ async fn reflect_for_chat(state: &Arc<AppState>, chat_id: i64) {
     } else {
         let lines = existing
             .iter()
-            .map(|m| format!("  [id={}] [{}] {}", m.id, m.category, m.content))
+            .map(
+                |m| match m.sender.as_deref().filter(|s| !s.trim().is_empty()) {
+                    Some(owner) if attribution.shared => format!(
+                        "  [id={}] [{}] [about {}] {}",
+                        m.id, m.category, owner, m.content
+                    ),
+                    _ => format!("  [id={}] [{}] {}", m.id, m.category, m.content),
+                },
+            )
             .collect::<Vec<_>>()
             .join("\n");
         format!("\n\nExisting memories (use supersedes_id to replace stale ones):\n{lines}")
@@ -2162,7 +2176,21 @@ async fn reflect_for_chat(state: &Arc<AppState>, chat_id: i64) {
     let existing_user_model = channel
         .as_deref()
         .and_then(|ch| state.memory.read_chat_user_model(ch, chat_id));
-    let user_model_cap = state.config.user_model_max_chars;
+    // USER.md describes one person; a conversation between several people
+    // must not be folded into it.
+    let user_model_cap = if attribution.shared {
+        0
+    } else {
+        state.config.user_model_max_chars
+    };
+    let sender_block = if attribution.shared {
+        format!(
+            "\n\nSeveral people talk in this chat ({}). For every memory add \"sender\": the exact name shown in brackets of the person the fact is about (their preferences, attributes, plans), or \"shared\": true when it is about the group as a whole. Never attribute one person's facts to another. Only use supersedes_id for a memory about the same person.",
+            attribution.senders.join(", ")
+        )
+    } else {
+        String::new()
+    };
     let user_model_block = if user_model_cap == 0 {
         String::new()
     } else {
@@ -2180,7 +2208,7 @@ async fn reflect_for_chat(state: &Arc<AppState>, chat_id: i64) {
     let user_msg = Message {
         role: "user".into(),
         content: MessageContent::Text(format!(
-            "Extract memories from this conversation (chat_id={chat_id}):{existing_hint}{user_model_block}\n\nConversation:\n{conversation}"
+            "Extract memories from this conversation (chat_id={chat_id}):{existing_hint}{user_model_block}{sender_block}\n\nConversation:\n{conversation}"
         )),
     };
     // The reflector is background, quality-tolerant work, so allow a (typically
@@ -2247,7 +2275,11 @@ async fn reflect_for_chat(state: &Arc<AppState>, chat_id: i64) {
     // Persist any user_model the LLM proposed before the early-return path,
     // so a USER.md-only update isn't dropped on the floor when no new
     // memories or triples were extracted.
-    if let (Some(model), Some(ch)) = (proposed_user_model.as_ref(), channel.as_deref()) {
+    if let (Some(model), Some(ch), false) = (
+        proposed_user_model.as_ref(),
+        channel.as_deref(),
+        attribution.shared,
+    ) {
         persist_curated_user_model(
             state,
             chat_id,
@@ -2328,7 +2360,16 @@ async fn reflect_for_chat(state: &Arc<AppState>, chat_id: i64) {
         extracted
     };
 
-    let outcome = apply_reflector_extractions(state, chat_id, &existing, &extracted).await;
+    let outcome =
+        apply_reflector_extractions_attributed(state, chat_id, &existing, &extracted, &attribution)
+            .await;
+    let written_ids = outcome.memory_ids.clone();
+    if outcome.unattributed > 0 {
+        info!(
+            "Reflector: chat {chat_id} -> dropped {} personal fact(s) with no owner in a shared chat",
+            outcome.unattributed
+        );
+    }
     let inserted = outcome.inserted;
     let updated = outcome.updated;
     let skipped = outcome.skipped;
@@ -2416,7 +2457,7 @@ async fn reflect_for_chat(state: &Arc<AppState>, chat_id: i64) {
 
     let finished_at = Utc::now().to_rfc3339();
     let _ = call_blocking(state.db.clone(), move |db| {
-        db.log_reflector_run(
+        let run_id = db.log_reflector_run(
             chat_id,
             &started_at,
             &finished_at,
@@ -2427,8 +2468,10 @@ async fn reflect_for_chat(state: &Arc<AppState>, chat_id: i64) {
             dedup_method,
             true,
             None,
-        )
-        .map(|_| ())
+        )?;
+        // Name the run on every memory it wrote (`/memory why`).
+        db.set_memories_origin_detail(&written_ids, &format!("reflector run #{run_id}"))
+            .map(|_| ())
     })
     .await;
 }

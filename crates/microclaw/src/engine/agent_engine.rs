@@ -17,9 +17,9 @@ use crate::engine::internal::observability::traces::{
     kv, kv_int, new_span_id, new_trace_id, now_unix_nano, SpanData,
 };
 use crate::engine::internal::storage::db::{call_blocking, SessionSettings, StoredMessage};
-use crate::engine::memory_service::{
-    build_db_memory_context, maybe_handle_explicit_memory_command,
-};
+#[cfg(test)]
+use crate::engine::memory_service::build_db_memory_context;
+use crate::engine::memory_service::maybe_handle_explicit_memory_command;
 use crate::engine::run_control;
 use crate::engine::runtime::AppState;
 use crate::engine::tools::ToolAuthContext;
@@ -1858,22 +1858,28 @@ async fn process_with_agent_logic(
     };
 
     // Build system prompt
-    let file_memory = state
-        .memory
-        .build_memory_context(context.caller_channel, chat_id);
-    let db_memory = build_db_memory_context(
+    // Memory recall answers one person: in a shared chat only their own and
+    // chat-wide memories are recalled (see memory_service::MemoryTurn).
+    let memory_turn = crate::engine::memory_service::begin_memory_turn(
+        &state.db,
+        chat_id,
+        context.chat_type,
+        override_prompt.is_none(),
+    )
+    .await;
+    let file_memory = state.memory.build_memory_context_for(
+        context.caller_channel,
+        chat_id,
+        memory_turn.person_filter(),
+    );
+    let db_memory = crate::engine::memory_service::build_db_memory_context_for_turn(
         &state.memory_backend,
         &state.db,
         state.embedding.as_ref(),
         chat_id,
         &query,
-        state.config.memory_token_budget,
-        state.config.memory_l0_identity_pct,
-        state.config.memory_l1_essential_pct,
-        state.config.memory_recency_half_life_days,
-        state.config.memory_graph_recall_enabled,
-        state.config.memory_graph_max_hops,
-        state.config.memory_graph_max_triples,
+        &crate::engine::memory_service::MemoryRecallBudget::from_config(&state.config),
+        &memory_turn,
     )
     .await;
     // Identity/Essential are stable for a chat and stay in the cached prefix;
@@ -4801,6 +4807,20 @@ pub async fn compact_conversation(
             }
         }
     }
+
+    // Keep an inspectable record of what was summarized (memory transparency).
+    crate::engine::memory_service::record_compaction(
+        &state.db,
+        caller_channel,
+        chat_id,
+        old_messages,
+        recent_messages.len(),
+        &summary,
+        method,
+        tokens_before,
+        cw::estimate_messages_tokens(&compacted),
+    )
+    .await;
 
     finish(compacted, method)
 }
