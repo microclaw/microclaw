@@ -24,7 +24,7 @@ Supported channels: Telegram, Discord, Slack, Feishu/Lark, IRC.
 | `/skills` | List all currently available skills discovered by runtime. |
 | `/rewind` | List the most recent filesystem checkpoints for the current chat (newest first). Requires `checkpoints_enabled: true`. |
 | `/rewind <commit>` | Restore the chat's working directory to the given checkpoint hash. Hash must be 4–64 hex chars. |
-| `/reload-skills` | Reload skills from disk and return the reloaded count. |
+| `/reload-skills` | Re-check installed skills (ClawHub integrity) and report how many are available. Skills are read from disk on every turn, so edits apply without it. |
 | `/archive` | Archive current in-memory session as a markdown conversation file. |
 | `/usage` | Show usage and memory observability summary for current chat. |
 | `/status` | Show current provider/model (effective for this bot account) and current-chat status summary. |

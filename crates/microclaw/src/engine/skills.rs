@@ -35,6 +35,9 @@ pub struct SkillAvailability {
     pub meta: SkillMetadata,
     pub available: bool,
     pub reason: Option<String>,
+    /// The skill's SKILL.md could not be parsed; `meta` holds only the
+    /// directory name (as `name`) and path, `reason` says what is wrong.
+    pub invalid: bool,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -139,8 +142,10 @@ pub struct SkillManager {
     extra_dirs: Vec<PathBuf>,
 }
 
-const MAX_SKILLS_CATALOG_ITEMS: usize = 40;
+const MAX_SKILLS_CATALOG_ITEMS: usize = 64;
 const MAX_SKILL_DESCRIPTION_CHARS: usize = 120;
+/// Description length per skill once the catalog is in compact mode.
+const COMPACT_SKILL_DESCRIPTION_CHARS: usize = 80;
 const COMPACT_SKILLS_MODE_THRESHOLD: usize = 20;
 const SKILLS_STATE_FILENAME: &str = "skills_state.json";
 
@@ -326,6 +331,7 @@ impl SkillManager {
             paths.extend(found.into_iter().map(|p| (p, primary)));
         }
 
+        let mut invalid = Vec::new();
         for (path, primary) in paths {
             if !path.is_dir() {
                 continue;
@@ -334,49 +340,62 @@ impl SkillManager {
             if !skill_md.exists() {
                 continue;
             }
-            if let Ok(content) = std::fs::read_to_string(&skill_md) {
-                if let Some((meta, _body)) = parse_skill_md(&content, &path) {
-                    if !seen.insert(meta.name.clone()) {
-                        continue;
-                    }
-                    warn_once_if_legacy_name(&meta.name);
-                    if matches!(state.get(&meta.name), Some(false)) {
-                        statuses.push(SkillAvailability {
-                            meta,
-                            available: false,
-                            reason: Some("Skill is disabled for this runtime.".to_string()),
-                        });
-                        continue;
-                    }
-                    // The lockfile is keyed by install slug == directory
-                    // name, which may differ from the frontmatter name.
-                    let dir_slug = path
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or_default();
-                    if let Some(reason) = clawhub_blocked.get(dir_slug).filter(|_| primary) {
-                        statuses.push(SkillAvailability {
-                            meta,
-                            available: false,
-                            reason: Some(reason.clone()),
-                        });
-                        continue;
-                    }
-                    match self.skill_is_available(&meta) {
-                        Ok(()) => statuses.push(SkillAvailability {
-                            meta,
-                            available: true,
-                            reason: None,
-                        }),
-                        Err(reason) => statuses.push(SkillAvailability {
-                            meta,
-                            available: false,
-                            reason: Some(reason),
-                        }),
-                    };
+            let parsed = std::fs::read_to_string(&skill_md)
+                .map_err(|e| format!("cannot read SKILL.md: {e}"))
+                .and_then(|content| parse_skill_md_checked(&content, &path));
+            let meta = match parsed {
+                Ok((meta, _body)) => meta,
+                Err(reason) => {
+                    warn_once_invalid_skill(&skill_md, &reason);
+                    invalid.push(invalid_skill_status(&path, reason));
+                    continue;
                 }
+            };
+            if !seen.insert(meta.name.clone()) {
+                continue;
             }
+            warn_once_if_legacy_name(&meta.name);
+            if matches!(state.get(&meta.name), Some(false)) {
+                statuses.push(SkillAvailability {
+                    meta,
+                    available: false,
+                    reason: Some("Skill is disabled for this runtime.".to_string()),
+                    invalid: false,
+                });
+                continue;
+            }
+            // The lockfile is keyed by install slug == directory
+            // name, which may differ from the frontmatter name.
+            let dir_slug = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            if let Some(reason) = clawhub_blocked.get(dir_slug).filter(|_| primary) {
+                statuses.push(SkillAvailability {
+                    meta,
+                    available: false,
+                    reason: Some(reason.clone()),
+                    invalid: false,
+                });
+                continue;
+            }
+            let (available, reason) = match self.skill_is_available(&meta) {
+                Ok(()) => (true, None),
+                Err(reason) => (false, Some(reason)),
+            };
+            statuses.push(SkillAvailability {
+                meta,
+                available,
+                reason,
+                invalid: false,
+            });
         }
+        // A broken directory never hides a valid skill of the same name.
+        statuses.extend(
+            invalid
+                .into_iter()
+                .filter(|status: &SkillAvailability| seen.insert(status.meta.name.clone())),
+        );
 
         statuses.sort_by(|a, b| a.meta.name.cmp(&b.meta.name));
         statuses
@@ -485,25 +504,22 @@ impl SkillManager {
             .take(MAX_SKILLS_CATALOG_ITEMS)
             .collect::<Vec<_>>();
         let compact_mode = total_count > COMPACT_SKILLS_MODE_THRESHOLD || omitted > 0;
+        let desc_chars = if compact_mode {
+            COMPACT_SKILL_DESCRIPTION_CHARS
+        } else {
+            MAX_SKILL_DESCRIPTION_CHARS
+        };
 
         let mut catalog = String::from("<available_skills>\n");
         for skill in &visible {
-            if compact_mode {
-                catalog.push_str(&format!("- {}\n", skill.name));
-            } else {
-                let desc = truncate_chars(&skill.description, MAX_SKILL_DESCRIPTION_CHARS);
-                catalog.push_str(&format!("- {}: {}\n", skill.name, desc));
-            }
+            push_catalog_line(&mut catalog, skill, desc_chars);
         }
         if compact_mode {
-            catalog.push_str("- (compact mode: use activate_skill to load full instructions)\n");
+            catalog.push_str(
+                "- (descriptions shortened: use activate_skill to load full instructions)\n",
+            );
         }
-        if omitted > 0 {
-            catalog.push_str(&format!(
-                "- ... ({} additional skills omitted for prompt budget)\n",
-                omitted
-            ));
-        }
+        push_omitted_line(&mut catalog, omitted);
         catalog.push_str("</available_skills>");
         catalog
     }
@@ -621,15 +637,15 @@ impl SkillManager {
             cold.sort_by_key(|s| s.name.to_ascii_lowercase());
             let total_cold = cold.len();
             let omitted = total_cold.saturating_sub(MAX_SKILLS_CATALOG_ITEMS);
-            for skill in cold.into_iter().take(MAX_SKILLS_CATALOG_ITEMS) {
-                let desc = truncate_chars(&skill.description, MAX_SKILL_DESCRIPTION_CHARS);
-                out.push_str(&format!("- {}: {}\n", skill.name, desc));
+            let desc_chars = if total_cold > COMPACT_SKILLS_MODE_THRESHOLD {
+                COMPACT_SKILL_DESCRIPTION_CHARS
+            } else {
+                MAX_SKILL_DESCRIPTION_CHARS
+            };
+            for skill in cold.iter().take(MAX_SKILLS_CATALOG_ITEMS) {
+                push_catalog_line(&mut out, skill, desc_chars);
             }
-            if omitted > 0 {
-                out.push_str(&format!(
-                    "- ... ({omitted} additional skills omitted for prompt budget)\n"
-                ));
-            }
+            push_omitted_line(&mut out, omitted);
         }
         out.push_str("</available_skills>");
         out
@@ -676,17 +692,40 @@ impl SkillManager {
 
     /// Build a user-facing formatted list of available skills.
     pub fn list_skills_formatted(&self) -> String {
-        let skills = self.discover_skills();
-        if skills.is_empty() {
+        let statuses = self.discover_skills_with_status(true);
+        let skills: Vec<&SkillMetadata> = statuses
+            .iter()
+            .filter(|s| s.available)
+            .map(|s| &s.meta)
+            .collect();
+        let invalid: Vec<&SkillAvailability> = statuses.iter().filter(|s| s.invalid).collect();
+        if skills.is_empty() && invalid.is_empty() {
             return "No skills available on this platform/runtime.".into();
         }
-        let mut output = format!("Available skills ({}):\n\n", skills.len());
+        let mut output = if skills.is_empty() {
+            "No skills available on this platform/runtime.\n".to_string()
+        } else {
+            format!("Available skills ({}):\n\n", skills.len())
+        };
         for skill in &skills {
             output.push_str(&format!(
                 "• {} — {} [{}]\n",
                 skill.name, skill.description, skill.source
             ));
             append_agentskills_metadata(&mut output, skill);
+        }
+        if !invalid.is_empty() {
+            output.push_str(&format!(
+                "\nSkills that failed to load ({}):\n\n",
+                invalid.len()
+            ));
+            for skill in invalid {
+                output.push_str(&format!(
+                    "• {} — {}\n",
+                    skill.meta.name,
+                    skill.reason.as_deref().unwrap_or_default()
+                ));
+            }
         }
         output
     }
@@ -908,6 +947,29 @@ fn render_hot_skill_body(meta: &SkillMetadata) -> String {
     out
 }
 
+/// One `- name: description` catalog line, the description folded onto a
+/// single line and clipped to `max_chars`.
+fn push_catalog_line(out: &mut String, skill: &SkillMetadata, max_chars: usize) {
+    let desc = skill.description.split_whitespace().collect::<Vec<_>>();
+    if desc.is_empty() {
+        out.push_str(&format!("- {}\n", skill.name));
+    } else {
+        let desc = truncate_chars(&desc.join(" "), max_chars);
+        out.push_str(&format!("- {}: {}\n", skill.name, desc));
+    }
+}
+
+/// The line that says how many skills the catalog cap left out, so the
+/// model knows the list is incomplete and how to reach the rest.
+fn push_omitted_line(out: &mut String, omitted: usize) {
+    if omitted > 0 {
+        out.push_str(&format!(
+            "- (+{omitted} more skills not listed: call activate_skill with a skill name, \
+             or ask the user to run /skills for the full list)\n"
+        ));
+    }
+}
+
 fn truncate_chars(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         return s.to_string();
@@ -972,19 +1034,30 @@ pub(crate) fn parse_skill_md(
     content: &str,
     dir_path: &std::path::Path,
 ) -> Option<(SkillMetadata, String)> {
+    parse_skill_md_checked(content, dir_path).ok()
+}
+
+/// [`parse_skill_md`] with the reason a file is rejected.
+fn parse_skill_md_checked(
+    content: &str,
+    dir_path: &std::path::Path,
+) -> Result<(SkillMetadata, String), String> {
+    const NO_FRONTMATTER: &str =
+        "no YAML frontmatter (the file must start with a `---` line, then `name:` and `description:`, then `---`)";
     let trimmed = content.trim_start_matches('\u{feff}');
 
     // Try normalizing single-line frontmatter if standard format not found
     let normalized;
     let input = if !trimmed.starts_with("---\n") && !trimmed.starts_with("---\r\n") {
-        normalized = normalize_single_line_frontmatter(trimmed)?;
+        normalized =
+            normalize_single_line_frontmatter(trimmed).ok_or_else(|| NO_FRONTMATTER.to_string())?;
         &normalized
     } else {
         trimmed
     };
 
     let mut lines = input.lines();
-    let _ = lines.next()?; // opening ---
+    let _ = lines.next().ok_or_else(|| NO_FRONTMATTER.to_string())?; // opening ---
 
     let mut yaml_block = String::new();
     let mut consumed = 0usize;
@@ -998,13 +1071,14 @@ pub(crate) fn parse_skill_md(
     }
 
     if yaml_block.trim().is_empty() {
-        return None;
+        return Err("the YAML frontmatter is empty".to_string());
     }
 
-    let fm: SkillFrontmatter = serde_yaml::from_str(&yaml_block).ok()?;
-    let name = fm.name?.trim().to_string();
+    let fm: SkillFrontmatter =
+        serde_yaml::from_str(&yaml_block).map_err(|e| format!("invalid YAML frontmatter: {e}"))?;
+    let name = fm.name.unwrap_or_default().trim().to_string();
     if name.is_empty() {
-        return None;
+        return Err("the frontmatter has no `name:`".to_string());
     }
 
     let (compat_os, compat_deps, compatibility_str) = match fm.compatibility {
@@ -1054,7 +1128,7 @@ pub(crate) fn parse_skill_md(
         .trim()
         .to_string();
 
-    Some((
+    Ok((
         SkillMetadata {
             name,
             description: fm.description,
@@ -1090,6 +1164,51 @@ pub(crate) fn parse_skill_md(
         },
         body,
     ))
+}
+
+/// The status of a skill directory whose SKILL.md could not be parsed:
+/// named after the directory, unavailable, with the parse error as reason.
+fn invalid_skill_status(dir: &Path, reason: String) -> SkillAvailability {
+    let name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    SkillAvailability {
+        meta: SkillMetadata {
+            name,
+            description: String::new(),
+            dir_path: dir.to_path_buf(),
+            platforms: Vec::new(),
+            deps: Vec::new(),
+            source: "local".to_string(),
+            version: None,
+            updated_at: None,
+            env_file: None,
+            license: None,
+            compatibility: None,
+            allowed_tools: None,
+        },
+        available: false,
+        reason: Some(format!("SKILL.md could not be parsed: {reason}")),
+        invalid: true,
+    }
+}
+
+/// Warn once per process about a SKILL.md that cannot be parsed (skills
+/// are re-discovered every turn, so an unconditional warning would repeat).
+fn warn_once_invalid_skill(path: &Path, reason: &str) {
+    static SEEN: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    let seen = SEEN.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+    let mut guard = match seen.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if guard.insert(format!("{}\n{reason}", path.display())) {
+        tracing::warn!(
+            "Skipping skill {}: SKILL.md could not be parsed: {reason}",
+            path.display()
+        );
+    }
 }
 
 /// Warn once per process per non-spec-compliant skill name. Legacy skills
@@ -1764,12 +1883,43 @@ ok
         }
         let sm = SkillManager::from_skills_dir(dir.to_str().unwrap());
         let catalog = sm.build_skills_catalog();
-        assert!(catalog.contains("additional skills omitted for prompt budget"));
+        assert!(
+            catalog.contains("- (+1 more skills not listed: call activate_skill"),
+            "{catalog}"
+        );
         let rendered_items = catalog
             .lines()
             .filter(|line| line.starts_with("- skill-"))
             .count();
         assert_eq!(rendered_items, MAX_SKILLS_CATALOG_ITEMS);
+        // Compact mode still carries a description per skill.
+        assert!(catalog.contains("- skill-00: test skill 0\n"));
+        assert_eq!(catalog, sm.build_skills_catalog(), "catalog must be stable");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn catalog_fits_a_typical_install_without_dropping_skills() {
+        // 42 skills (what a macOS host with the Apple tools gets) must all
+        // be listed, each with a description clipped for compact mode.
+        let dir = std::env::temp_dir().join(format!("mc_skills_42_{}", uuid::Uuid::new_v4()));
+        let long = format!("Does things. {}", "word ".repeat(40));
+        for idx in 0..42 {
+            write_skill(&dir, &format!("skill-{idx:02}"), &long, "body");
+        }
+        let sm = SkillManager::from_skills_dir(dir.to_str().unwrap());
+        let catalog = sm.build_skills_catalog();
+        let lines: Vec<&str> = catalog
+            .lines()
+            .filter(|line| line.starts_with("- skill-"))
+            .collect();
+        assert_eq!(lines.len(), 42);
+        assert!(!catalog.contains("more skills not listed"));
+        for line in lines {
+            let (_, desc) = line.split_once(": ").expect("description present");
+            assert!(desc.starts_with("Does things."));
+            assert_eq!(desc.chars().count(), COMPACT_SKILL_DESCRIPTION_CHARS + 3);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1787,7 +1937,8 @@ ok
             std::fs::write(
                 skill_dir.join("SKILL.md"),
                 format!(
-                    "---\nname: {name}\ndescription: this description should not appear in compact mode\n---\nbody\n"
+                    "---\nname: {name}\ndescription: short start {}\n---\nbody\n",
+                    "tail ".repeat(30)
                 ),
             )
             .unwrap();
@@ -1795,8 +1946,9 @@ ok
 
         let sm = SkillManager::from_skills_dir(dir.to_str().unwrap());
         let catalog = sm.build_skills_catalog();
-        assert!(catalog.contains("compact mode: use activate_skill"));
-        assert!(!catalog.contains(": this description should not appear"));
+        assert!(catalog.contains("descriptions shortened: use activate_skill"));
+        assert!(catalog.contains("- compact-skill-00: short start tail"));
+        assert!(!catalog.contains(&"tail ".repeat(20)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1839,6 +1991,69 @@ nope
         assert!(text.contains("available"));
         assert!(text.contains("Unavailable skills (1)"));
         assert!(text.contains("definitely_missing_dep_123456"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unparseable_skill_is_listed_as_unavailable_with_the_reason() {
+        let dir = std::env::temp_dir().join(format!("mc_skills_invalid_{}", uuid::Uuid::new_v4()));
+        write_skill(&dir, "good", "Good skill", "ok");
+        let no_fm = dir.join("no-frontmatter");
+        std::fs::create_dir_all(&no_fm).unwrap();
+        std::fs::write(no_fm.join("SKILL.md"), "# Just a heading\n").unwrap();
+        let bad_yaml = dir.join("bad-yaml");
+        std::fs::create_dir_all(&bad_yaml).unwrap();
+        std::fs::write(
+            bad_yaml.join("SKILL.md"),
+            "---\nname: bad-yaml\ndescription: [unclosed\n---\nbody\n",
+        )
+        .unwrap();
+        let no_name = dir.join("no-name");
+        std::fs::create_dir_all(&no_name).unwrap();
+        std::fs::write(no_name.join("SKILL.md"), "---\ndescription: x\n---\nbody\n").unwrap();
+
+        let sm = SkillManager::from_skills_dir(dir.to_str().unwrap());
+        // Only the valid skill reaches the catalog.
+        let available: Vec<String> = sm.discover_skills().into_iter().map(|s| s.name).collect();
+        assert_eq!(available, vec!["good"]);
+        assert!(!sm.build_skills_catalog().contains("bad-yaml"));
+
+        let all = sm.list_skills_formatted_all();
+        assert!(all.contains("Unavailable skills (3)"), "{all}");
+        assert!(
+            all.contains("• no-frontmatter — SKILL.md could not be parsed: no YAML frontmatter")
+        );
+        assert!(all.contains("• bad-yaml — SKILL.md could not be parsed: invalid YAML frontmatter"));
+        assert!(all
+            .contains("• no-name — SKILL.md could not be parsed: the frontmatter has no `name:`"));
+
+        let chat = sm.list_skills_formatted();
+        assert!(chat.contains("Available skills (1)"), "{chat}");
+        assert!(chat.contains("Skills that failed to load (3)"), "{chat}");
+        assert!(chat.contains("• bad-yaml — SKILL.md could not be parsed"));
+
+        let err = sm.load_skill_checked("no-name").unwrap_err();
+        assert!(err.contains("could not be parsed"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn broken_skill_dir_does_not_hide_a_valid_skill_of_the_same_name() {
+        let dir = std::env::temp_dir().join(format!("mc_skills_shadow_{}", uuid::Uuid::new_v4()));
+        let broken = dir.join("demo");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::write(broken.join("SKILL.md"), "no frontmatter").unwrap();
+        write_skill(&dir, "other-dir", "", "body");
+        std::fs::write(
+            dir.join("other-dir").join("SKILL.md"),
+            "---\nname: demo\ndescription: valid demo\n---\nbody\n",
+        )
+        .unwrap();
+        let sm = SkillManager::from_skills_dir(dir.to_str().unwrap());
+        let statuses = sm.discover_skills_with_status(true);
+        assert_eq!(statuses.len(), 1);
+        assert!(statuses[0].available && !statuses[0].invalid);
+        assert!(sm.load_skill_checked("demo").is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -72,7 +72,7 @@ pub fn build_help_response() -> String {
         "",
         "Skills",
         "  /skills              List available skills",
-        "  /reload-skills       Reload skills from disk",
+        "  /reload-skills       Re-check installed skills (ClawHub integrity)",
         "  /learn               Distill this session into a reusable skill (control chats)",
         "",
         "Memory & usage",
@@ -652,8 +652,13 @@ pub async fn handle_chat_command(
     }
 
     if trimmed == "/reload-skills" {
+        // Skills are discovered from disk on every turn; the only cached
+        // state is the ClawHub integrity verdicts, which `reload` clears.
         let count = state.skills.reload().len();
-        return Some(format!("Reloaded {count} skills from disk."));
+        return Some(format!(
+            "Skills are read from disk on every turn, so changes already apply. \
+             Re-checked ClawHub integrity; {count} skills available (see /skills)."
+        ));
     }
 
     if trimmed == "/learn" {
