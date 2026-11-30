@@ -720,3 +720,38 @@ async fn the_remember_shortcut_answers_in_english_for_latin_text() {
     assert!(reply.starts_with("Noted. Saved memory #"), "{reply}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A new row starts chat-wide and is given its owner afterwards. If that
+/// second step fails, the member's memory must not stay readable by everyone.
+#[tokio::test]
+async fn a_memory_whose_owner_cannot_be_recorded_is_archived_not_shared() {
+    let dir = std::env::temp_dir().join(format!("mc_p3_{}", uuid::Uuid::new_v4()));
+    let state = state_with(&dir, RecordingLlm::default());
+    let id = remember(&state.db, CHAT, None, ALICE_SECRET, "PROFILE");
+    // Simulate a failing owner write.
+    state
+        .db
+        .lock_conn()
+        .execute_batch("ALTER TABLE memories DROP COLUMN sender_name")
+        .unwrap();
+    let provenance = MemoryProvenance {
+        sender: Some("webhook:alice".into()),
+        ..Default::default()
+    };
+    assert!(state
+        .memory_backend
+        .annotate_memory(id, &provenance, true)
+        .await
+        .is_err());
+    state
+        .db
+        .lock_conn()
+        .execute_batch("ALTER TABLE memories ADD COLUMN sender_name TEXT")
+        .unwrap();
+    let row = state.db.get_memory_by_id(id).unwrap().unwrap();
+    assert!(
+        row.is_archived,
+        "an unowned private memory must not stay live"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

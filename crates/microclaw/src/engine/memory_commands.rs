@@ -124,7 +124,7 @@ pub async fn handle_memory_command(
     };
     let reply = run(state, &caller, args).await.unwrap_or_else(|e| {
         tracing::warn!("/memory failed in chat {chat_id}: {e}");
-        format!("Memory lookup failed: {e}")
+        "Memory lookup failed; the details are in the server log.".to_string()
     });
     clip(&reply, MAX_REPLY_CHARS)
 }

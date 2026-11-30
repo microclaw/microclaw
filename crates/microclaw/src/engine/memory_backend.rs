@@ -461,9 +461,22 @@ impl MemoryBackend {
         provenance: &MemoryProvenance,
         set_sender: bool,
     ) -> Result<bool, MicroClawError> {
-        self.provider
+        let result = self
+            .provider
             .annotate_memory(id, provenance, set_sender)
-            .await
+            .await;
+        // A new row is inserted chat-wide and then given its owner here. If
+        // that fails, a member's private memory would be recalled for every
+        // member of a shared chat, so fail closed: archive the row.
+        let owned = provenance
+            .sender
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        if let (Err(e), true, true) = (&result, set_sender, owned) {
+            tracing::warn!("could not record the owner of memory #{id} ({e}); archiving it");
+            let _ = self.provider.archive_memory(id).await;
+        }
+        result
     }
 }
 
