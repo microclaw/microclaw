@@ -76,7 +76,7 @@ microclaw start
 
 然后打开 [http://127.0.0.1:10961](http://127.0.0.1:10961)。
 
-最新发布版本为 **v1.0.0**（[版本下载](https://github.com/microclaw/microclaw/releases/tag/v1.0.0)），这是第一个稳定版本，也是一次有意的不兼容升级：同一套 Agent Engine 上只有两个产品，Server 与 Rust 库；Rust 库合并为 crates.io 上的一个 crate [`microclaw`](https://crates.io/crates/microclaw) 1.0.0。HTTP API 统一到 `/api/v1`，所有渠道走同一条入站管线并新增通用 webhook 渠道，`microclaw upgrade` 支持 `--dry-run` / `--migrate` / `--rollback` 与自动备份，每次定时任务运行都有状态和失败通知，Web 控制台为手机重做，并移除了 MicroClaw Code。从 0.31 升级：先运行 `microclaw upgrade --dry-run`，再按[升级指南](https://microclaw.org/docs/upgrade-1.0)操作。详情见[更新日志](CHANGELOG.md)。
+最新发布版本为 **v1.1.0**（[版本下载](https://github.com/microclaw/microclaw/releases/tag/v1.1.0)）：让常驻 agent 更聪明、更省、共享更安全。跨轮提示缓存保持稳定（DeepSeek 上约 95% 的输入命中缓存，回放评测费用降低 25–40%）；记忆可以用 `/memory` 和 Web 控制台查看来源、修改、删除；群聊里的记忆只属于它说的那个人；可选的用量脚注和按 token 或费用的预算；operator 名单让共享 bot 里的其他人用不了 shell 和写文件；每次工具调用都有审计记录。Rust 库为 [`microclaw`](https://crates.io/crates/microclaw) 1.1.0。从 0.31 升级请看[升级指南](https://microclaw.org/docs/upgrade-1.0)。详情见[更新日志](CHANGELOG.md)。
 
 Homebrew、Docker、源码构建、Linux 兼容性、升级和常驻服务安装请查看[快速上手指南](docs/getting-started.md)。
 
@@ -124,7 +124,7 @@ Web 控制台或具体渠道适配器。
 
 ```toml
 [dependencies]
-microclaw = { version = "1.0.0" }
+microclaw = { version = "1.1.0" }
 ```
 
 ```rust

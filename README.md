@@ -76,7 +76,7 @@ microclaw start
 
 Then open [http://127.0.0.1:10961](http://127.0.0.1:10961).
 
-The latest release is **v1.0.0** ([downloads](https://github.com/microclaw/microclaw/releases/tag/v1.0.0)), the first stable release and a deliberate break from 0.31: two products on one Agent Engine, the Server and the Rust library, which is now one crate on crates.io, [`microclaw`](https://crates.io/crates/microclaw) 1.0.0. It moves the HTTP API under `/api/v1`, routes every channel through one inbound pipeline with a generic webhook channel, adds `microclaw upgrade --dry-run` / `--migrate` / `--rollback` with automatic backups, reports every scheduled run and its failures, rebuilds the Web console for phones, and removes MicroClaw Code. Upgrading from 0.31: run `microclaw upgrade --dry-run` and follow the [upgrade guide](https://microclaw.org/docs/upgrade-1.0). See the [changelog](CHANGELOG.md).
+The latest release is **v1.1.0** ([downloads](https://github.com/microclaw/microclaw/releases/tag/v1.1.0)). It makes the always-on agent smarter, cheaper and safer to share: a stable cross-turn prompt cache (about 95% of input from cache on DeepSeek, 25–40% lower cost on the replay suite), memories you can inspect, fix and forget with `/memory` and in the Web console, memories that belong to the person they are about in group chats, an optional usage footer and token or cost budgets, operator lists that keep shell and file tools away from everyone else in a shared bot, and an audit trail of every tool call. The Rust library is [`microclaw`](https://crates.io/crates/microclaw) 1.1.0. Coming from 0.31, read the [upgrade guide](https://microclaw.org/docs/upgrade-1.0). See the [changelog](CHANGELOG.md).
 
 For Homebrew, Docker, source builds, Linux compatibility, upgrades, and service installation, see the [getting-started guide](docs/getting-started.md).
 
@@ -124,7 +124,7 @@ and Local Worker support without pulling in the Server, Web console, or concrete
 
 ```toml
 [dependencies]
-microclaw = { version = "1.0.0" }
+microclaw = { version = "1.1.0" }
 ```
 
 ```rust

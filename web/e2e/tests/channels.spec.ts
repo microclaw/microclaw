@@ -3,7 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Page } from '@playwright/test'
 import { test, expect } from '../fixtures/test'
-import { apiPath, expectNoHorizontalOverflow, openPage, signIn } from '../fixtures/console'
+import { apiPath, expectNoHorizontalOverflow, openPage, signIn, skipPasswordPrompt } from '../fixtures/console'
 
 const CONFIG = apiPath('/config')
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
@@ -20,7 +20,7 @@ async function save(page: Page): Promise<Record<string, any>> {
 
 async function reloadChannels(page: Page) {
   await page.reload()
-  await page.getByRole('button', { name: 'Skip for now' }).click()
+  await skipPasswordPrompt(page)
   await expect(page.getByTestId('channels-card')).toBeVisible()
 }
 
@@ -73,7 +73,7 @@ test('changes a channel field and saves it to the config file', async ({ page, m
   // running Server keeps its port until it is restarted.
   expect(readFileSync(microclaw.configPath, 'utf8')).toMatch(/^web_port: 18999$/m)
   await page.reload()
-  await page.getByRole('button', { name: 'Skip for now' }).click()
+  await skipPasswordPrompt(page)
   await page.getByTestId('channel-web').locator('summary').click()
   await expect(page.getByTestId('channel-web').getByLabel('web_port')).toHaveValue('18999')
   expect(errors.pageErrors).toEqual([])

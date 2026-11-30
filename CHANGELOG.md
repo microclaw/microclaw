@@ -4,7 +4,11 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
-## Unreleased (1.1.0)
+## 1.1.0 - 2026-11-30
+
+Smarter, cheaper and visible, safer to share. No breaking change: the
+library API, `/api/v1` and the config format only grew. Upgrading from
+1.0.0 migrates the database to schema v47 after an automatic backup.
 
 ### Added
 

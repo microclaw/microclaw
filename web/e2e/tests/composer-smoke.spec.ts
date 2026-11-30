@@ -1,5 +1,5 @@
 import { test, expect } from '../fixtures/test'
-import { COMPOSER_PLACEHOLDER, apiPath, signIn } from '../fixtures/console'
+import { COMPOSER_PLACEHOLDER, apiPath, signIn, skipPasswordPrompt } from '../fixtures/console'
 import type { Page } from '@playwright/test'
 
 // Regression guard for issue #517: a dependency drift made the composer throw
@@ -91,8 +91,8 @@ test('composer still works after reloading with rendered history', async ({ page
   await expect(page.getByTestId('session-title')).toHaveText(sessionKey)
   await expect(page.getByTestId('message-user').filter({ hasText: 'first message' }).first()).toBeVisible()
 
-  // The default-password prompt comes back on every load until it is changed.
-  await page.getByRole('button', { name: 'Skip for now' }).click()
+  // Skipping the default-password prompt is remembered in this browser.
+  await skipPasswordPrompt(page)
   await typeIntoComposer(page, 'second message')
   expect(errors.pageErrors, 'page errors after reload + typing').toEqual([])
   expect(errors.consoleErrors, 'console errors after reload + typing').toEqual([])
