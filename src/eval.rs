@@ -24,6 +24,7 @@
 pub mod compaction;
 pub mod dream;
 pub mod harness;
+pub mod persona;
 pub mod proactive;
 pub mod replay;
 
@@ -396,6 +397,7 @@ pub enum Suite {
     Compaction,
     Dream,
     Proactive,
+    Persona,
 }
 
 impl Suite {
@@ -405,6 +407,7 @@ impl Suite {
             "compaction" => Some(Suite::Compaction),
             "dream" => Some(Suite::Dream),
             "proactive" => Some(Suite::Proactive),
+            "persona" => Some(Suite::Persona),
             _ => None,
         }
     }
@@ -415,6 +418,7 @@ impl Suite {
             Suite::Compaction => "compaction",
             Suite::Dream => "dream",
             Suite::Proactive => "proactive",
+            Suite::Persona => "persona",
         }
     }
 }
@@ -523,6 +527,16 @@ pub async fn run_suite(
                     eprintln!("[eval proactive] {}", case.id);
                     cases.push(proactive::run_case(&case, model, price).await);
                 }
+            }
+        }
+        Suite::Persona => {
+            let all: Vec<_> = persona::builtin_cases()?
+                .into_iter()
+                .filter(|c| wanted(options, &c.id))
+                .collect();
+            if !all.is_empty() {
+                eprintln!("[eval persona] {} conversations", all.len());
+                cases.push(persona::run_suite_case(&all, model, price).await);
             }
         }
     }
@@ -860,13 +874,13 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn offline_inner_life_suites_pass() {
+    async fn offline_inner_life_and_persona_suites_pass() {
         let options = SuiteOptions {
             offline: true,
             ..SuiteOptions::default()
         };
         let model = model_under_test(&options, &|_| None).unwrap();
-        for suite in [Suite::Dream, Suite::Proactive] {
+        for suite in [Suite::Dream, Suite::Proactive, Suite::Persona] {
             let report = run_suite(suite, &model, &options).await.unwrap();
             assert!(!report.cases.is_empty(), "{}", suite.id());
             for case in &report.cases {
@@ -880,7 +894,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(Suite::parse("dream"), Some(Suite::Dream));
+        assert_eq!(Suite::parse("persona"), Some(Suite::Persona));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

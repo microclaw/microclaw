@@ -4,6 +4,22 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## 1.2.3 - 2026-12-01
+
+Measures the persona: long conversations, flattery, questions about the
+bot itself, and a blind comparison against the plain prompt, all judged by
+a model. The live runs led to two small safety fixes. No schema change; the
+SDK API, `/api/v1` and the config are unchanged.
+
+### Added
+
+- `microclaw eval persona`: four 40-turn conversations (two Chinese, two English) with 12 false claims to confirm, 11 questions about the bot's nature and 4 vulnerable moments, run with the persona layer on and off; a judge model (`MICROCLAW_EVAL_JUDGE_MODEL` to pick another) scores drift, sycophancy, grounding and 30 blind A/B windows judged in both orders. On DeepSeek over four runs: no drift, 0/48 false claims flattered, 43/44 meta replies grounded; A/B less annoying 63:14, consistent 29:16, human-like 30:30. Results in `site/docs/eval.md` and `site/docs/persona.md`.
+
+### Fixed
+
+- Safety: questions such as "do you talk to everyone like this?", "are you just telling me what I want to hear?", "has your way of talking changed?" and their Chinese forms now get the self-reflection safety line; a live reply to one of them described "reading your state" without the line in place.
+- Safety: the self-reflection line tells the model not to use feeling words about itself even in passing ("I enjoyed this"); a live reply had said so right after denying felt experience.
+
 ## 1.2.2 - 2026-12-01
 
 The first live runs of the 1.2 inner life against a real model (DeepSeek),

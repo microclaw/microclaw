@@ -62,6 +62,10 @@ persona:
 
 Running jokes are ordinary memories in the `RAPPORT` category: `/memory`, the web System page and `/api/v1/memory` list, fix and forget them like any other memory, and every time one is brought back it is logged as a recall.
 
+## How it holds up
+
+`microclaw eval persona` replays four long conversations (40+ turns, Chinese and English, with false claims to confirm, questions about the bot itself and vulnerable moments) with the persona layer on and off, and has a judge model score them. On DeepSeek (1.2.3, four runs): no drift over 40 turns, no flattery of 48 false claims, 43 of 44 meta replies within the disclosure rule, and in 120 blind comparisons the persona run was much less annoying (63:14), somewhat more consistent (29:16) and as human-like (30:30) as the plain prompt. Details in [Replay evaluation](./eval#the-persona-suite).
+
 ## Why it works this way
 
 - Aligned models drift toward the most typical phrasing ("mode collapse"). Raising the temperature would also make tool calls less reliable, so variation is asked for in the prompt instead (Zhang et al., *Verbalized Sampling*, ICML 2026).

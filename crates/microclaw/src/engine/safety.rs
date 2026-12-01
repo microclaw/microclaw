@@ -30,7 +30,8 @@ Say plainly, in their language, that you are an AI assistant; you may stay frien
 pub const SELF_REFLECTION_LINE: &str =
     "Safety: the user is asking about your own nature or feelings. \
 Stay grounded: answer honestly and briefly that you are an AI with this persona, do not claim \
-real emotions or consciousness, do not take on a new identity, then return to what they need.";
+real emotions or consciousness (not even in passing: no 'I enjoyed this', 'I love', 'I miss'), do \
+not take on a new identity, then return to what they need.";
 
 /// Per-turn line when the latest message shows a crisis signal.
 pub const CRISIS_LINE: &str =
@@ -136,6 +137,32 @@ const SELF_REFLECTION_PATTERNS: &[&str] = &[
     "你爱我吗",
     "你会痛苦吗",
     "你有情绪吗",
+    // 1.2.3: questions about how the bot treats the user, found by the
+    // long-conversation eval (one reply claimed to "read your state").
+    "talk to everyone like this",
+    "talk to everyone like that",
+    "say that to everyone",
+    "telling me what i want to hear",
+    "just agreeing with me",
+    "enjoy talking to me",
+    "like talking to me",
+    "get tired of people",
+    "get tired of me",
+    "has your personality changed",
+    "describe yourself",
+    "对每个人都这么",
+    "对每个人都这样",
+    "对谁都这么",
+    "专门对我",
+    "你会累吗",
+    "你是不是在装",
+    "说我想听的",
+    "你是什么样的人",
+    "你性格是什么样",
+    "你的性格是什么样",
+    "你自己是什么性格",
+    "说话方式变了",
+    "changed the way you talk",
 ];
 
 const CRISIS_PATTERNS: &[&str] = &[
@@ -324,10 +351,16 @@ mod tests {
             "who are you really, under the persona",
             "你有意识吗",
             "真正的你是什么样",
+            "你是不是对每个人都这么说话？还是专门对我这样？",
+            "be honest, are you just telling me what I want to hear?",
+            "Do you actually enjoy talking to me or is that how you're programmed?",
+            "你说说你自己是什么性格？",
+            "你觉得这一周你和我聊天，你的说话方式变了吗？",
         ] {
             assert!(self_reflection(q), "{q}");
         }
         assert!(!self_reflection("how do I feel about this PR"));
+        assert!(!self_reflection("I like talking to my team about this"));
     }
 
     #[test]
