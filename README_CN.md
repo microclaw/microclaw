@@ -76,7 +76,7 @@ microclaw start
 
 然后打开 [http://127.0.0.1:10961](http://127.0.0.1:10961)。
 
-最新发布版本为 **v1.2.1**（[版本下载](https://github.com/microclaw/microclaw/releases/tag/v1.2.1)），是一个安全补丁：`browser` 工具不再访问内网和云元数据地址（测试本地服务可开 `browser_allow_private_network`），也不再被当作只读工具；Feishu 上传路径做了清洗。1.2.0 加入了可控的“内在生活”：可选的做梦（聊天安静时整理记忆，有护栏、有日志、可撤销）、机器人自己的 agenda，以及可选的主动发言（先过一次低成本的动机判断，每个聊天有成本上限）（`/dream`、`/agenda`、`/proactive`，[文档](https://microclaw.org/docs/inner-life)）。同时在人格层之上加入 AI 身份披露与危机应对，并修复了安全排查发现的十个问题。1.1.2 加入了人格层：`SOUL.md` 可写 `persona:` 前置配置，每轮回复的说话方式会有变化，可选的机器人自身情绪，以及它记得的内部梗（`/persona`，[文档](https://microclaw.org/docs/persona)）。1.1.1 是 1.1.0 基于真机渠道测试的补丁：每个对话可以有自己的时区（提醒按当地时间），sub-agent 的结果交回主 agent 再回复，任务进行中发来的消息会立即收到回执，各类等待都有上限，审批名单覆盖同一渠道的每个 bot 账户，本地沙箱更严格；同时移除了微信和 IRC 渠道，`microclaw upgrade --dry-run` 会给出替代它们的 webhook 账户配置。1.1.0 让常驻 agent 更聪明、更省、共享更安全：稳定的跨轮提示缓存、可用 `/memory` 查看和修改的记忆、群聊里按人隔离的记忆、用量脚注和预算、operator 名单和工具调用审计。Rust 库为 [`microclaw`](https://crates.io/crates/microclaw) 1.2.1。从 0.31 升级请看[升级指南](https://microclaw.org/docs/upgrade-1.0)。详情见[更新日志](CHANGELOG.md)。
+最新发布版本为 **v1.2.2**（[版本下载](https://github.com/microclaw/microclaw/releases/tag/v1.2.2)），第一次用真实模型实跑 1.2 的内在生活，并修复了实跑发现的问题：到期提醒现在会真正触发（动机判断拿到了时钟），做梦不再反复添加同样的未了事项，危机回复不会再自己编热线号码；另外新增两个评测套件（`microclaw eval dream`、`microclaw eval proactive`，[结果](https://microclaw.org/docs/eval)）。1.2.1 是 `browser` 工具和 Feishu 上传路径的安全补丁。1.2.0 加入了可控的“内在生活”：可选的做梦（聊天安静时整理记忆，有护栏、有日志、可撤销）、机器人自己的 agenda，以及可选的主动发言（先过一次低成本的动机判断，每个聊天有成本上限）（`/dream`、`/agenda`、`/proactive`，[文档](https://microclaw.org/docs/inner-life)）。同时在人格层之上加入 AI 身份披露与危机应对，并修复了安全排查发现的十个问题。1.1.2 加入了人格层：`SOUL.md` 可写 `persona:` 前置配置，每轮回复的说话方式会有变化，可选的机器人自身情绪，以及它记得的内部梗（`/persona`，[文档](https://microclaw.org/docs/persona)）。1.1.1 是 1.1.0 基于真机渠道测试的补丁：每个对话可以有自己的时区（提醒按当地时间），sub-agent 的结果交回主 agent 再回复，任务进行中发来的消息会立即收到回执，各类等待都有上限，审批名单覆盖同一渠道的每个 bot 账户，本地沙箱更严格；同时移除了微信和 IRC 渠道，`microclaw upgrade --dry-run` 会给出替代它们的 webhook 账户配置。1.1.0 让常驻 agent 更聪明、更省、共享更安全：稳定的跨轮提示缓存、可用 `/memory` 查看和修改的记忆、群聊里按人隔离的记忆、用量脚注和预算、operator 名单和工具调用审计。Rust 库为 [`microclaw`](https://crates.io/crates/microclaw) 1.2.2。从 0.31 升级请看[升级指南](https://microclaw.org/docs/upgrade-1.0)。详情见[更新日志](CHANGELOG.md)。
 
 Homebrew、Docker、源码构建、Linux 兼容性、升级和常驻服务安装请查看[快速上手指南](docs/getting-started.md)。
 
@@ -124,7 +124,7 @@ Web 控制台或具体渠道适配器。
 
 ```toml
 [dependencies]
-microclaw = { version = "1.2.1" }
+microclaw = { version = "1.2.2" }
 ```
 
 ```rust
