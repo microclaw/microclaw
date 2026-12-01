@@ -154,7 +154,7 @@ outside this repository:
 
 ```toml
 [dependencies]
-microclaw = { version = "1.2.3" }
+microclaw = { version = "1.2.5" }
 ```
 
 Run `cargo build`, then open <https://docs.rs/microclaw> and check that the build for the
