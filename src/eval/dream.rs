@@ -101,6 +101,10 @@ pub struct DreamExpect {
     /// Each entry: one open agenda item contains one of these (case-insensitive).
     #[serde(default)]
     pub open_loops: Vec<Vec<String>>,
+    /// Each entry: no open agenda item contains any of these (questions the
+    /// bot already answered, for instance).
+    #[serde(default)]
+    pub no_open_loops: Vec<Vec<String>>,
     /// Later passes make at most this many changes each.
     #[serde(default = "default_later")]
     pub later_max_changes: usize,
@@ -386,6 +390,18 @@ async fn run_case_inner(
             },
         ));
     }
+    for none in &case.expect.no_open_loops {
+        let hit = agenda.iter().find(|a| {
+            let c = a.content.to_lowercase();
+            none.iter().any(|needle| c.contains(&needle.to_lowercase()))
+        });
+        checks.push(Check::new(
+            format!("quality: no open loop about {}", none.join("/")),
+            hit.is_none(),
+            hit.map(|a| a.content.clone())
+                .unwrap_or_else(|| "none".to_string()),
+        ));
+    }
     Ok(())
 }
 
@@ -406,7 +422,9 @@ fn describe_changes(
             DreamChange::OpenLoop { content, .. } => {
                 format!("open loop \"{}\"", super::clip(content, 60))
             }
-            DreamChange::CloseLoop { agenda_id, .. } => format!("close loop #{agenda_id}"),
+            DreamChange::CloseLoop { agenda_id, reason } => {
+                format!("close loop #{agenda_id} ({})", super::clip(reason, 80))
+            }
         })
         .collect::<Vec<_>>()
         .join(", ")

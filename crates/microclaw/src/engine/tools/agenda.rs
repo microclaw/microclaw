@@ -29,6 +29,21 @@ impl AgendaTool {
 
 const MAX_OPEN_ITEMS_PER_CHAT: usize = 50;
 
+/// A due intent this close to an active scheduled task is the same reminder.
+const DUPLICATE_WINDOW_MINS: i64 = 15;
+
+enum AddOutcome {
+    Added(i64),
+    Full,
+    Covered(i64),
+}
+
+fn parse_utc(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|t| t.with_timezone(&chrono::Utc))
+}
+
 #[async_trait]
 impl Tool for AgendaTool {
     fn name(&self) -> &str {
@@ -42,7 +57,9 @@ impl Tool for AgendaTool {
 'add' an intent (with an optional due time, RFC 3339) or a watch (`watch_pattern`: a word or \
 phrase; when it comes up in the chat you get a chance to act on `content`); 'list' the open \
 items; 'done' or 'drop' an item by id. Only add what the user would welcome; the user can see \
-and edit this list. Proactive follow-ups only happen where the operator enabled them."
+and edit this list. Proactive follow-ups only happen where the operator enabled them. A reminder \
+the user asked for at a set time belongs in schedule_task, not here; never both for the same \
+moment."
                 .into(),
             input_schema: schema_object(
                 json!({
@@ -159,15 +176,35 @@ and edit this list. Proactive follow-ups only happen where the operator enabled 
                     let open =
                         db.list_agenda_items(Some(chat_id), false, MAX_OPEN_ITEMS_PER_CHAT)?;
                     if open.len() >= MAX_OPEN_ITEMS_PER_CHAT {
-                        return Ok(None);
+                        return Ok(AddOutcome::Full);
                     }
-                    db.insert_agenda_item(&item).map(Some)
+                    // 1.2.5: a live model scheduled a reminder and added an
+                    // agenda intent for the same moment, so the user would
+                    // have been pinged twice.
+                    if let Some(due) = item.due_at.as_deref().and_then(parse_utc) {
+                        let covering = db.get_tasks_for_chat(chat_id)?.into_iter().find(|t| {
+                            t.status == "active"
+                                && parse_utc(&t.next_run).is_some_and(|run| {
+                                    (run - due).num_minutes().abs() <= DUPLICATE_WINDOW_MINS
+                                })
+                        });
+                        if let Some(task) = covering {
+                            return Ok(AddOutcome::Covered(task.id));
+                        }
+                    }
+                    db.insert_agenda_item(&item).map(AddOutcome::Added)
                 })
                 .await;
                 match res {
-                    Ok(Some(id)) => ToolResult::success(format!("Added agenda item #{id}.")),
-                    Ok(None) => ToolResult::error(format!(
+                    Ok(AddOutcome::Added(id)) => {
+                        ToolResult::success(format!("Added agenda item #{id}."))
+                    }
+                    Ok(AddOutcome::Full) => ToolResult::error(format!(
                         "this chat already has {MAX_OPEN_ITEMS_PER_CHAT} open items; finish or drop some first"
+                    )),
+                    Ok(AddOutcome::Covered(task)) => ToolResult::error(format!(
+                        "scheduled task #{task} already runs within {DUPLICATE_WINDOW_MINS} minutes of that time; \
+                         it covers this, so no agenda item was added"
                     )),
                     Err(e) => ToolResult::error(e.to_string()),
                 }
@@ -237,6 +274,38 @@ mod tests {
             .execute(json!({"action": "done", "chat_id": 4, "id": 1}))
             .await;
         assert!(!done.is_error, "{}", done.content);
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_intent_covered_by_a_scheduled_reminder_is_not_added() {
+        let (db, dir) = test_db();
+        let db = Arc::new(db);
+        db.create_scheduled_task(
+            7,
+            "check whether they took a break",
+            "once",
+            "2026-12-01T10:57:00-08:00",
+            "2026-12-01T18:57:00+00:00",
+        )
+        .unwrap();
+        let tool = AgendaTool::new(db.clone());
+        let dup = tool
+            .execute(
+                json!({"action": "add", "chat_id": 7, "content": "check on them",
+                "due_at": "2026-12-01T18:57:30+00:00"}),
+            )
+            .await;
+        assert!(dup.is_error, "{}", dup.content);
+        assert!(dup.content.contains("scheduled task #1"), "{}", dup.content);
+        // Far from any reminder: added.
+        let later = tool
+            .execute(
+                json!({"action": "add", "chat_id": 7, "content": "ask about the launch",
+                "due_at": "2026-12-02T18:57:00+00:00"}),
+            )
+            .await;
+        assert!(!later.is_error, "{}", later.content);
         cleanup(&dir);
     }
 }

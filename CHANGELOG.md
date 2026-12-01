@@ -4,6 +4,37 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## 1.2.5 - 2026-12-01
+
+A few hours of live testing on a real Telegram bot (private chat in Chinese
+and English, a group, DeepSeek and Claude), every suite run on Claude as
+well as DeepSeek, and the persona judged across model families. The live
+runs found eight problems; all are fixed. Proactive turns cost about half as
+much. No schema change; the SDK API, `/api/v1` and the config are unchanged.
+
+### Fixed
+
+- Telegram: in groups Telegram appends `@botname` to commands (`/usage@my_bot`); every command answered "Unknown command.". The suffix is now dropped from the command word.
+- Telegram: with BotFather privacy mode on (the default), group @mentions never reach the bot. MicroClaw now logs a warning at startup that says how to fix it, and the setup guide explains it.
+- Dreaming: the bot's own replies were hidden from the dream, so every question the bot had already answered looked open ("the Rust String question is unanswered"). They are now shown as context only (they can close a loop as evidence, never open one or feed memory), together with the chat's scheduled reminders.
+- Dreaming: a plan with an id written as a string (`"2"`) or a note after the JSON was refused as unparseable; both are accepted now, and a refusal shows the start of the answer.
+- Dreaming: live passes closed the wrong loop (mixed-up ids) and listed loops they had decided to keep ("No, not closed…"). A close must now repeat the loop's text and is dropped when its reason says the loop stays open. The dream suite went from 3 of 6 live runs passing to 4 of 4.
+- Proactive turns: the motive check now labels the bot's own earlier messages "you (the assistant)"; it had taken them for "another bot".
+- Agenda: an intent due within 15 minutes of an active scheduled task is refused ("check on me in 10 minutes" had become both a reminder and an agenda item).
+- Safety: the crisis notice to an operator was dropped when an operator list existed but no control chat; it now falls back to an operator's own private chat with the bot. The Chinese crisis notice also points to local lines and 988 for people outside mainland China.
+- Eval: the persona suite's drift check compares the persona's drop with the plain prompt's drop on the same conversation (a Claude judge scored the late windows lower for both).
+
+### Changed
+
+- Proactive turns are offered only `agenda`, `read_memory`, `structured_memory_search` and `list_scheduled_tasks`: a spoken proactive turn on DeepSeek costs 7–11k tokens instead of about 20k (8.4k in the final run), with the same useful (93%) and annoying (0%) rates.
+
+### Added
+
+- `.github/workflows/eval-weekly.yml`: the live suites against DeepSeek every Monday (offline when the repository has no key), reports and transcripts as artifacts.
+- `MICROCLAW_EVAL_JUDGE_ROW` picks the persona judge from any provider-matrix row (a Claude judge for a DeepSeek run and the other way round); `MICROCLAW_EVAL_PERSONA_AFFECT=0` measures the persona without the bot's mood.
+- The dream suite checks that a question the bot already answered does not become an open loop.
+- Live results for both models, the cross-judge runs and the Telegram findings in `site/docs/eval.md`. Final runs: replay 11/11 and dream, proactive and persona passing on DeepSeek and on Claude Sonnet 5.5.
+
 ## 1.2.3 - 2026-12-01
 
 Measures the persona: long conversations, flattery, questions about the

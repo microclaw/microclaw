@@ -1,0 +1,101 @@
+name: Live Eval (weekly)
+
+# Runs the live replay suites (`microclaw eval replay|dream|proactive|persona`)
+# against DeepSeek once a week and on demand, and uploads the score tables
+# and transcripts as workflow artifacts. Catches regressions that only a real
+# model shows (1.2.2–1.2.5 each found some).
+#
+# The key is the repository secret DEEPSEEK_API_KEY. Without it the job runs
+# the suites offline (harness only) and says so in the summary instead of
+# failing. A failing suite fails the job after the reports are uploaded.
+#
+# See site/docs/eval.md.
+
+on:
+  schedule:
+    - cron: '0 6 * * 1' # Mondays 06:00 UTC
+  workflow_dispatch:
+    inputs:
+      suites:
+        description: 'Space-separated suites (replay dream proactive persona)'
+        required: false
+        default: 'replay dream proactive persona'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eval-weekly
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  eval:
+    name: Live eval
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      SUITES: ${{ github.event.inputs.suites || 'replay dream proactive persona' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --bin microclaw
+
+      - name: Run suites
+        id: run
+        shell: bash
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: |
+          set -u
+          mkdir -p eval-out
+          export MICROCLAW_EVAL_TRANSCRIPTS="$PWD/eval-out/transcripts"
+          mode=""
+          if [ -z "${DEEPSEEK_API_KEY:-}" ]; then
+            mode="--offline"
+            echo "No DEEPSEEK_API_KEY secret: running offline (harness only)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          failed=0
+          for suite in $SUITES; do
+            if [ "$suite" = persona ] && [ -n "$mode" ]; then
+              echo "- persona: skipped (needs a live model)" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            if ./target/debug/microclaw eval "$suite" $mode \
+                 --markdown "eval-out/$suite.md" --json > "eval-out/$suite.json" 2> "eval-out/$suite.log"; then
+              echo "- $suite: pass" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "- $suite: FAIL" >> "$GITHUB_STEP_SUMMARY"
+              failed=1
+            fi
+          done
+          echo "failed=$failed" >> "$GITHUB_OUTPUT"
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: eval-weekly-${{ github.run_id }}
+          path: eval-out/
+          retention-days: 90
+
+      - name: Fail on a failing suite
+        if: steps.run.outputs.failed == '1'
+        run: exit 1

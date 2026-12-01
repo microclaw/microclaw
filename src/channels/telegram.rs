@@ -759,6 +759,16 @@ fn microclaw_command_menu() -> Vec<BotCommand> {
     .collect()
 }
 
+/// The startup warning for a bot whose privacy mode is on.
+fn privacy_mode_warning(channel: &str) -> String {
+    format!(
+        "Telegram channel '{channel}': the bot's privacy mode is on, so in groups it only receives \
+         /commands and replies to its own messages; @mentions and normal group talk never reach it. \
+         Make the bot a group admin, or turn privacy off with @BotFather /setprivacy and re-add the \
+         bot to each group."
+    )
+}
+
 pub async fn start_telegram_bot(
     state: Arc<AppState>,
     bot: Bot,
@@ -774,6 +784,11 @@ pub async fn start_telegram_bot(
 
     if let Ok(me) = bot.get_me().await {
         ctx.bot_user_id = Some(me.user.id.0);
+        if !me.can_read_all_group_messages {
+            // 1.2.5 live run: with privacy mode on, Telegram never delivered
+            // group @mentions, so the bot looked dead in a group.
+            warn!("{}", privacy_mode_warning(&ctx.channel_name));
+        }
         if let Some(actual_username) = me.user.username {
             let actual = actual_username.to_string();
             if !actual.is_empty() && actual != ctx.bot_username {
@@ -1814,6 +1829,14 @@ mod tests {
 
     /// A partial quote populates `quote` with no `reply_to_message`; the
     /// referent must survive or a terse reply reaches the model contextless.
+    #[test]
+    fn privacy_mode_warning_says_how_to_fix_it() {
+        let w = super::privacy_mode_warning("telegram");
+        assert!(w.contains("privacy mode is on"));
+        assert!(w.contains("group admin"));
+        assert!(w.contains("/setprivacy"));
+    }
+
     #[test]
     fn test_reply_quote_context_prefers_partial_quote() {
         let got = pick_reply_quote(Some("only this paragraph"), None, None, None).unwrap();

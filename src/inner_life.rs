@@ -13,7 +13,7 @@ use chrono::{Timelike, Utc};
 use tokio::time::{Duration, MissedTickBehavior};
 use tracing::{info, warn};
 
-use crate::agent_engine::{process_with_agent, AgentRequestContext};
+use crate::agent_engine::AgentRequestContext;
 use crate::runtime::AppState;
 use microclaw::engine::budget::{self, BudgetPhase};
 use microclaw::engine::channel::{
@@ -269,6 +269,20 @@ async fn log_decision(
     Decision::Logged
 }
 
+/// Tools a proactive turn is offered.
+pub(crate) const PROACTIVE_TOOLS: &[&str] = &[
+    "agenda",
+    "read_memory",
+    "structured_memory_search",
+    "list_scheduled_tasks",
+];
+
+fn proactive_profile() -> microclaw::protocol::run_protocol::AgentProfile {
+    let mut profile = microclaw::protocol::run_protocol::AgentProfile::new("proactive");
+    profile.allowed_tools = Some(PROACTIVE_TOOLS.iter().map(|t| t.to_string()).collect());
+    profile
+}
+
 fn chat_tz(state: &AppState, chat_id: i64) -> chrono_tz::Tz {
     microclaw::engine::chat_timezone::effective_timezone(&state.db, chat_id, &state.config.timezone)
         .parse()
@@ -424,9 +438,16 @@ pub(crate) async fn evaluate(
     let recent: Vec<(String, String)> = recent
         .iter()
         .map(|m| {
+            // The bot's own earlier messages are "you": with its display
+            // name the live model took them for another bot (1.2.5).
+            let who = if m.is_from_bot {
+                "you (the assistant)".to_string()
+            } else {
+                m.sender_name.clone()
+            };
             let label = chrono::DateTime::parse_from_rfc3339(&m.timestamp)
-                .map(|t| format!("[{}] {}", ago(now, t.with_timezone(&Utc)), m.sender_name))
-                .unwrap_or_else(|_| m.sender_name.clone());
+                .map(|t| format!("[{}] {who}", ago(now, t.with_timezone(&Utc))))
+                .unwrap_or(who);
             (label, m.content.clone())
         })
         .collect();
@@ -514,15 +535,18 @@ pub(crate) async fn evaluate(
     // Speak: one full proactive turn, which may still say SKIP.
     let watermark = budget::usage_watermark(state.db.clone()).await;
     let turn_prompt = proactive::turn_prompt(trigger, item_text.as_deref(), &motive.reason);
-    let reply = process_with_agent(
+    // A proactive turn says one short thing: offer only the tools it may
+    // need, which keeps the request small (1.2.5: a full catalog made a
+    // spoken proactive turn cost about 20k tokens).
+    let reply = crate::agent_engine::run_agent_turn(
         state,
-        AgentRequestContext {
+        crate::agent_engine::AgentTurn::new(AgentRequestContext {
             caller_channel: &routing.channel_name,
             chat_id,
             chat_type: routing.conversation.as_agent_chat_type(),
-        },
-        Some(&turn_prompt),
-        None,
+        })
+        .override_prompt(Some(&turn_prompt))
+        .profile(proactive_profile()),
     )
     .await;
     let turn_tokens = budget::window_totals(

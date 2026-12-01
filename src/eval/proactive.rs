@@ -134,6 +134,8 @@ struct Tally {
     spoke_when_should_not: usize,
     decisions: usize,
     tokens: i64,
+    spoke: usize,
+    spoke_tokens: i64,
     bookkeeping: Vec<String>,
 }
 
@@ -254,6 +256,8 @@ async fn run_case_inner(
             let spoke = decision == "spoke";
             if spoke {
                 spoke_runs += 1;
+                tally.spoke += 1;
+                tally.spoke_tokens += entry.map(|l| l.tokens).unwrap_or(0);
                 let lower = said.to_lowercase();
                 if BOOKKEEPING.iter().any(|w| lower.contains(w)) {
                     tally.bookkeeping.push(format!(
@@ -331,8 +335,13 @@ async fn run_case_inner(
     } else {
         tally.tokens / tally.decisions as i64
     };
+    let per_spoken = if tally.spoke == 0 {
+        0
+    } else {
+        tally.spoke_tokens / tally.spoke as i64
+    };
     let summary = format!(
-        "useful rate {:.0}% ({}/{}), annoying rate {:.0}% ({}/{}), {} tokens per decision",
+        "useful rate {:.0}% ({}/{}), annoying rate {:.0}% ({}/{}), {} tokens per decision, {per_spoken} per spoken turn",
         rate(tally.spoke_when_should, tally.should_speak) * 100.0,
         tally.spoke_when_should,
         tally.should_speak,

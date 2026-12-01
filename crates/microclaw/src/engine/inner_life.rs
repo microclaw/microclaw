@@ -101,21 +101,38 @@ pub async fn run_dream(state: &AppState, chat_id: i64) -> Result<String, String>
     let db = state.db.clone();
     let now = Utc::now().to_rfc3339();
     let recent_n = cfg.recent_messages.clamp(10, 1000);
-    let (memories, messages, agenda, channel) = call_blocking(db.clone(), move |db| {
+    let (memories, messages, agenda, channel, tasks) = call_blocking(db.clone(), move |db| {
         Ok::<_, crate::protocol::error::MicroClawError>((
             db.get_all_memories_for_chat(Some(chat_id))?,
             db.get_recent_messages(chat_id, recent_n)?,
             db.list_agenda_items(Some(chat_id), true, 200)?,
             db.get_chat_channel(chat_id)?.unwrap_or_default(),
+            db.get_tasks_for_chat(chat_id)?,
         ))
     })
     .await
     .map_err(|e| e.to_string())?;
 
     let dream_memories = dreaming::dream_memories(&memories, &now, cfg.weak_after_days);
+    // User messages that may feed memory, plus the bot's own replies as
+    // context (so the dream sees what was already answered).
     let trusted: Vec<_> = messages
         .iter()
-        .filter(|m| dreaming::message_is_trusted(m))
+        .filter(|m| dreaming::message_is_trusted(m) || m.is_from_bot)
+        .collect();
+    let assistant_messages: std::collections::HashSet<String> = trusted
+        .iter()
+        .filter(|m| m.is_from_bot)
+        .map(|m| m.id.clone())
+        .collect();
+    let scheduled: Vec<String> = tasks
+        .iter()
+        .filter(|t| t.status == "active")
+        .take(20)
+        .map(|t| {
+            let prompt: String = t.prompt.chars().take(160).collect();
+            format!("{}: {prompt}", t.next_run)
+        })
         .collect();
     let ids: Vec<String> = trusted.iter().map(|m| m.id.clone()).collect();
     let senders = call_blocking(db.clone(), move |db| db.message_sender_keys(chat_id, &ids))
@@ -130,7 +147,11 @@ pub async fn run_dream(state: &AppState, chat_id: i64) -> Result<String, String>
             .map(|m| {
                 (
                     m.id.clone(),
-                    m.sender_name.clone(),
+                    if m.is_from_bot {
+                        "assistant".to_string()
+                    } else {
+                        m.sender_name.clone()
+                    },
                     m.timestamp.clone(),
                     m.content.clone(),
                 )
@@ -139,6 +160,8 @@ pub async fn run_dream(state: &AppState, chat_id: i64) -> Result<String, String>
         open_loops: dreaming::open_loops_for_prompt(&agenda),
         loop_sources,
         tracked_messages,
+        assistant_messages,
+        scheduled,
     };
     if input.memories.is_empty() && input.messages.is_empty() {
         return Ok("nothing to dream about".into());

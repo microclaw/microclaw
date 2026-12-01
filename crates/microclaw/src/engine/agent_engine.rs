@@ -1636,16 +1636,44 @@ async fn wrap_reply_for_safety(
     reply
 }
 
-async fn notify_operator_of_crisis(state: &AppState, channel: &str, chat_id: i64) {
-    let Some(target) = state
+/// Where a crisis notice for `chat_id` goes: the fallback or first control
+/// chat, else an operator's own private chat with the bot on this channel;
+/// never the chat the crisis came from.
+async fn crisis_notice_target(state: &AppState, channel: &str, chat_id: i64) -> Option<i64> {
+    let configured = state
         .config
         .task_failure_fallback_chat_id
         .or_else(|| state.config.control_chat_ids.first().copied())
-        .filter(|id| *id != chat_id)
-    else {
+        .filter(|id| *id != chat_id);
+    // Else an operator's own private chat with the bot on this channel
+    // (1.2.5 live run: an operator was configured, but without a control
+    // chat the notice was dropped).
+    match configured {
+        Some(id) => Some(id),
+        None => {
+            let operators = state.config.operators_for(channel).unwrap_or_default();
+            let channel_owned = channel.to_string();
+            call_blocking(state.db.clone(), move |db| {
+                Ok::<_, crate::protocol::error::MicroClawError>(
+                    operators
+                        .iter()
+                        .filter_map(|op| db.find_chat_id(&channel_owned, op).ok().flatten())
+                        .find(|id| *id != chat_id),
+                )
+            })
+            .await
+            .ok()
+            .flatten()
+        }
+    }
+}
+
+async fn notify_operator_of_crisis(state: &AppState, channel: &str, chat_id: i64) {
+    let Some(target) = crisis_notice_target(state, channel, chat_id).await else {
         warn!(
             chat_id,
-            "safety: crisis signal, but no operator chat is configured"
+            "safety: crisis signal, but there is no operator chat to notify \
+             (set task_failure_fallback_chat_id or control_chat_ids, or have an operator message the bot privately)"
         );
         return;
     };
@@ -5167,9 +5195,9 @@ pub(crate) async fn summarize_once(
 #[cfg(test)]
 mod tests {
     use super::{
-        build_db_memory_context, duplicate_call_key, format_mid_turn_injection,
-        history_to_claude_messages, process_with_agent, safe_compact_split,
-        sanitize_user_visible_text, strip_thinking, AgentRequestContext,
+        build_db_memory_context, crisis_notice_target, duplicate_call_key,
+        format_mid_turn_injection, history_to_claude_messages, process_with_agent,
+        safe_compact_split, sanitize_user_visible_text, strip_thinking, AgentRequestContext,
     };
     use crate::protocol::llm_types::{ContentBlock, MessageContent};
 
@@ -6116,6 +6144,44 @@ mod tests {
 
         drop(state);
         let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn test_crisis_notice_falls_back_to_an_operator_private_chat() {
+        let base_dir = std::env::temp_dir().join(format!("mc_crisis_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base_dir).unwrap();
+        let mut state = test_state_with_base_dir(&base_dir);
+        let crisis = state
+            .db
+            .resolve_or_create_chat_id("telegram", "555", Some("user"), "private")
+            .unwrap();
+        // No control chat and no operator chat yet: nowhere to send.
+        Arc::get_mut(&mut state)
+            .unwrap()
+            .config
+            .operators
+            .insert("telegram".into(), vec!["777".into()]);
+        assert_eq!(crisis_notice_target(&state, "telegram", crisis).await, None);
+        // Once the operator has a private chat with the bot, that is the target.
+        let op_chat = state
+            .db
+            .resolve_or_create_chat_id("telegram", "777", Some("op"), "private")
+            .unwrap();
+        assert_eq!(
+            crisis_notice_target(&state, "telegram", crisis).await,
+            Some(op_chat)
+        );
+        // The operator's own crisis is not reported back to the same chat.
+        assert_eq!(
+            crisis_notice_target(&state, "telegram", op_chat).await,
+            None
+        );
+        // A configured control chat wins.
+        Arc::get_mut(&mut state).unwrap().config.control_chat_ids = vec![42];
+        assert_eq!(
+            crisis_notice_target(&state, "telegram", crisis).await,
+            Some(42)
+        );
     }
 
     #[tokio::test]

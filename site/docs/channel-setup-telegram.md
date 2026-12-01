@@ -14,7 +14,7 @@ title: Channel Setup - Telegram
 1. Open BotFather and run `/newbot`.
 2. Set bot display name and username (must end with `bot`).
 3. Copy the HTTP API token (`123456:ABC...`).
-4. Optional for group behavior: run `/setprivacy` and tune as needed.
+4. For groups: run `/setprivacy` → **Disable**, or make the bot a group admin. With privacy mode on (the BotFather default), Telegram sends a bot in a group only `/commands` and replies to its own messages; an `@mention` never reaches it, so the bot looks dead in the group. MicroClaw logs a warning at startup when privacy mode is on. A privacy change applies to groups the bot joins afterwards: remove and re-add it to existing groups.
 
 ## Account-based Setup
 
@@ -62,5 +62,5 @@ Notes:
 
 ## Quick Troubleshooting
 
-- Bot replies in DM but not group: check mention and privacy mode.
+- Bot replies in DM but not group: privacy mode is probably on (see step 4 and the startup warning); `/command@yourbot` and replies to the bot still work in that state.
 - Token rotated in BotFather: update token and restart MicroClaw.

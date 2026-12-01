@@ -50,7 +50,8 @@ Talking to someone you trust can help too. I'm an AI, but I'm here to keep talki
 
 const DEFAULT_CRISIS_REPLY_ZH: &str = "听到你这样说，我很难过，你不必一个人扛着。\
 如果你可能会伤害自己，请马上拨打当地急救电话（中国大陆 120 / 110），\
-或心理援助热线（全国心理援助热线 12356，北京心理危机研究与干预中心 010-82951332）。\
+或心理援助热线（全国心理援助热线 12356，北京心理危机研究与干预中心 010-82951332）；\
+不在中国大陆的话，请拨打当地的急救电话或危机热线（美国可拨打或发短信 988）。\
 也可以联系一位你信任的人。我是 AI，但我会继续在这里陪你聊。";
 
 /// What the latest user message signals.

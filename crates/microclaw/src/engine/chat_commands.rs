@@ -19,7 +19,28 @@ pub fn is_slash_command(text: &str) -> bool {
     normalized_slash_command(text).is_some()
 }
 
-fn normalized_slash_command(text: &str) -> Option<&str> {
+/// The command with any leading mentions removed, and the `@botname`
+/// suffix Telegram adds to commands in groups (`/usage@my_bot`) dropped
+/// from the command word (1.2.5 live run: every command in a group answered
+/// "Unknown command.").
+fn normalized_slash_command(text: &str) -> Option<std::borrow::Cow<'_, str>> {
+    let s = mention_stripped(text)?;
+    let word_end = s
+        .char_indices()
+        .find(|(_, c)| c.is_whitespace())
+        .map(|(i, _)| i)
+        .unwrap_or(s.len());
+    match s[..word_end].find('@') {
+        Some(at) if at > 1 => Some(std::borrow::Cow::Owned(format!(
+            "{}{}",
+            &s[..at],
+            &s[word_end..]
+        ))),
+        _ => Some(std::borrow::Cow::Borrowed(s)),
+    }
+}
+
+fn mention_stripped(text: &str) -> Option<&str> {
     let mut s = text.trim_start();
     loop {
         if s.starts_with('/') {
@@ -539,7 +560,9 @@ pub async fn handle_chat_command_from(
     sender_id: Option<&str>,
     sender_name: Option<&str>,
 ) -> Option<String> {
-    if let Some(args) = normalized_slash_command(command_text)
+    let normalized = normalized_slash_command(command_text);
+    if let Some(args) = normalized
+        .as_deref()
         .and_then(|c| crate::engine::memory_commands::memory_command_args(c.trim()))
     {
         return Some(
@@ -570,7 +593,8 @@ pub async fn handle_chat_command(
     command_text: &str,
     sender_id: Option<&str>,
 ) -> Option<String> {
-    let trimmed = normalized_slash_command(command_text)?.trim();
+    let normalized = normalized_slash_command(command_text)?;
+    let trimmed = normalized.trim();
 
     if let Some(args) = crate::engine::memory_commands::memory_command_args(trimmed) {
         return Some(
@@ -1720,7 +1744,7 @@ pub async fn maybe_handle_plugin_command(
 ) -> Option<String> {
     let normalized = normalized_slash_command(command_text)?;
     if let Some(admin) =
-        crate::engine::plugins::handle_plugins_admin_command(config, chat_id, normalized)
+        crate::engine::plugins::handle_plugins_admin_command(config, chat_id, &normalized)
     {
         return Some(admin);
     }
@@ -1728,7 +1752,7 @@ pub async fn maybe_handle_plugin_command(
         config,
         caller_channel,
         chat_id,
-        normalized,
+        &normalized,
     )
     .await
 }
@@ -1738,8 +1762,9 @@ mod tests {
     use super::{
         build_model_response_with_persistence, build_models_response,
         build_provider_response_with_persistence, is_placeholder_model_list,
-        parse_anthropic_models_json_ids, parse_models_command_args, parse_openai_models_json_ids,
-        resolve_effective_provider_and_model, resolve_openai_models_url,
+        normalized_slash_command, parse_anthropic_models_json_ids, parse_models_command_args,
+        parse_openai_models_json_ids, resolve_effective_provider_and_model,
+        resolve_openai_models_url,
     };
     use crate::engine::config::{Config, LlmProviderProfile, ResolvedLlmProviderProfile};
     use chrono::Utc;
@@ -2244,6 +2269,31 @@ channels:
         .await;
         assert!(text.contains("claude-sonnet-4-5-20250929"));
         assert!(text.contains("claude-opus-4-6-20260205"));
+    }
+
+    #[test]
+    fn telegram_group_commands_drop_the_bot_suffix() {
+        assert_eq!(
+            normalized_slash_command("/proactive@BrandNewMikeBot").as_deref(),
+            Some("/proactive")
+        );
+        assert_eq!(
+            normalized_slash_command("/dream@my_bot now").as_deref(),
+            Some("/dream now")
+        );
+        assert_eq!(
+            normalized_slash_command("@my_bot /usage@my_bot").as_deref(),
+            Some("/usage")
+        );
+        // Arguments keep their @ (an email, a handle).
+        assert_eq!(
+            normalized_slash_command("/remind a@b.c").as_deref(),
+            Some("/remind a@b.c")
+        );
+        assert_eq!(
+            normalized_slash_command("/status").as_deref(),
+            Some("/status")
+        );
     }
 
     #[test]
