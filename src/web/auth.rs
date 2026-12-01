@@ -93,13 +93,75 @@ pub(super) async fn api_auth_set_password(
 
 /// Headers a reverse proxy adds. A request carrying any of them did not
 /// originate on this machine, even when the TCP peer is loopback (the proxy).
-pub(crate) const FORWARDING_HEADERS: &[&str] = &["x-forwarded-for", "forwarded", "x-real-ip"];
+pub(crate) const FORWARDING_HEADERS: &[&str] = &[
+    "x-forwarded-for",
+    "forwarded",
+    "x-real-ip",
+    "x-forwarded-host",
+    "x-original-forwarded-for",
+    "x-client-ip",
+    "true-client-ip",
+    "cf-connecting-ip",
+    "fastly-client-ip",
+    "x-cluster-client-ip",
+    "via",
+];
+
+/// Whether a `Host` / `Origin` authority names this machine by a loopback
+/// name or address (`localhost`, `*.localhost`, `127.0.0.0/8`, `[::1]`),
+/// with or without a port.
+fn authority_is_loopback(authority: &str) -> bool {
+    let authority = authority.trim();
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((v6, _)) => v6,
+            None => return false,
+        }
+    } else {
+        authority
+            .rsplit_once(':')
+            .filter(|(_, port)| port.chars().all(|c| c.is_ascii_digit()))
+            .map(|(host, _)| host)
+            .unwrap_or(authority)
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") {
+        return true;
+    }
+    host.parse::<std::net::IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
+}
+
+/// A browser request whose `Host` or `Origin` is not a loopback name came
+/// from a page that is not this console: DNS rebinding (`evil.example`
+/// resolving to 127.0.0.1, so `Host: evil.example`) or a cross-site form
+/// post (`Origin: https://evil.example`). Absent headers are not evidence.
+fn browser_context_is_loopback(headers: &HeaderMap) -> bool {
+    let host_ok = headers
+        .get(axum::http::header::HOST)
+        .map(|v| v.to_str().is_ok_and(authority_is_loopback))
+        .unwrap_or(true);
+    let origin_ok = headers
+        .get(axum::http::header::ORIGIN)
+        .map(|v| {
+            v.to_str().is_ok_and(|origin| {
+                origin
+                    .split_once("://")
+                    .is_some_and(|(_, rest)| authority_is_loopback(rest.trim_end_matches('/')))
+            })
+        })
+        .unwrap_or(true);
+    host_ok && origin_ok
+}
 
 /// Error code returned when the default password is used from elsewhere.
 pub(crate) const DEFAULT_PASSWORD_REMOTE_ERROR: &str = "default_password_local_only";
 
 /// Whether a request provably comes from this machine: the TCP peer is a
-/// loopback address and no proxy forwarded it. An unknown peer is not local.
+/// loopback address, no proxy forwarded it, and a browser sent it from a
+/// loopback page (not a rebound or foreign origin). An unknown peer is not
+/// local.
 pub(crate) fn request_is_local(peer: Option<std::net::SocketAddr>, headers: &HeaderMap) -> bool {
     let Some(peer) = peer else {
         return false;
@@ -111,7 +173,9 @@ pub(crate) fn request_is_local(peer: Option<std::net::SocketAddr>, headers: &Hea
             .unwrap_or(std::net::IpAddr::V6(v6)),
         v4 => v4,
     };
-    ip.is_loopback() && !FORWARDING_HEADERS.iter().any(|h| headers.contains_key(*h))
+    ip.is_loopback()
+        && !FORWARDING_HEADERS.iter().any(|h| headers.contains_key(*h))
+        && browser_context_is_loopback(headers)
 }
 
 /// Whether `web_host` binds only loopback interfaces.
@@ -605,6 +669,30 @@ mod default_password_tests {
     }
 
     #[tokio::test]
+    async fn default_password_accepts_loopback_host_and_origin() {
+        for header in [
+            ("host", "127.0.0.1:3900"),
+            ("host", "localhost:3900"),
+            ("host", "[::1]:3900"),
+            ("host", "app.localhost"),
+            ("origin", "http://127.0.0.1:3900"),
+            ("origin", "http://localhost:3900"),
+        ] {
+            // A fresh state per case: the login rate limit allows 5 a minute.
+            let (web_state, _) = state_with_password(None).await;
+            let resp = build_router(web_state.clone())
+                .oneshot(login_request(
+                    Some("127.0.0.1:50000"),
+                    Some(header),
+                    DEFAULT_WEB_PASSWORD,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "{header:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn default_password_is_refused_from_other_machines() {
         let (web_state, _) = state_with_password(None).await;
         for peer in [Some("192.168.1.20:50000"), Some("203.0.113.9:443"), None] {
@@ -631,12 +719,22 @@ mod default_password_tests {
 
     #[tokio::test]
     async fn default_password_is_refused_behind_a_proxy_on_loopback() {
-        let (web_state, _) = state_with_password(None).await;
         for header in [
             ("x-forwarded-for", "203.0.113.9"),
             ("forwarded", "for=203.0.113.9;proto=https"),
             ("x-real-ip", "203.0.113.9"),
+            ("x-forwarded-host", "bot.example.com"),
+            ("cf-connecting-ip", "203.0.113.9"),
+            ("true-client-ip", "203.0.113.9"),
+            ("via", "1.1 caddy"),
+            // DNS rebinding: a foreign name that resolved to 127.0.0.1.
+            ("host", "rebind.attacker.example:3900"),
+            // A cross-site form post from another page.
+            ("origin", "https://evil.example"),
+            ("origin", "null"),
         ] {
+            // A fresh state per case: the login rate limit allows 5 a minute.
+            let (web_state, _) = state_with_password(None).await;
             let resp = build_router(web_state.clone())
                 .oneshot(login_request(
                     Some("127.0.0.1:50000"),

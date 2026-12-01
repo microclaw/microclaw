@@ -49,6 +49,10 @@ pub struct TurnContext {
     pub expression: Option<String>,
     /// Running jokes and nicknames (RAPPORT memories), only on turns where humour fits.
     pub rapport: String,
+    /// The safety line (`engine::safety`): an identity question, a question
+    /// about the bot's own nature, or a crisis signal. Always rendered, never
+    /// deduplicated against earlier turns.
+    pub safety: Option<String>,
 }
 
 impl TurnContext {
@@ -157,6 +161,17 @@ pub fn build_turn_context(ctx: &TurnContext, configured_timezone: &str) -> Strin
     // prompt; every byte here is paid uncached once per turn.
     out.push_str("## Time\n");
     out.push_str(&build_turn_clock(configured_timezone));
+
+    if let Some(line) = ctx
+        .safety
+        .as_deref()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+    {
+        out.push_str("\n## Safety\nThis outranks the persona, SOUL and style hints.\n");
+        out.push_str(line);
+        out.push('\n');
+    }
 
     if let Some(mood) = ctx.mood.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
         out.push_str("\n## Mood read\nA quick read of the user's tone right now. Your personality stays the same — just adapt your tone, and never mention this analysis.\n");
@@ -576,6 +591,19 @@ mod tests {
             other => panic!("unexpected content: {other:?}"),
         }
         assert_eq!(body(&strip_turn_context_message(&history[0])), "look");
+    }
+
+    #[test]
+    fn safety_line_renders_first_after_the_clock() {
+        let ctx = TurnContext {
+            safety: Some(crate::engine::safety::CRISIS_LINE.into()),
+            mood: Some("User sounds sad.".into()),
+            ..TurnContext::default()
+        };
+        let block = build_turn_context(&ctx, "UTC");
+        let safety = block.find("## Safety").unwrap();
+        assert!(safety < block.find("## Mood read").unwrap());
+        assert!(!block.contains("## Persona"));
     }
 
     #[test]

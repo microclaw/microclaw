@@ -40,6 +40,10 @@ impl MediaClient {
             // Re-validate SSRF on every redirect hop — handles both
             // provider-side redirects and any third-party SDK path.
             .redirect(crate::engine::internal::tool_runtime::url_safety::ssrf_redirect_policy(3))
+            // ... and the addresses actually connected to (DNS rebinding).
+            .dns_resolver(std::sync::Arc::new(
+                crate::engine::internal::tool_runtime::url_safety::SsrfGuardResolver,
+            ))
             .user_agent("MicroClaw-media/1.0")
             .build()
             .map_err(|e| format!("failed to build HTTP client: {e}"))?;

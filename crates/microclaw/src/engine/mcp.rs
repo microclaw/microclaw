@@ -302,6 +302,11 @@ impl McpServer {
                 let resolved = resolve_command(&config.command);
                 let transport = TokioChildProcess::new(Command::new(&resolved).configure(|cmd| {
                     cmd.args(&config.args);
+                    // MicroClaw's own secrets stay with the Server; an MCP
+                    // server that needs a key gets it through its `env`.
+                    for secret in crate::engine::internal::tool_runtime::command_runner::inherited_server_secrets() {
+                        cmd.env_remove(secret);
+                    }
                     cmd.envs(&config.env);
                     cmd.stderr(std::process::Stdio::null());
                     #[cfg(windows)]

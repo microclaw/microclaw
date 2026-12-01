@@ -343,6 +343,27 @@ fn route_table() -> RouteTable {
             "/memory/observability",
             get(api_memory_observability),
         )
+        .v1(
+            "GET",
+            "/memory/dreams",
+            get(super::inner_life::api_list_dreams),
+        )
+        .v1(
+            "POST",
+            "/memory/dreams/:id/undo",
+            post(super::inner_life::api_undo_dream),
+        )
+        .v1("GET", "/agenda", get(super::inner_life::api_list_agenda))
+        .v1(
+            "PATCH",
+            "/agenda/:id",
+            patch(super::inner_life::api_update_agenda),
+        )
+        .v1(
+            "GET",
+            "/proactive/logs",
+            get(super::inner_life::api_list_proactive_logs),
+        )
         .v1("GET", "/memory/:id", get(memory::api_get_memory))
         .v1("PATCH", "/memory/:id", patch(memory::api_update_memory))
         .v1("DELETE", "/memory/:id", delete(memory::api_delete_memory))

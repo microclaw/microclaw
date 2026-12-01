@@ -8,9 +8,9 @@
 //! Limitations:
 //! - DNS rebinding (TOCTOU): an attacker-controlled DNS server with TTL=0 can
 //!   return a public IP for the pre-flight check and then a private IP on the
-//!   actual connect. Mitigating this requires connection-level validation
-//!   (e.g. a socket-bound resolver or an egress proxy). This module performs
-//!   pre-flight checks only.
+//!   actual connect. Clients built with [`SsrfGuardResolver`] as their
+//!   `dns_resolver` re-check the addresses they actually connect to; the
+//!   pre-flight check alone does not.
 //! - Redirect-based bypass is caller-responsibility — callers that follow
 //!   redirects themselves should re-validate each hop.
 
@@ -74,6 +74,11 @@ pub fn is_blocked_ip(ip: &IpAddr) -> bool {
             // IETF Protocol Assignments 192.0.0.0/24, documentation ranges,
             // and the benchmarking 198.18.0.0/15 range.
             let octets = v4.octets();
+            // "This network" 0.0.0.0/8 (Linux routes 0.x to the local host)
+            // and the reserved 240.0.0.0/4.
+            if octets[0] == 0 || octets[0] >= 240 {
+                return true;
+            }
             if octets[0] == 192 && octets[1] == 0 && octets[2] == 0 {
                 return true;
             }
@@ -91,7 +96,28 @@ pub fn is_blocked_ip(ip: &IpAddr) -> bool {
             if let Some(v4) = v6.to_ipv4_mapped() {
                 return is_blocked_ip(&IpAddr::V4(v4));
             }
-            false
+            // Deprecated site-local fec0::/10.
+            if (segs[0] & 0xFFC0) == 0xFEC0 {
+                return true;
+            }
+            // Forms that carry an IPv4 address the network may route to:
+            // IPv4-compatible ::a.b.c.d, NAT64 64:ff9b::/96 and
+            // 64:ff9b:1::/48, and 6to4 2002:a.b.c.d::/16.
+            let embedded = |hi: u16, lo: u16| {
+                std::net::Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8)
+            };
+            let ipv4_compatible = segs[..6].iter().all(|s| *s == 0);
+            let nat64 = segs[0] == 0x64
+                && segs[1] == 0xff9b
+                && (segs[2] == 1 || segs[2..6].iter().all(|s| *s == 0));
+            let v4 = if ipv4_compatible || nat64 {
+                Some(embedded(segs[6], segs[7]))
+            } else if segs[0] == 0x2002 {
+                Some(embedded(segs[1], segs[2]))
+            } else {
+                None
+            };
+            v4.is_some_and(|v4| is_blocked_ip(&IpAddr::V4(v4)))
         }
     }
 }
@@ -190,6 +216,44 @@ pub fn ssrf_redirect_policy(max_redirects: usize) -> reqwest::redirect::Policy {
     })
 }
 
+/// A reqwest DNS resolver that refuses names resolving to a blocked address
+/// at connect time. The pre-flight [`check_url_private_ip`] resolves once;
+/// a rebinding DNS server can answer differently when the client connects,
+/// so a client that must not reach internal addresses uses this resolver
+/// for the connection itself (IP-literal hosts are not resolved and are
+/// covered by the pre-flight check).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SsrfGuardResolver;
+
+impl reqwest::dns::Resolve for SsrfGuardResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs: Vec<std::net::SocketAddr> =
+                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            screen_resolved_addrs(&host, addrs)
+                .map(|ok| Box::new(ok.into_iter()) as reqwest::dns::Addrs)
+                .map_err(|e| e.into())
+        })
+    }
+}
+
+fn screen_resolved_addrs(
+    host: &str,
+    addrs: Vec<std::net::SocketAddr>,
+) -> Result<Vec<std::net::SocketAddr>, String> {
+    if let Some(bad) = addrs.iter().find(|sa| is_blocked_ip(&sa.ip())) {
+        return Err(format!(
+            "SSRF guard: '{host}' resolved to a blocked address ({}) at connect time",
+            bad.ip()
+        ));
+    }
+    if addrs.is_empty() {
+        return Err(format!("SSRF guard: '{host}' has no resolved IPs"));
+    }
+    Ok(addrs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,6 +307,65 @@ mod tests {
     fn blocks_unique_local_ipv6() {
         let err = check_raw_url_private_ip("http://[fc00::1]/").unwrap_err();
         assert!(err.contains("blocked"));
+    }
+
+    #[test]
+    fn blocks_alternate_ip_spellings() {
+        // The WHATWG URL parser normalises decimal, hex and octal IPv4.
+        for raw in [
+            "http://2130706433/",
+            "http://0x7f.0.0.1/",
+            "http://0177.0.0.1/",
+            "http://127.1/",
+            "http://0.0.0.0/",
+            "http://0/",
+        ] {
+            assert!(
+                check_raw_url_private_ip(raw).is_err(),
+                "{raw} must be blocked"
+            );
+        }
+    }
+
+    #[test]
+    fn blocks_ipv6_forms_embedding_private_ipv4() {
+        for raw in [
+            "http://[::ffff:127.0.0.1]/",
+            "http://[::127.0.0.1]/",
+            "http://[64:ff9b::a9fe:a9fe]/",
+            "http://[64:ff9b:1::a00:1]/",
+            "http://[2002:a00:1::1]/",
+            "http://[fe80::1]/",
+            "http://[fec0::1]/",
+        ] {
+            assert!(
+                check_raw_url_private_ip(raw).is_err(),
+                "{raw} must be blocked"
+            );
+        }
+        assert!(check_raw_url_private_ip("http://[2606:4700:4700::1111]/").is_ok());
+        assert!(check_raw_url_private_ip("http://[64:ff9b::101:101]/").is_ok());
+    }
+
+    #[test]
+    fn connect_time_screen_refuses_rebound_addresses() {
+        let public: std::net::SocketAddr = "1.1.1.1:0".parse().unwrap();
+        let private: std::net::SocketAddr = "10.0.0.5:0".parse().unwrap();
+        assert!(screen_resolved_addrs("ok.example", vec![public]).is_ok());
+        assert!(screen_resolved_addrs("rebind.example", vec![public, private]).is_err());
+        assert!(screen_resolved_addrs("empty.example", vec![]).is_err());
+    }
+
+    #[tokio::test]
+    async fn guarded_client_will_not_connect_to_localhost_by_name() {
+        let client = reqwest::Client::builder()
+            .dns_resolver(std::sync::Arc::new(SsrfGuardResolver))
+            .no_proxy()
+            .build()
+            .unwrap();
+        let err = client.get("http://localhost:9/").send().await.unwrap_err();
+        let chain = format!("{err:?}");
+        assert!(chain.contains("SSRF guard"), "{chain}");
     }
 
     #[test]

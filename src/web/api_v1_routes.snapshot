@@ -4,6 +4,8 @@ ANY /api
 ANY /api/*rest
 GET /api/v1/a2a/agent-card
 POST /api/v1/a2a/message
+GET /api/v1/agenda
+PATCH /api/v1/agenda/:id
 GET /api/v1/approvals
 POST /api/v1/approvals/:id
 GET /api/v1/audit
@@ -45,6 +47,8 @@ GET /api/v1/memory/:id
 PATCH /api/v1/memory/:id
 GET /api/v1/memory/compactions
 GET /api/v1/memory/compactions/:id
+GET /api/v1/memory/dreams
+POST /api/v1/memory/dreams/:id/undo
 GET /api/v1/memory/observability
 GET /api/v1/metrics
 GET /api/v1/metrics/history
@@ -54,6 +58,7 @@ POST /api/v1/pairing/codes
 GET /api/v1/pairing/devices
 DELETE /api/v1/pairing/devices/:id
 GET /api/v1/pairing/whoami
+GET /api/v1/proactive/logs
 GET /api/v1/runs/:run_id
 POST /api/v1/runs/:run_id/cancel
 GET /api/v1/runs/:run_id/events

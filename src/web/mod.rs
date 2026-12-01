@@ -41,6 +41,7 @@ mod auth;
 mod chat_abort;
 mod config;
 mod governance;
+mod inner_life;
 mod memory;
 mod metrics;
 mod middleware;

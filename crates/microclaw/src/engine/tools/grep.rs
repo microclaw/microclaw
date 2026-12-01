@@ -146,6 +146,14 @@ fn grep_recursive(
                     continue;
                 }
             }
+            // Same rule as read_file's path guard: never read through a
+            // symlink, which could point outside the workspace.
+            if std::fs::symlink_metadata(&entry_path)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(true)
+            {
+                continue;
+            }
             *file_count += 1;
             grep_file(&entry_path, re, results)?;
             if results.len() >= 500 {
@@ -232,6 +240,23 @@ mod tests {
         assert!(result.content.contains("world.txt"));
         // Should NOT match the .rs file
         assert!(!result.content.contains("hello.rs"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_grep_does_not_read_through_symlinks() {
+        let dir = setup_grep_dir();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "outside-marker\n").unwrap();
+        std::os::unix::fs::symlink(outside.path().join("secret.txt"), dir.join("link.txt"))
+            .unwrap();
+        let tool = GrepTool::new(".");
+        let result = tool
+            .execute(json!({"pattern": "outside-marker", "path": dir.to_str().unwrap()}))
+            .await;
+        assert!(!result.is_error);
+        assert!(result.content.contains("No matches"), "{}", result.content);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

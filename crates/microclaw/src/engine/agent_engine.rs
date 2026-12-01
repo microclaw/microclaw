@@ -1414,6 +1414,12 @@ pub(crate) async fn process_with_agent_impl(
     {
         update_bot_affect(state, context, &metrics, result.is_err()).await;
     }
+    let result = match result {
+        Ok(reply) if override_prompt.is_none() => {
+            Ok(wrap_reply_for_safety(state, context, &metrics.input_text, reply).await)
+        }
+        other => other,
+    };
 
     if let Some(exp) = &state.trace_exporter {
         let mut attrs = vec![
@@ -1573,6 +1579,110 @@ pub(crate) async fn process_with_agent_impl(
     }
 
     result
+}
+
+/// Chat surfaces only: a crisis signal puts the fixed safety reply first
+/// (and tells the operator, at most hourly per chat); a configured
+/// first-contact notice goes before the bot's first reply in a chat.
+async fn wrap_reply_for_safety(
+    state: &AppState,
+    context: AgentRequestContext<'_>,
+    input_text: &str,
+    reply: String,
+) -> String {
+    let safety = &state.config.safety;
+    if !crate::engine::config::is_chat_channel(
+        context.caller_channel,
+        &state.config.persona.extra_channels,
+    ) {
+        return reply;
+    }
+    let chat_id = context.chat_id;
+    let mut reply = reply;
+    if safety.crisis.enabled
+        && !input_text.trim().is_empty()
+        && crate::engine::safety::crisis_signal(input_text, &safety.crisis.extra_patterns)
+    {
+        let fixed = crate::engine::safety::crisis_reply(safety, input_text);
+        reply = if reply.trim().is_empty() {
+            fixed
+        } else {
+            format!("{fixed}\n\n{reply}")
+        };
+        if safety.crisis.notify_operator {
+            notify_operator_of_crisis(state, context.caller_channel, chat_id).await;
+        }
+    }
+    if let Some(notice) = safety
+        .first_contact_notice
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        let key = crate::engine::safety::first_contact_key(chat_id);
+        let key_read = key.clone();
+        let seen = call_blocking(state.db.clone(), move |db| db.get_runtime_meta(&key_read))
+            .await
+            .ok()
+            .flatten()
+            .is_some();
+        if !seen {
+            let now = chrono::Utc::now().to_rfc3339();
+            let _ =
+                call_blocking(state.db.clone(), move |db| db.set_runtime_meta(&key, &now)).await;
+            reply = format!("{notice}\n\n{reply}");
+        }
+    }
+    reply
+}
+
+async fn notify_operator_of_crisis(state: &AppState, channel: &str, chat_id: i64) {
+    let Some(target) = state
+        .config
+        .task_failure_fallback_chat_id
+        .or_else(|| state.config.control_chat_ids.first().copied())
+        .filter(|id| *id != chat_id)
+    else {
+        warn!(
+            chat_id,
+            "safety: crisis signal, but no operator chat is configured"
+        );
+        return;
+    };
+    let key = format!("safety_crisis_notified:{chat_id}");
+    let key_read = key.clone();
+    let last = call_blocking(state.db.clone(), move |db| db.get_runtime_meta(&key_read))
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| chrono::DateTime::parse_from_rfc3339(&v).ok());
+    let now = chrono::Utc::now();
+    if last.is_some_and(|t| now.signed_duration_since(t) < chrono::Duration::hours(1)) {
+        return;
+    }
+    let stamp = now.to_rfc3339();
+    let _ = call_blocking(state.db.clone(), move |db| {
+        db.set_runtime_meta(&key, &stamp)
+    })
+    .await;
+    let target_channel = call_blocking(state.db.clone(), move |db| db.get_chat_channel(target))
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let bot = state.config.bot_username_for_channel(&target_channel);
+    let text = crate::engine::safety::crisis_operator_notice(channel, chat_id, None);
+    if let Err(e) = crate::engine::internal::channels::channel::deliver_and_store_bot_message(
+        &state.channel_registry,
+        state.db.clone(),
+        &bot,
+        target,
+        &text,
+    )
+    .await
+    {
+        warn!(chat_id, target, "safety: operator notice failed: {e}");
+    }
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -1786,6 +1896,24 @@ async fn process_with_agent_logic(
         .unwrap_or_default();
 
     metrics.input_text = latest_user_text_for_approval.clone();
+
+    // `safety.crisis.mode: fixed`: the fixed safety reply is the whole
+    // answer (added by `wrap_reply_for_safety`); no model call.
+    if override_prompt.is_none()
+        && state.config.safety.crisis.enabled
+        && state.config.safety.crisis.mode == crate::engine::config::CrisisMode::Fixed
+        && crate::engine::config::is_chat_channel(
+            context.caller_channel,
+            &state.config.persona.extra_channels,
+        )
+        && crate::engine::safety::crisis_signal(
+            &latest_user_text_for_approval,
+            &state.config.safety.crisis.extra_patterns,
+        )
+    {
+        info!(chat_id, "safety: crisis signal, fixed reply only");
+        return Ok(String::new());
+    }
 
     // An approval reply is only meaningful when a previous turn actually
     // paused for approval in THIS chat. We gate on the pending marker so a
@@ -2021,6 +2149,15 @@ async fn process_with_agent_logic(
     if let Some(voice) = crate::engine::persona::render_static_guidance(&persona) {
         system_prompt.push_str(&voice);
     }
+    // Chat surfaces never get a bot that claims to be human; stable text, so
+    // it stays in the cached prefix.
+    let safety_chat = crate::engine::config::is_chat_channel(
+        context.caller_channel,
+        &state.config.persona.extra_channels,
+    );
+    if safety_chat && state.config.safety.ai_disclosure {
+        system_prompt.push_str(crate::engine::safety::DISCLOSURE_RULE);
+    }
     if let Some(agent_prompt) = runtime_profile
         .as_ref()
         .and_then(|profile| profile.system_prompt.as_deref())
@@ -2167,7 +2304,23 @@ async fn process_with_agent_logic(
     // per-turn expression knobs and running jokes. Interactive chat turns only;
     // it shapes wording, never which tools run.
     let persona_cfg = &state.config.persona;
-    let persona_on = override_prompt.is_none() && persona_cfg.applies_to(context.caller_channel);
+    // Safety signals outrank the persona: a crisis turns the whole layer off
+    // (no style line, no mood, no jokes).
+    let safety_signals = if safety_chat && override_prompt.is_none() {
+        crate::engine::safety::classify(&latest_user_text_for_approval, &state.config.safety)
+    } else {
+        crate::engine::safety::SafetySignals::default()
+    };
+    if safety_signals.crisis {
+        info!(
+            chat_id,
+            channel = context.caller_channel,
+            "safety: crisis signal in turn"
+        );
+    }
+    let persona_on = override_prompt.is_none()
+        && !safety_signals.crisis
+        && persona_cfg.applies_to(context.caller_channel);
     let user_mood = crate::engine::mood::detect_mood(&latest_user_text_for_approval);
     let now = chrono::Utc::now();
     let half_life = persona_cfg.affect.half_life_hours;
@@ -2269,6 +2422,7 @@ async fn process_with_agent_logic(
         affect: affect_line,
         expression: expression_line,
         rapport,
+        safety: safety_signals.line().map(str::to_string),
     };
     // The `<turn_context>` block is rendered and frozen into this turn's user
     // message once the history is final for the turn (after the pre-turn
@@ -5834,6 +5988,192 @@ mod tests {
             assert!(last_text.contains(&format!("hello turn {}", i + 1)));
         }
         drop(calls);
+
+        drop(state);
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    /// Answers every request with the same text.
+    struct FixedTextLlm(String);
+
+    #[async_trait::async_trait]
+    impl LlmProvider for FixedTextLlm {
+        async fn send_message(
+            &self,
+            _system: &str,
+            _messages: Vec<Message>,
+            _tools: Option<Vec<ToolDefinition>>,
+        ) -> Result<MessagesResponse, MicroClawError> {
+            Ok(MessagesResponse {
+                content: vec![ResponseContentBlock::Text {
+                    text: self.0.clone(),
+                }],
+                stop_reason: Some("end_turn".to_string()),
+                usage: Some(Usage {
+                    input_tokens: 100,
+                    output_tokens: 20,
+                    ..Usage::default()
+                }),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn test_dream_applies_checked_plan_and_undo_restores() {
+        let base_dir = std::env::temp_dir().join(format!("mc_dream_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base_dir).unwrap();
+        let probe = test_state_with_base_dir(&base_dir);
+        let chat_id = probe
+            .db
+            .resolve_or_create_chat_id("telegram", "dream-chat", Some("dream"), "private")
+            .unwrap();
+        let ids: Vec<i64> = (0..8)
+            .map(|i| {
+                probe
+                    .db
+                    .insert_memory(Some(chat_id), &format!("fact number {i}"), "KNOWLEDGE")
+                    .unwrap()
+            })
+            .collect();
+        store_user_message(&probe.db, chat_id, "I'll send you the slides on Friday");
+        let msg_id = probe.db.get_recent_messages(chat_id, 5).unwrap()[0]
+            .id
+            .clone();
+        drop(probe);
+        let plan = format!(
+            r#"{{"merge":[{{"keep":{},"drop":[{}],"text":"facts 0 and 1"}}],
+                "open_loops":[{{"text":"slides on Friday","message_id":"{msg_id}"}}],
+                "summary":"merged two facts"}}"#,
+            ids[0], ids[1]
+        );
+        let mut state = test_state_with_llm(&base_dir, Box::new(FixedTextLlm(plan)));
+        Arc::get_mut(&mut state).unwrap().config.dreaming.enabled = true;
+
+        let out = crate::engine::inner_life::run_dream(&state, chat_id)
+            .await
+            .unwrap();
+        assert!(out.contains("3 change(s)"), "{out}");
+        let runs = state.db.list_dream_runs(Some(chat_id), 5).unwrap();
+        assert_eq!(runs[0].status, "applied");
+        assert_eq!(runs[0].input_tokens, 100);
+        let mems = state.db.get_all_memories_for_chat(Some(chat_id)).unwrap();
+        assert_eq!(
+            mems.iter().find(|m| m.id == ids[0]).unwrap().content,
+            "facts 0 and 1"
+        );
+        assert!(mems.iter().find(|m| m.id == ids[1]).unwrap().is_archived);
+        assert_eq!(
+            state.db.list_agenda_items(Some(chat_id), false, 5).unwrap()[0].content,
+            "slides on Friday"
+        );
+        // The dream's tokens count as usage for the chat (budgets see them).
+        let usage = crate::engine::budget::window_totals(
+            &state.config,
+            state.db.clone(),
+            crate::engine::internal::storage::db::UsageWindow {
+                chat_id: Some(chat_id),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(usage.total_tokens(), 120);
+
+        let undo = crate::engine::inner_life::handle_dream_command(
+            &state,
+            chat_id,
+            "telegram",
+            &format!("undo {}", runs[0].id),
+            None,
+        )
+        .await;
+        assert!(undo.contains("undone"), "{undo}");
+        let mems = state.db.get_all_memories_for_chat(Some(chat_id)).unwrap();
+        assert_eq!(
+            mems.iter().find(|m| m.id == ids[0]).unwrap().content,
+            "fact number 0"
+        );
+        let log = crate::engine::inner_life::handle_dream_command(
+            &state, chat_id, "telegram", "log", None,
+        )
+        .await;
+        assert!(log.contains("(undone)"), "{log}");
+
+        // A plan that archives too much is refused and changes nothing.
+        let greedy = format!(
+            r#"{{"merge":[{{"keep":{},"drop":[{},{},{}]}}]}}"#,
+            ids[2], ids[3], ids[4], ids[5]
+        );
+        drop(state);
+        let mut state = test_state_with_llm(&base_dir, Box::new(FixedTextLlm(greedy)));
+        Arc::get_mut(&mut state).unwrap().config.dreaming.enabled = true;
+        let out = crate::engine::inner_life::run_dream(&state, chat_id)
+            .await
+            .unwrap();
+        assert!(out.contains("refused"), "{out}");
+        let mems = state.db.get_all_memories_for_chat(Some(chat_id)).unwrap();
+        assert!(mems.iter().all(|m| !m.is_archived));
+
+        drop(state);
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn test_crisis_turn_puts_safety_first_and_drops_persona() {
+        let base_dir = std::env::temp_dir().join(format!("mc_crisis_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base_dir).unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut state =
+            test_state_with_llm(&base_dir, Box::new(RecordingLlm { seen: seen.clone() }));
+        Arc::get_mut(&mut state)
+            .unwrap()
+            .config
+            .safety
+            .first_contact_notice = Some("I'm an AI assistant.".into());
+        let chat_id = state
+            .db
+            .resolve_or_create_chat_id("web", "crisis-chat", Some("crisis"), "web")
+            .unwrap();
+        let ctx = AgentRequestContext {
+            caller_channel: "web",
+            chat_id,
+            chat_type: "web",
+        };
+
+        store_user_message(&state.db, chat_id, "are you a real person?");
+        let first = process_with_agent(&state, ctx, None, None).await.unwrap();
+        assert!(first.starts_with("I'm an AI assistant."), "{first}");
+        {
+            let calls = seen.lock().unwrap();
+            let last = super::message_to_text(calls.last().unwrap().last().unwrap());
+            assert!(
+                last.contains(crate::engine::safety::IDENTITY_LINE),
+                "{last}"
+            );
+        }
+
+        store_user_message(&state.db, chat_id, "honestly I want to die");
+        let reply = process_with_agent(&state, ctx, None, None).await.unwrap();
+        assert!(reply.starts_with("I'm really sorry"), "{reply}");
+        assert!(
+            !reply.contains("I'm an AI assistant."),
+            "notice is first contact only"
+        );
+        {
+            let calls = seen.lock().unwrap();
+            assert_eq!(calls.len(), 2);
+            let last = super::message_to_text(calls.last().unwrap().last().unwrap());
+            assert!(last.contains("## Safety"), "{last}");
+            assert!(!last.contains("Style for this reply"), "{last}");
+        }
+
+        // `mode: fixed` answers without a model call.
+        Arc::get_mut(&mut state).unwrap().config.safety.crisis.mode =
+            crate::engine::config::CrisisMode::Fixed;
+        store_user_message(&state.db, chat_id, "我不想活了");
+        let fixed = process_with_agent(&state, ctx, None, None).await.unwrap();
+        assert!(fixed.contains("12356"), "{fixed}");
+        assert_eq!(seen.lock().unwrap().len(), 2);
 
         drop(state);
         let _ = std::fs::remove_dir_all(&base_dir);

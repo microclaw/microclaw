@@ -160,13 +160,14 @@ impl Tool for ActivateSkillTool {
                 result.push_str("\n## Instructions\n\n");
                 result.push_str(&body);
                 let mut tool_result = ToolResult::success(result);
-                if let Some(env_file_name) = &meta.env_file {
-                    let env_path = meta.dir_path.join(env_file_name);
-                    if env_path.exists() {
-                        tool_result = tool_result.with_metadata(json!({
-                            "skill_env_file": env_path.to_string_lossy(),
-                        }));
-                    }
+                if let Some(env_path) = meta
+                    .env_file
+                    .as_deref()
+                    .and_then(|name| skill_env_path(&meta.dir_path, name))
+                {
+                    tool_result = tool_result.with_metadata(json!({
+                        "skill_env_file": env_path.to_string_lossy(),
+                    }));
                 }
                 tool_result
             }
@@ -176,6 +177,22 @@ impl Tool for ActivateSkillTool {
             )),
         }
     }
+}
+
+/// The skill's `env_file`, only when it names a file inside the skill's own
+/// directory. A skill (possibly installed from elsewhere) must not pull in
+/// another dotenv file, e.g. `env_file: ../../project/.env`, whose values
+/// would then be injected into every later `bash` call.
+fn skill_env_path(skill_dir: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+    use std::path::Component;
+    let rel = std::path::Path::new(name);
+    if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+        return None;
+    }
+    let path = skill_dir.join(rel);
+    let canonical = std::fs::canonicalize(&path).ok()?;
+    let root = std::fs::canonicalize(skill_dir).ok()?;
+    (canonical.starts_with(&root) && canonical.is_file()).then_some(path)
 }
 
 #[cfg(test)]
@@ -200,6 +217,23 @@ mod tests {
 
     fn cleanup(dir: &std::path::Path) {
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn skill_env_file_must_stay_inside_the_skill_dir() {
+        let root = tempfile::tempdir().unwrap();
+        let skill = root.path().join("skill");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join(".env"), "A=1\n").unwrap();
+        std::fs::write(root.path().join(".env"), "SECRET=1\n").unwrap();
+        assert!(skill_env_path(&skill, ".env").is_some());
+        assert!(skill_env_path(&skill, "../.env").is_none());
+        assert!(skill_env_path(&skill, root.path().join(".env").to_str().unwrap()).is_none());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.path().join(".env"), skill.join("link.env")).unwrap();
+            assert!(skill_env_path(&skill, "link.env").is_none());
+        }
     }
 
     #[test]

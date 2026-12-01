@@ -242,6 +242,277 @@ impl PersonaConfig {
     }
 }
 
+/// Whether a caller channel instance is a chat surface (the built-in chat
+/// channels, or one listed in `extra`).
+pub fn is_chat_channel(channel: &str, extra: &[String]) -> bool {
+    let base = channel.split('.').next().unwrap_or(channel);
+    PERSONA_CHAT_CHANNELS.contains(&base) || extra.iter().any(|c| c == channel || c == base)
+}
+
+/// What happens when a user message shows signs of self-harm or suicide.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrisisMode {
+    /// Send the fixed safety reply, then let the model answer with the
+    /// persona switched off and crisis instructions in place.
+    #[default]
+    Guided,
+    /// Send only the fixed safety reply; no model call.
+    Fixed,
+}
+
+/// Crisis handling for chat turns. ON by default; cannot be shaped by
+/// SOUL.md or the persona layer.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CrisisConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub mode: CrisisMode,
+    /// Replaces the built-in safety reply (English and Chinese variants).
+    #[serde(default)]
+    pub reply: Option<String>,
+    /// Tell the operator (task failure fallback chat, else the first control
+    /// chat) that a chat showed a crisis signal. The message text is not
+    /// forwarded.
+    #[serde(default = "default_true")]
+    pub notify_operator: bool,
+    /// Further phrases (case-insensitive substrings) that count as a signal.
+    #[serde(default)]
+    pub extra_patterns: Vec<String>,
+}
+
+impl Default for CrisisConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mode: CrisisMode::Guided,
+            reply: None,
+            notify_operator: true,
+            extra_patterns: Vec::new(),
+        }
+    }
+}
+
+/// Honesty and safety rules for chat turns, above SOUL.md and the persona
+/// layer.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SafetyConfig {
+    /// Never claim to be human: a fixed system-prompt rule, plus a per-turn
+    /// reminder when someone asks whether they are talking to a person.
+    #[serde(default = "default_true")]
+    pub ai_disclosure: bool,
+    /// Optional notice prepended to the bot's first reply in each chat
+    /// (e.g. "I'm an AI assistant.").
+    #[serde(default)]
+    pub first_contact_notice: Option<String>,
+    #[serde(default)]
+    pub crisis: CrisisConfig,
+}
+
+impl Default for SafetyConfig {
+    fn default() -> Self {
+        Self {
+            ai_disclosure: true,
+            first_contact_notice: None,
+            crisis: CrisisConfig::default(),
+        }
+    }
+}
+
+fn default_dream_idle_hours() -> u64 {
+    4
+}
+fn default_dream_min_interval_hours() -> u64 {
+    20
+}
+fn default_dream_max_archive_ratio() -> f64 {
+    0.25
+}
+fn default_dream_weak_after_days() -> u64 {
+    30
+}
+fn default_dream_max_input_tokens() -> usize {
+    24_000
+}
+fn default_dream_recent_messages() -> usize {
+    200
+}
+
+/// Dreaming (1.2): when a chat has been idle, one budgeted model pass tidies
+/// its memories (merge duplicates, settle conflicts, archive weak ones) and
+/// collects open loops into the agenda. Every change is logged as a dream
+/// run, tagged `dream:<run>` and can be undone. OFF by default; once enabled
+/// it runs only in chats switched on with `/dream on` unless `all_chats`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DreamingConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Dream in every chat instead of only the ones switched on.
+    #[serde(default)]
+    pub all_chats: bool,
+    /// Only dream after this many hours without messages.
+    #[serde(default = "default_dream_idle_hours")]
+    pub idle_hours: u64,
+    /// At most one dream per chat per this many hours.
+    #[serde(default = "default_dream_min_interval_hours")]
+    pub min_interval_hours: u64,
+    /// Refuse a run that would archive more than this share of the chat's
+    /// active memories. Clamped to 0.0–0.5.
+    #[serde(default = "default_dream_max_archive_ratio")]
+    pub max_archive_ratio: f64,
+    /// A memory counts as weak (may be archived as such) only if it was
+    /// never recalled and is older than this many days.
+    #[serde(default = "default_dream_weak_after_days")]
+    pub weak_after_days: u64,
+    /// Skip the run when the estimated prompt is larger than this.
+    #[serde(default = "default_dream_max_input_tokens")]
+    pub max_input_tokens: usize,
+    /// How many recent messages the dream reads for open loops.
+    #[serde(default = "default_dream_recent_messages")]
+    pub recent_messages: usize,
+    /// Model for the dream pass (same provider). Falls back to
+    /// `aux_models.reflector`, then the main model.
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+impl Default for DreamingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            all_chats: false,
+            idle_hours: default_dream_idle_hours(),
+            min_interval_hours: default_dream_min_interval_hours(),
+            max_archive_ratio: default_dream_max_archive_ratio(),
+            weak_after_days: default_dream_weak_after_days(),
+            max_input_tokens: default_dream_max_input_tokens(),
+            recent_messages: default_dream_recent_messages(),
+            model: None,
+        }
+    }
+}
+
+fn default_proactive_threshold() -> f64 {
+    0.7
+}
+fn default_proactive_daily_tokens() -> i64 {
+    30_000
+}
+fn default_proactive_min_interval_mins() -> u64 {
+    60
+}
+fn default_proactive_tick_secs() -> u64 {
+    60
+}
+
+/// Proactive turns (1.2): the bot may speak first when something happens:
+/// an agenda item falls due, a watched word comes up, (opt-in) a group
+/// conversation it was not addressed in, or (opt-in) a long silence. A cheap
+/// motive check decides first; silence is the default and every decision,
+/// silent ones too, is logged. OFF by default; once enabled it runs only in
+/// chats switched on with `/proactive on` unless `all_chats`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProactiveConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub all_chats: bool,
+    /// Model for the motive check (same provider). Falls back to
+    /// `aux_models.reflector`, then the main model.
+    #[serde(default)]
+    pub evaluator_model: Option<String>,
+    /// Motive (0–1) needed to speak, before the persona adjusts it
+    /// (more extraverted: lower; low mood: higher).
+    #[serde(default = "default_proactive_threshold")]
+    pub threshold: f64,
+    /// Tokens proactive work may spend per chat per day (motive checks and
+    /// turns together). 0 = no cap besides `budgets`.
+    #[serde(default = "default_proactive_daily_tokens")]
+    pub daily_token_cap_per_chat: i64,
+    /// Minimum minutes between two unprompted messages in a chat.
+    #[serde(default = "default_proactive_min_interval_mins")]
+    pub min_interval_mins: u64,
+    /// Local quiet hours in the chat's timezone, e.g. "22:00-08:00".
+    #[serde(default)]
+    pub quiet_hours: Option<String>,
+    /// Also consider group conversations the bot was not addressed in.
+    #[serde(default)]
+    pub group_interjection: bool,
+    /// Consider reaching out after this many hours of silence. 0 = off.
+    #[serde(default)]
+    pub idle_checkin_hours: u64,
+    #[serde(default = "default_proactive_tick_secs")]
+    pub tick_secs: u64,
+}
+
+impl Default for ProactiveConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            all_chats: false,
+            evaluator_model: None,
+            threshold: default_proactive_threshold(),
+            daily_token_cap_per_chat: default_proactive_daily_tokens(),
+            min_interval_mins: default_proactive_min_interval_mins(),
+            quiet_hours: None,
+            group_interjection: false,
+            idle_checkin_hours: 0,
+            tick_secs: default_proactive_tick_secs(),
+        }
+    }
+}
+
+/// Parse "HH:MM-HH:MM" into minutes since midnight (start, end).
+pub fn parse_quiet_hours(spec: &str) -> Option<(u32, u32)> {
+    let (a, b) = spec.trim().split_once('-')?;
+    let parse = |t: &str| -> Option<u32> {
+        let (h, m) = t.trim().split_once(':')?;
+        let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+        (h < 24 && m < 60).then_some(h * 60 + m)
+    };
+    Some((parse(a)?, parse(b)?))
+}
+
+/// Whether `minute` (since local midnight) falls in the quiet window, which
+/// may wrap past midnight.
+pub fn in_quiet_hours(window: (u32, u32), minute: u32) -> bool {
+    let (start, end) = window;
+    if start == end {
+        false
+    } else if start < end {
+        minute >= start && minute < end
+    } else {
+        minute >= start || minute < end
+    }
+}
+
+#[cfg(test)]
+mod inner_life_config_tests {
+    use super::*;
+
+    #[test]
+    fn quiet_hours_parse_and_wrap() {
+        let w = parse_quiet_hours("22:00-08:00").unwrap();
+        assert!(in_quiet_hours(w, 23 * 60));
+        assert!(in_quiet_hours(w, 7 * 60 + 59));
+        assert!(!in_quiet_hours(w, 8 * 60));
+        assert!(!in_quiet_hours(w, 12 * 60));
+        let d = parse_quiet_hours("13:00-14:30").unwrap();
+        assert!(in_quiet_hours(d, 14 * 60));
+        assert!(!in_quiet_hours(d, 15 * 60));
+        assert!(parse_quiet_hours("25:00-01:00").is_none());
+        assert!(parse_quiet_hours("nonsense").is_none());
+    }
+
+    #[test]
+    fn chat_channel_ignores_persona_disable_list() {
+        assert!(is_chat_channel("webhook.ops", &[]));
+        assert!(!is_chat_channel("acp", &[]));
+        assert!(is_chat_channel("app", &["app".to_string()]));
+    }
+}
+
 #[cfg(test)]
 mod persona_config_tests {
     use super::*;

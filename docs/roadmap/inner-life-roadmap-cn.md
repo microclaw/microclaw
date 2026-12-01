@@ -1,6 +1,7 @@
 # 内在生活路线图：验证 1.1.2 → P2 做梦 → P3 主动思考 → SDK 窗口
 
 > 状态：Active（2026-11-30，按同类项目调研修订）。P1 已在 1.1.2 交付，见 [`inner-life-p1-plan-cn.md`](./inner-life-p1-plan-cn.md)。
+> **1.2.0（2026-11-30）合并交付了下文的 1.1.3 合规与加固、1.2.0 做梦第一版、1.3.0 主动思考**，见 `CHANGELOG.md` 与 `site/docs/inner-life.md`。仍待做：真实模型冒烟、LLM 打分的漂移评测与盲评 A/B（需要模型 key），做梦的四个 flag 阶段，以及 2027 Q1 部分。
 > 调研依据：[`../reports/claw-landscape-2026-11-cn.md`](../reports/claw-landscape-2026-11-cn.md)（OpenClaw、Hermes Agent、nanobot、ZeroClaw、NanoClaw、IronClaw、Moltis 等，截至 2026-11）。
 > 定位：**有灵魂，但可控**。每个自主行为都要能回答"它做了什么、为什么、花了多少"，并受审计、预算和 operator 约束。
 

@@ -1346,7 +1346,7 @@ relevant update, a gentle nudge on something they asked for), write ONE short, f
 /// stay silent: empty replies, the SKIP sentinel (tolerating trailing
 /// punctuation like "SKIP."), and system refusals (token budget) that would
 /// otherwise be re-delivered on every sweep.
-fn proactive_deliverable(response: &str) -> Option<&str> {
+pub(crate) fn proactive_deliverable(response: &str) -> Option<&str> {
     let trimmed = response.trim();
     if trimmed.is_empty() {
         return None;

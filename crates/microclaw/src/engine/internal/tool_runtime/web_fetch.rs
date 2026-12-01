@@ -28,21 +28,44 @@ fn http_client(timeout_secs: u64) -> reqwest::Client {
     client
 }
 
-fn http_client_no_redirect(timeout_secs: u64) -> reqwest::Client {
-    static CLIENTS: OnceLock<Mutex<HashMap<u64, reqwest::Client>>> = OnceLock::new();
+/// `guarded`: resolve through [`SsrfGuardResolver`] so a name that rebinds
+/// to an internal address between the pre-flight check and the connect is
+/// still refused.
+///
+/// [`SsrfGuardResolver`]: crate::engine::internal::tool_runtime::url_safety::SsrfGuardResolver
+fn http_client_no_redirect(timeout_secs: u64, guarded: bool) -> reqwest::Client {
+    static CLIENTS: OnceLock<Mutex<HashMap<(u64, bool), reqwest::Client>>> = OnceLock::new();
     let cache = CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(client) = cache.get(&timeout_secs) {
+    if let Some(client) = cache.get(&(timeout_secs, guarded)) {
         return client.clone();
     }
-    let client = reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent("MicroClaw/1.0")
-        .build()
-        .expect("failed to build HTTP client");
-    cache.insert(timeout_secs, client.clone());
+        .user_agent("MicroClaw/1.0");
+    if guarded {
+        builder = builder.dns_resolver(std::sync::Arc::new(
+            crate::engine::internal::tool_runtime::url_safety::SsrfGuardResolver,
+        ));
+    }
+    let client = builder.build().expect("failed to build HTTP client");
+    cache.insert((timeout_secs, guarded), client.clone());
     client
+}
+
+/// Whether a request to `url` must use the connect-time SSRF guard: private
+/// addresses are blocked and the host is not on the operator's allowlist
+/// (the same opt-out as the pre-flight check).
+fn needs_connect_guard(url: &Url, config: &WebFetchUrlValidationConfig) -> bool {
+    if !config.enabled || !config.block_private_ips {
+        return false;
+    }
+    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+    !config
+        .allowlist_hosts
+        .iter()
+        .any(|rule| host_matches_rule(&host, rule))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -489,11 +512,14 @@ pub async fn fetch_url_with_timeout_and_validation(
     let effective_url_validation = resolve_url_validation_config(url_validation).await?;
     validate_web_fetch_url(url, effective_url_validation.clone())?;
 
-    let client = http_client_no_redirect(timeout_secs.max(1));
     let mut current_url = Url::parse(url).map_err(|e| format!("invalid URL: {e}"))?;
     let mut redirects = 0usize;
 
     let resp = loop {
+        let client = http_client_no_redirect(
+            timeout_secs.max(1),
+            needs_connect_guard(&current_url, &effective_url_validation),
+        );
         let resp = client
             .get(current_url.clone())
             .send()

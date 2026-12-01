@@ -274,7 +274,14 @@ pub fn is_blocked(path: &Path) -> bool {
         };
         normalize_path(&abs)
     });
+    // A file that does not exist yet (a write target) under a symlinked
+    // directory: resolve the longest existing ancestor too, so
+    // `<ws>/link-to-ssh/authorized_keys` is judged by where it would land.
+    let via_ancestor = resolve_for_compare(path);
+    is_blocked_resolved(path, &resolved) || is_blocked_resolved(path, &via_ancestor)
+}
 
+fn is_blocked_resolved(path: &Path, resolved: &Path) -> bool {
     // Check against blocked absolute paths (both original and resolved)
     let original_str = path.to_string_lossy();
     let resolved_str = resolved.to_string_lossy();
@@ -322,8 +329,19 @@ pub fn is_blocked(path: &Path) -> bool {
 }
 
 fn validate_symlink_safety(path: &Path) -> Result<(), String> {
+    let abs = if path.is_relative() {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    } else {
+        path.to_path_buf()
+    };
+    // Walk the path the way the OS resolves it: every existing component is
+    // inspected before a later `..` can pop it, so `<ws>/sub/../link/x` still
+    // sees `<ws>/link`. Since any symlink is refused, popping on `..` matches
+    // what the kernel does for the rest of the walk.
     let mut cur = std::path::PathBuf::new();
-    for component in path.components() {
+    for component in abs.components() {
         match component {
             Component::RootDir => {
                 cur.push(Path::new("/"));
@@ -333,12 +351,11 @@ fn validate_symlink_safety(path: &Path) -> Result<(), String> {
             }
             Component::Normal(part) => {
                 cur.push(part);
-                if !cur.exists() {
+                // `symlink_metadata` (not `exists`) so a dangling symlink,
+                // whose target a write would create, is still caught.
+                let Ok(meta) = std::fs::symlink_metadata(&cur) else {
                     continue;
-                }
-                let meta = std::fs::symlink_metadata(&cur).map_err(|e| {
-                    format!("failed to inspect path component '{}': {e}", cur.display())
-                })?;
+                };
                 if meta.file_type().is_symlink() {
                     if cur == Path::new("/tmp") || cur == Path::new("/var") {
                         continue;
@@ -346,7 +363,10 @@ fn validate_symlink_safety(path: &Path) -> Result<(), String> {
                     return Err(format!("symlink component detected at '{}'", cur.display()));
                 }
             }
-            Component::CurDir | Component::ParentDir => {}
+            Component::ParentDir => {
+                cur.pop();
+            }
+            Component::CurDir => {}
         }
     }
     Ok(())
@@ -609,6 +629,39 @@ mod tests {
         assert_eq!(filtered.len(), 2);
         assert_eq!(filtered[0], "src/main.rs");
         assert_eq!(filtered[1], "README.md");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_behind_parent_dir_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("sub")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("link")).unwrap();
+        // `sub/..` used to hide `link` from the component walk.
+        let sneaky = dir.path().join("sub/../link/new.txt");
+        let err = check_path(sneaky.to_string_lossy().as_ref()).unwrap_err();
+        assert!(err.contains("symlink"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_symlink_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("dangling");
+        std::os::unix::fs::symlink(dir.path().join("missing/target"), &link).unwrap();
+        let err = check_path(link.to_string_lossy().as_ref()).unwrap_err();
+        assert!(err.contains("symlink"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_file_under_symlinked_ssh_dir_is_blocked() {
+        let dir = tempfile::tempdir().unwrap();
+        let ssh = dir.path().join("home/.ssh");
+        std::fs::create_dir_all(&ssh).unwrap();
+        std::os::unix::fs::symlink(&ssh, dir.path().join("keys")).unwrap();
+        assert!(is_blocked(&dir.path().join("keys/authorized_keys")));
     }
 
     #[test]

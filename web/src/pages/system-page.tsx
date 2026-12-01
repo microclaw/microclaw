@@ -10,6 +10,7 @@ import type { AuthState } from '../auth/use-auth'
 import type { ThemeMode } from '../lib/theme'
 import { ActivityCard } from '../system/activity'
 import { ApiKeysCard } from '../system/api-keys'
+import { InnerLifeSection } from '../system/inner-life-section'
 import { MemorySection } from '../system/memory-section'
 import { PairedDevicesCard } from '../system/paired-devices'
 import { ReadonlySettings } from '../system/readonly-settings'
@@ -107,6 +108,7 @@ export function SystemPage({ auth, version, sessionKey, hasSession }: {
         <UsageBudgetCard sessionKey={hasSession ? sessionKey : undefined} />
         <ActivityCard />
         <MemorySection />
+        <InnerLifeSection />
         <ReadonlySettings
           config={config}
           path={configPath}

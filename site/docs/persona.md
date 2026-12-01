@@ -10,6 +10,8 @@ sidebar_position: 8
 - **Its own mood** (opt-in): a pleasure / arousal / dominance value per chat. Thanks, complaints, failing tools or a long task that went through move it a little; it drifts back to its baseline over a few hours. Only a clear change is mentioned to the model, as a hint for tone.
 - **Running jokes**: the reflector keeps jokes and nicknames the chat shares as `RAPPORT` memories and brings one or two back on turns where humour fits.
 
+[Safety rules](./inner-life.md#safety-on-by-default) outrank all of it: the bot never claims to be human, and a message with signs of self-harm turns the whole layer off for that turn.
+
 None of this adds model calls. It only shapes wording: tools, approvals and risk checks are unaffected. It applies to interactive turns on chat channels (Telegram, Discord, Slack, Feishu, web, webhook), never to scheduled tasks, ACP, `microclaw run` or SDK embedding unless you list the channel.
 
 ## SOUL.md frontmatter

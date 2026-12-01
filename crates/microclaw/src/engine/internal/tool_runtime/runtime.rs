@@ -117,7 +117,8 @@ pub fn tool_risk(name: &str) -> ToolRisk {
         | "cancel_scheduled_task"
         | "replay_scheduled_task_dlq"
         | "structured_memory_delete"
-        | "structured_memory_update" => ToolRisk::Medium,
+        | "structured_memory_update"
+        | "agenda" => ToolRisk::Medium,
         // MCP tools are external code with unknown side effects; rating them
         // Low would let them sail under a `max_risk` policy that blocks
         // built-in write tools. Medium matches their SideEffect concurrency

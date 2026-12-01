@@ -81,6 +81,9 @@ pub fn build_help_response() -> String {
         "  /user [clear]        View or clear your USER.md profile",
         "  /usage [detail]      Today's usage, this chat, remaining budget",
         "  /persona [reset]     My persona, mood and last reply style here",
+        "  /dream [on|off|now|log|undo <run>]  Memory tidying while the chat is quiet",
+        "  /agenda [all|done <id>|drop <id>]   What I mean to do in this chat",
+        "  /proactive [on|off|log]             Whether I may speak first here, and why I didn't",
         "  /timezone [Area/City|reset]  This chat's timezone for reminders and the clock",
         "  /learning [run_id|journal] Show run evidence or the self-learning journal",
         "  /rewind [id]         List or restore conversation checkpoints",
@@ -554,6 +557,12 @@ pub async fn handle_chat_command_from(
     handle_chat_command(state, chat_id, caller_channel, command_text, sender_id).await
 }
 
+/// `Some(args)` when `text` is `cmd` or `cmd <args>`.
+fn command_args<'a>(text: &'a str, cmd: &str) -> Option<&'a str> {
+    let rest = text.strip_prefix(cmd)?;
+    (rest.is_empty() || rest.starts_with(' ')).then_some(rest)
+}
+
 pub async fn handle_chat_command(
     state: &AppState,
     chat_id: i64,
@@ -718,6 +727,43 @@ pub async fn handle_chat_command(
             &state.config.timezone,
             args,
         ));
+    }
+
+    if let Some(args) = command_args(trimmed, "/dream") {
+        return Some(
+            crate::engine::inner_life::handle_dream_command(
+                state,
+                chat_id,
+                caller_channel,
+                args,
+                sender_id,
+            )
+            .await,
+        );
+    }
+    if let Some(args) = command_args(trimmed, "/agenda") {
+        return Some(
+            crate::engine::inner_life::handle_agenda_command(
+                state,
+                chat_id,
+                caller_channel,
+                args,
+                sender_id,
+            )
+            .await,
+        );
+    }
+    if let Some(args) = command_args(trimmed, "/proactive") {
+        return Some(
+            crate::engine::inner_life::handle_proactive_command(
+                state,
+                chat_id,
+                caller_channel,
+                args,
+                sender_id,
+            )
+            .await,
+        );
     }
 
     if trimmed == "/persona" || trimmed.starts_with("/persona ") {
@@ -2488,6 +2534,9 @@ mod slash_command_tests {
             "/user",
             "/usage",
             "/persona",
+            "/dream",
+            "/agenda",
+            "/proactive",
             "/timezone",
             "/learning",
             "/rewind",

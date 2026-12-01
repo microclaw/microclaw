@@ -1,5 +1,6 @@
 pub mod a2a;
 pub mod activate_skill;
+pub mod agenda;
 pub mod apply_patch;
 pub mod background_process;
 pub mod bash;
@@ -199,6 +200,7 @@ impl ToolRegistry {
                 | "read_memory"
                 | "todo_read"
                 | "todo_write"
+                | "agenda"
                 | "send_message"
                 | "sessions_spawn"
                 | "subagents_list"
@@ -461,6 +463,7 @@ impl ToolRegistry {
                 db.clone(),
                 memory_backend.clone(),
             )),
+            Box::new(agenda::AgendaTool::new(db.clone())),
             Box::new(knowledge_graph::KnowledgeGraphQueryTool::new(db.clone())),
             Box::new(knowledge_graph::KnowledgeGraphAddTool::new(db.clone())),
             Box::new(session_search::SessionSearchTool::new(db.clone())),

@@ -289,6 +289,18 @@ fn split_frontmatter(text: &str) -> Option<(&str, &str)> {
 
 /// Lines for the cached system-prompt prefix (stable per SOUL), or `None`
 /// when the persona has neither verbal tics nor phrases to avoid.
+/// The SOUL persona in effect for a chat (per-chat SOUL first), or the
+/// default persona when there is no SOUL or no frontmatter.
+pub fn persona_for_chat(
+    config: &crate::engine::config::Config,
+    caller_channel: &str,
+    chat_id: i64,
+) -> Persona {
+    crate::engine::agent_engine::load_soul_content(config, caller_channel, chat_id)
+        .map(|raw| parse_soul(&raw).persona)
+        .unwrap_or_default()
+}
+
 pub fn render_static_guidance(persona: &Persona) -> Option<String> {
     if persona.verbal_tics.is_empty() && persona.avoid_phrases.is_empty() {
         return None;

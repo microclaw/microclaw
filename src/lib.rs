@@ -4,6 +4,7 @@ pub mod channels;
 pub mod doctor;
 pub mod eval;
 pub mod gateway;
+pub mod inner_life;
 pub mod outbox;
 pub mod provider_matrix;
 pub mod runtime;

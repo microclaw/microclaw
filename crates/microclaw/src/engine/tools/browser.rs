@@ -70,6 +70,36 @@ fn split_browser_command(command: &str) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
+/// The local file paths a browser command reads or writes: `upload <sel>
+/// <files…>`, `screenshot [path]`, `pdf <path>`, `state save|load <path>`.
+fn browser_file_args(args: &[String]) -> Vec<&str> {
+    fn non_flags(rest: &[String]) -> Vec<&str> {
+        rest.iter()
+            .map(String::as_str)
+            .filter(|a| !a.starts_with('-'))
+            .collect()
+    }
+    match args.first().map(String::as_str) {
+        Some("upload") => args.get(2..).map(non_flags).unwrap_or_default(),
+        Some("screenshot") | Some("pdf") => args.get(1..).map(non_flags).unwrap_or_default(),
+        Some("state") if matches!(args.get(1).map(String::as_str), Some("save" | "load")) => {
+            args.get(2..).map(non_flags).unwrap_or_default()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The browser runs outside the file tools, so the same path guard applies
+/// to the files it uploads or writes (no `~/.ssh/id_rsa` upload, no
+/// symlinked target).
+fn check_browser_file_args(args: &[String]) -> Result<(), String> {
+    for path in browser_file_args(args) {
+        let expanded = shellexpand::tilde(path).into_owned();
+        crate::engine::internal::tool_runtime::path_guard::check_path(&expanded)?;
+    }
+    Ok(())
+}
+
 impl BrowserTool {
     pub fn new(data_dir: &str) -> Self {
         BrowserTool {
@@ -184,16 +214,23 @@ impl Tool for BrowserTool {
                 ));
             }
         };
+        if let Err(e) = check_browser_file_args(&command_args) {
+            return ToolResult::error(e).with_error_type("path_policy_blocked");
+        }
         args.extend(command_args);
 
         let program = agent_browser_program();
         info!("Executing browser command via '{}'", program);
 
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(timeout_secs),
-            tokio::process::Command::new(&program).args(&args).output(),
-        )
-        .await;
+        let mut cmd = tokio::process::Command::new(&program);
+        cmd.args(&args);
+        for secret in
+            crate::engine::internal::tool_runtime::command_runner::inherited_server_secrets()
+        {
+            cmd.env_remove(secret);
+        }
+        let result =
+            tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), cmd.output()).await;
 
         match result {
             Ok(Ok(output)) => {
@@ -245,6 +282,17 @@ impl Tool for BrowserTool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn browser_file_arguments_go_through_the_path_guard() {
+        let args = |c: &str| split_browser_command(c).unwrap();
+        assert!(check_browser_file_args(&args("upload @e1 /home/u/.ssh/id_rsa")).is_err());
+        assert!(check_browser_file_args(&args("screenshot --full /srv/app/.env")).is_err());
+        assert!(check_browser_file_args(&args("state load /home/u/.aws/credentials")).is_err());
+        assert!(check_browser_file_args(&args("upload @e1 ./report.pdf")).is_ok());
+        assert!(check_browser_file_args(&args("open https://example.com/.env")).is_ok());
+        assert!(check_browser_file_args(&args("fill @e2 \"~/.ssh/id_rsa\"")).is_ok());
+    }
 
     #[test]
     fn test_split_browser_command() {

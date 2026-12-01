@@ -60,7 +60,7 @@ const sidebars = {
     {
       type: 'category',
       label: 'Usage',
-      items: ['usage', 'usage-and-budgets', 'upgrade-1.0', 'commands', 'plugins', 'web-operator-api', 'http-hook-trigger', 'skills', 'learning-foundry', 'tools', 'memory', 'persona', 'scheduler'],
+      items: ['usage', 'usage-and-budgets', 'upgrade-1.0', 'commands', 'plugins', 'web-operator-api', 'http-hook-trigger', 'skills', 'learning-foundry', 'tools', 'memory', 'persona', 'inner-life', 'scheduler'],
     },
     {
       type: 'category',

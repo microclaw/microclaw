@@ -395,6 +395,15 @@ pub struct Config {
     /// Persona layer: expression variation, the bot's own mood, rapport memories.
     #[serde(default)]
     pub persona: PersonaConfig,
+    /// AI disclosure and crisis handling, above SOUL.md and the persona layer.
+    #[serde(default)]
+    pub safety: SafetyConfig,
+    /// Dreaming: budgeted, undoable memory tidying and open-loop collection.
+    #[serde(default)]
+    pub dreaming: DreamingConfig,
+    /// Event-driven proactive turns with a motive check and a cost cap.
+    #[serde(default)]
+    pub proactive: ProactiveConfig,
     #[serde(default)]
     pub a2a: A2AConfig,
 
@@ -1205,6 +1214,9 @@ impl Config {
             sleep_time: SleepTimeConfig::default(),
             interjection: InterjectionConfig::default(),
             persona: PersonaConfig::default(),
+            safety: SafetyConfig::default(),
+            dreaming: DreamingConfig::default(),
+            proactive: ProactiveConfig::default(),
             a2a: A2AConfig::default(),
             openai_compat_body_overrides: HashMap::new(),
             openai_compat_body_overrides_by_provider: HashMap::new(),
@@ -1526,6 +1538,26 @@ impl Config {
     /// needs at least one delivery channel. An embedding host does not.
     fn normalize_and_validate(&mut self, require_channel: bool) -> Result<(), MicroClawError> {
         self.llm_provider = self.llm_provider.trim().to_lowercase();
+
+        self.dreaming.max_archive_ratio = if self.dreaming.max_archive_ratio.is_finite() {
+            self.dreaming.max_archive_ratio.clamp(0.0, 0.5)
+        } else {
+            0.25
+        };
+        self.proactive.threshold = if self.proactive.threshold.is_finite() {
+            self.proactive.threshold.clamp(0.0, 1.0)
+        } else {
+            0.7
+        };
+        if let Some(q) = self.proactive.quiet_hours.as_deref() {
+            if q.trim().is_empty() {
+                self.proactive.quiet_hours = None;
+            } else if parse_quiet_hours(q).is_none() {
+                return Err(MicroClawError::Config(format!(
+                    "proactive.quiet_hours must look like \"22:00-08:00\", got {q:?}"
+                )));
+            }
+        }
 
         self.model = resolve_model_name_with_fallback(&self.llm_provider, Some(&self.model), None);
         self.provider_presets =

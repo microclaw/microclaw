@@ -7,7 +7,7 @@
 
 use super::*;
 
-pub(crate) const SCHEMA_VERSION_CURRENT: i64 = 47;
+pub(crate) const SCHEMA_VERSION_CURRENT: i64 = 48;
 
 /// Oldest schema this binary upgrades from: the one MicroClaw 0.31.0 shipped.
 /// An older data directory must be opened by 0.31.0 first (see
@@ -33,6 +33,11 @@ pub(crate) const MIGRATION_NOTES: &[(i64, &str)] = &[
         47,
         "memory transparency (1.1): memory owner (stable sender id) and provenance, \
          recall tracking, compaction records, message sender ids",
+    ),
+    (
+        48,
+        "inner life (1.2): dream runs with snapshots, agenda items (open loops, the \
+         bot's own intents, watches) and the proactive decision log",
     ),
 ];
 
@@ -2000,6 +2005,65 @@ pub(crate) fn apply_schema_migrations(conn: &Connection) -> Result<(), MicroClaw
         )?;
         set_schema_version(conn, 47)?;
         version = 47;
+    }
+    if version < 48 {
+        // Inner life (1.2). `dream_runs` keeps what each dreaming pass changed
+        // (with a snapshot of the memories it read, for undo); it is a log and
+        // never a memory source. `agenda_items` holds open loops found by a
+        // dream, the bot's own intents and "when X comes up, do Y" watches.
+        // `proactive_logs` records every proactive decision, silent ones too.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS dream_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id INTEGER NOT NULL,
+                started_at TEXT NOT NULL,
+                finished_at TEXT,
+                status TEXT NOT NULL,
+                model TEXT,
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                memories_seen INTEGER NOT NULL DEFAULT 0,
+                summary TEXT,
+                changes_json TEXT NOT NULL DEFAULT '[]',
+                snapshot_json TEXT NOT NULL DEFAULT '[]',
+                error TEXT,
+                undone_at TEXT
+             );
+             CREATE INDEX IF NOT EXISTS idx_dream_runs_chat_started
+                ON dream_runs(chat_id, started_at);
+             CREATE TABLE IF NOT EXISTS agenda_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                content TEXT NOT NULL,
+                sender TEXT,
+                watch_pattern TEXT,
+                due_at TEXT,
+                status TEXT NOT NULL DEFAULT 'open',
+                origin TEXT NOT NULL,
+                source_message_id TEXT,
+                last_triggered_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS idx_agenda_items_chat_status
+                ON agenda_items(chat_id, status);
+             CREATE TABLE IF NOT EXISTS proactive_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                trigger TEXT NOT NULL,
+                decision TEXT NOT NULL,
+                motive REAL,
+                reason TEXT,
+                agenda_item_id INTEGER,
+                tokens INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE INDEX IF NOT EXISTS idx_proactive_logs_chat_created
+                ON proactive_logs(chat_id, created_at);",
+        )?;
+        set_schema_version(conn, 48)?;
+        version = 48;
     }
     if version != SCHEMA_VERSION_CURRENT {
         set_schema_version(conn, SCHEMA_VERSION_CURRENT)?;

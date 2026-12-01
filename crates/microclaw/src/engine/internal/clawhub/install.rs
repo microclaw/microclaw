@@ -38,6 +38,26 @@ pub struct InstallResult {
     pub warnings: Vec<String>,
 }
 
+/// A ClawHub slug names one directory under `skills_dir`: ASCII letters,
+/// digits, `.`, `_` and `-`, not starting with `.` or `-`, at most 128
+/// characters. Anything else (`..`, `/`, an absolute path) could make the
+/// install write, or `remove_dir_all`, outside the skills directory.
+pub fn validate_slug(slug: &str) -> Result<(), MicroClawError> {
+    let ok = !slug.is_empty()
+        && slug.len() <= 128
+        && !slug.starts_with(['.', '-'])
+        && slug
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if ok {
+        Ok(())
+    } else {
+        Err(MicroClawError::Config(format!(
+            "invalid ClawHub skill slug '{slug}': use letters, digits, '.', '_' and '-' only"
+        )))
+    }
+}
+
 /// Main install function
 pub async fn install_skill(
     client: &ClawHubClient,
@@ -47,6 +67,7 @@ pub async fn install_skill(
     lockfile_path: &Path,
     options: &InstallOptions,
 ) -> Result<InstallResult, MicroClawError> {
+    validate_slug(slug)?;
     // 1. Get skill metadata
     let meta = client.get_skill(slug).await?;
 
@@ -415,6 +436,18 @@ mod tests {
 
     fn temp_dest(tag: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("microclaw_clawhub_{tag}_{}", uuid::Uuid::new_v4()))
+    }
+
+    #[test]
+    fn slugs_that_leave_the_skills_dir_are_refused() {
+        for ok in ["demo", "pdf-tools", "web_search.v2", "A1"] {
+            assert!(super::validate_slug(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "", "..", "../x", "a/b", "/etc", ".hidden", "-x", "a\\b", "a b",
+        ] {
+            assert!(super::validate_slug(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

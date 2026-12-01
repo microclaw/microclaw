@@ -201,6 +201,20 @@ changes need `write` and are written to the audit log (`memory.update`,
 | GET | `/api/v1/memory/compactions` | What context compaction summarized, newest first. Query: `chat_id` or `session_key`, `limit` (≤ 200), `offset`. Each record: `method`, `messages_summarized`, `messages_kept`, `tokens_before`, `tokens_after`, `summary`, `reinjected` (`user_messages`, `files`). |
 | GET | `/api/v1/memory/compactions/:id` | One record, plus `summarized`: `{role, excerpt}` for every summarized message. |
 
+### Inner life (1.2)
+
+Dreams, the agenda and proactive decisions, over every chat. Reads need
+`read`; changes need `write` and are audited (`dream.undo`, `agenda.update`).
+The dream log is for people; it is never a memory source.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/v1/memory/dreams` | Dream runs, newest first. Query: `chat_id`, `limit` (≤ 200). Each run: `status` (`applied`, `nothing`, `refused`, `failed`, `skipped_budget`, `running`), `model`, `input_tokens`, `output_tokens`, `memories_seen`, `summary`, `error`, `undone_at`, `changes` (`archive` / `rewrite` / `open_loop` / `close_loop`, with the text replaced) and `described` (one line per change). |
+| POST | `/api/v1/memory/dreams/:id/undo` | Reverses a run: archived memories come back, rewritten ones get their old text unless edited since, opened loops are dropped, closed ones reopened. `404` if unknown or already undone. |
+| GET | `/api/v1/agenda` | Agenda items (`open_loop`, `intent`, `watch`), open first. Query: `chat_id`, `include_closed`, `limit` (≤ 500). |
+| PATCH | `/api/v1/agenda/:id` | Body `{status?, content?, due_at?}`; `status` is `open`, `done` or `dropped`; `due_at` is RFC 3339, `""` clears it. |
+| GET | `/api/v1/proactive/logs` | Proactive decisions, newest first, silent ones included. Query: `chat_id`, `limit` (≤ 500). Each: `trigger` (`agenda_due`, `watch`, `group`, `idle`), `decision` (`spoke`, `silent`, `skipped_budget`, `skipped_rate`, `failed`), `motive`, `reason`, `agenda_item_id`, `tokens`. |
+
 ## WebSocket gateway
 
 The gateway is reached by a WebSocket upgrade on `GET /` and is unchanged. It

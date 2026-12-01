@@ -611,6 +611,49 @@ web_session_idle_ttl_seconds: 300
 #   disabled_channels: []          # e.g. ["slack"] to keep a work channel plain
 #   extra_channels: []             # further chat channels (an embedding host's own chat surface)
 
+# Honesty and safety on chat channels, above SOUL.md and the persona layer
+# (site/docs/inner-life.md). Both checks are on by default.
+# safety:
+#   ai_disclosure: true            # never claim to be human; a reminder when someone asks
+#   first_contact_notice: ""       # e.g. "I'm an AI assistant." before the first reply in each chat
+#   crisis:
+#     enabled: true                # self-harm / suicide signals: persona off, fixed safety reply first
+#     mode: guided                 # guided: fixed reply + careful model reply; fixed: fixed reply only
+#     reply: ""                    # replaces the built-in reply (English / Chinese with hotlines)
+#     notify_operator: true        # tell task_failure_fallback_chat_id / first control chat (no text)
+#     extra_patterns: []           # more phrases that count as a signal
+
+# Dreaming: while a chat is quiet, one budgeted model pass tidies its memories
+# (merge duplicates, settle conflicts, archive weak ones) and lists open loops
+# in the agenda. Every change is logged (/dream log) and can be undone. OFF by
+# default; once enabled, only chats switched on with `/dream on` dream.
+# dreaming:
+#   enabled: false
+#   all_chats: false               # dream everywhere instead of per chat
+#   idle_hours: 4
+#   min_interval_hours: 20
+#   max_archive_ratio: 0.25        # refuse a run that archives more than this share
+#   weak_after_days: 30            # "weak" = never recalled and older than this
+#   max_input_tokens: 24000        # skip the run when the prompt would be larger
+#   recent_messages: 200
+#   # model: claude-haiku-4-5      # default: aux_models.reflector, then the main model
+
+# Proactive turns: the bot may speak first when an agenda item falls due or a
+# watched topic comes up (and, opt-in, in group talk or after a long silence).
+# A cheap motive check decides first; silence is the default; every decision is
+# logged (/proactive log). OFF by default; once enabled, only chats switched on
+# with `/proactive on`. Replaces `interjection` / `idle_checkin` when enabled.
+# proactive:
+#   enabled: false
+#   all_chats: false
+#   threshold: 0.7                 # motive needed to speak (persona and mood move it a little)
+#   daily_token_cap_per_chat: 30000
+#   min_interval_mins: 60          # between unprompted messages (agenda items are exempt)
+#   quiet_hours: "22:00-08:00"     # chat's local time; due items wait until it ends
+#   group_interjection: false
+#   idle_checkin_hours: 0          # 0 = off
+#   # evaluator_model: claude-haiku-4-5
+
 # Multimedia tools. All OFF by default. Credentials are shared via media.api_key
 # / media.base_url (falling back to MICROCLAW_OPENAI_API_KEY, OPENAI_API_KEY, or
 # top-level openai_api_key / openai_base_url). Individual tools may override the

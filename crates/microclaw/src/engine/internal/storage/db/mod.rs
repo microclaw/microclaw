@@ -460,6 +460,7 @@ impl Database {
 pub mod audit;
 pub mod auth;
 pub mod chats;
+pub mod inner_life;
 pub mod learning;
 pub mod memory;
 pub mod memory_records;
@@ -479,6 +480,7 @@ pub mod usage;
 pub use self::audit::*;
 pub use self::auth::*;
 pub use self::chats::*;
+pub use self::inner_life::*;
 pub use self::learning::*;
 pub use self::memory::*;
 pub use self::memory_records::*;

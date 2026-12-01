@@ -62,6 +62,26 @@ impl EnvFilter {
     }
 }
 
+/// Whether `name` is one of MicroClaw's own secrets (`MICROCLAW_*` and
+/// credential-like, e.g. `MICROCLAW_WEB_PASSWORD`). These are withheld from
+/// every child process, sandboxed or not: no tool or MCP server needs the
+/// Server's own credentials, and a prompt-injected `env` must not print them.
+pub fn is_server_secret_env(name: &str) -> bool {
+    name.to_ascii_uppercase().starts_with("MICROCLAW_")
+        && crate::engine::internal::tool_runtime::sandbox::looks_like_credential_env(name)
+}
+
+/// Names of this process's variables that [`is_server_secret_env`] withholds.
+pub fn inherited_server_secrets() -> Vec<std::ffi::OsString> {
+    std::env::vars_os()
+        .filter_map(|(name, _)| {
+            name.to_str()
+                .is_some_and(is_server_secret_env)
+                .then_some(name)
+        })
+        .collect()
+}
+
 pub fn shell_command(command: &str) -> CommandSpec {
     if cfg!(target_os = "windows") {
         CommandSpec {
@@ -149,6 +169,10 @@ pub fn build_command(spec: &CommandSpec, working_dir: Option<&Path>) -> tokio::p
         for name in filter.withheld_inherited() {
             cmd.env_remove(name);
         }
+    } else {
+        for name in inherited_server_secrets() {
+            cmd.env_remove(name);
+        }
     }
     #[cfg(target_os = "linux")]
     if let Some(rules) = spec.landlock.clone() {
@@ -164,6 +188,27 @@ pub fn build_command(spec: &CommandSpec, working_dir: Option<&Path>) -> tokio::p
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_secrets_are_recognised() {
+        assert!(is_server_secret_env("MICROCLAW_WEB_PASSWORD"));
+        assert!(is_server_secret_env("microclaw_openai_api_key"));
+        assert!(!is_server_secret_env("MICROCLAW_CONFIG"));
+        assert!(!is_server_secret_env("GITHUB_TOKEN"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unsandboxed_children_do_not_inherit_server_secrets() {
+        // A unique name so parallel tests cannot interfere.
+        let name = format!("MICROCLAW_TEST_{}_TOKEN", std::process::id());
+        std::env::set_var(&name, "s3cret-value");
+        let spec = shell_command(&format!("printf '%s' \"${{{name}:-unset}}\""));
+        assert!(spec.env_filter.is_none());
+        let out = build_command(&spec, None).output().await.unwrap();
+        std::env::remove_var(&name);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "unset");
+    }
 
     #[test]
     fn test_shell_command_shape() {

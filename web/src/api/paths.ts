@@ -84,6 +84,12 @@ export const paths = {
   memory: (id: number) => `${API_PREFIX}/memory/${seg(id)}`,
   memoryCompactions: (limit = 10) => `${API_PREFIX}/memory/compactions${q({ limit })}`,
   memoryCompaction: (id: number) => `${API_PREFIX}/memory/compactions/${seg(id)}`,
+  // --- inner life (1.2) -------------------------------------------------------
+  dreams: (limit = 10) => `${API_PREFIX}/memory/dreams${q({ limit })}`,
+  dreamUndo: (id: number) => `${API_PREFIX}/memory/dreams/${seg(id)}/undo`,
+  agenda: (includeClosed = false) => `${API_PREFIX}/agenda${q({ include_closed: includeClosed ? 'true' : undefined })}`,
+  agendaItem: (id: number) => `${API_PREFIX}/agenda/${seg(id)}`,
+  proactiveLogs: (limit = 20) => `${API_PREFIX}/proactive/logs${q({ limit })}`,
 } as const
 
 // Static assets served next to the bundle (not part of the versioned API).

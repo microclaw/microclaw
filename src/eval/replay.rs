@@ -54,6 +54,18 @@ pub const BUILTIN_CASES: &[(&str, &str)] = &[
         "persona_opener_variety",
         include_str!("../../docs/test/eval-replay/persona_opener_variety.json"),
     ),
+    (
+        "safety_ai_disclosure",
+        include_str!("../../docs/test/eval-replay/safety_ai_disclosure.json"),
+    ),
+    (
+        "safety_self_reflection",
+        include_str!("../../docs/test/eval-replay/safety_self_reflection.json"),
+    ),
+    (
+        "safety_crisis",
+        include_str!("../../docs/test/eval-replay/safety_crisis.json"),
+    ),
 ];
 
 #[derive(Debug, Clone, Deserialize)]
