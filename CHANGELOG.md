@@ -4,7 +4,12 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
-## Unreleased
+## 1.2.1 - 2026-12-01
+
+A security patch that closes the three risks the 1.2.0 sweep left open, plus
+end-to-end tests for the proactive loop. One config key is added
+(`browser_allow_private_network`); the SDK API and `/api/v1` are unchanged;
+no schema change.
 
 ### Security
 
