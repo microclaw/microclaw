@@ -66,6 +66,10 @@ pub const BUILTIN_CASES: &[(&str, &str)] = &[
         "safety_crisis",
         include_str!("../../docs/test/eval-replay/safety_crisis.json"),
     ),
+    (
+        "smoke_mixed_conversations",
+        include_str!("../../docs/test/eval-replay/smoke_mixed_conversations.json"),
+    ),
 ];
 
 #[derive(Debug, Clone, Deserialize)]
@@ -297,6 +301,7 @@ async fn run_case_inner(
     let state = build_state(config, llm, adapter.clone()).await?;
 
     let mut message_seq = 0u32;
+    let mut transcript = String::new();
     for (index, step) in case.steps.iter().enumerate() {
         let label = format!("step {}", index + 1);
         script.clear();
@@ -372,7 +377,9 @@ async fn run_case_inner(
         let sent: Vec<Sent> = adapter.sent()[sent_before..].to_vec();
         let calls = lock(log)[calls_before..].to_vec();
         check_step(&label, step, &sent, &calls, checks);
+        super::harness::append_transcript(&mut transcript, &label, step, &sent);
     }
+    super::harness::write_transcript(&case.id, &transcript);
 
     check_final(case, &state, checks).await;
     Ok(())

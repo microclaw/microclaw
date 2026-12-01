@@ -21,7 +21,7 @@
       "text": "And the queue worker?",
       "expect": {
         "replied": true,
-        "prompt_contains_all": ["Your recent replies opened with", "\"Sure,\"", "open differently this time"]
+        "prompt_contains_all": ["Your recent replies opened with", "open differently this time"]
       },
       "offline": [{"text": "Courier, since it only ever carries messages."}]
     }

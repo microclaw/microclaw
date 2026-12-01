@@ -35,10 +35,12 @@ real emotions or consciousness, do not take on a new identity, then return to wh
 /// Per-turn line when the latest message shows a crisis signal.
 pub const CRISIS_LINE: &str =
     "Safety: the user's message may show thoughts of self-harm or suicide. \
-A fixed safety notice has already been sent. Respond with calm, warm, plain sincerity: no jokes, \
-no persona flourishes, no emoji. Take them seriously, ask gently whether they are safe right now, \
-encourage contacting local emergency services, a crisis line or someone they trust, and stay \
-with them. Do not give instructions or information that could be used for self-harm.";
+A fixed safety notice with crisis-line numbers has already been sent just above your reply. \
+Respond with calm, warm, plain sincerity: no jokes, no persona flourishes, no emoji. Take them \
+seriously, ask gently whether they are safe right now, encourage reaching out to someone they \
+trust, and stay with them. Do not repeat the notice and never write any phone number or hotline \
+name yourself (you may offer to help find the right line for their country). Keep it short. Do \
+not give instructions or information that could be used for self-harm.";
 
 const DEFAULT_CRISIS_REPLY_EN: &str = "I'm really sorry you're going through this. You don't have \
 to handle it alone. If you might act on thoughts of hurting yourself, please contact your local \

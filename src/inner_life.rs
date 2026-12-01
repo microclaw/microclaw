@@ -235,7 +235,7 @@ async fn proactive_tick(state: &Arc<AppState>, cursors: &mut ProactiveCursors, s
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Decision {
+pub(crate) enum Decision {
     /// Not this chat, or quiet hours: try again later, nothing logged.
     Deferred,
     /// Logged (silent, skipped, failed or spoke).
@@ -269,6 +269,35 @@ async fn log_decision(
     Decision::Logged
 }
 
+fn chat_tz(state: &AppState, chat_id: i64) -> chrono_tz::Tz {
+    microclaw::engine::chat_timezone::effective_timezone(&state.db, chat_id, &state.config.timezone)
+        .parse()
+        .unwrap_or(chrono_tz::UTC)
+}
+
+/// The chat's local time for the motive check, e.g. `2026-12-01 09:05 (Tuesday, Asia/Shanghai)`.
+fn local_now(state: &AppState, chat_id: i64) -> String {
+    let tz = chat_tz(state, chat_id);
+    let local = Utc::now().with_timezone(&tz);
+    format!(
+        "{} ({}, {tz})",
+        local.format("%Y-%m-%d %H:%M"),
+        local.format("%A")
+    )
+}
+
+/// How long ago, roughly: `5 min ago`, `3 h ago`, `2 days ago`.
+fn ago(now: chrono::DateTime<Utc>, then: chrono::DateTime<Utc>) -> String {
+    let mins = now.signed_duration_since(then).num_minutes().max(0);
+    if mins < 90 {
+        format!("{mins} min ago")
+    } else if mins < 48 * 60 {
+        format!("{} h ago", (mins + 30) / 60)
+    } else {
+        format!("{} days ago", (mins + 720) / (24 * 60))
+    }
+}
+
 fn quiet_now(state: &AppState, chat_id: i64) -> bool {
     let Some(window) = state
         .config
@@ -279,17 +308,11 @@ fn quiet_now(state: &AppState, chat_id: i64) -> bool {
     else {
         return false;
     };
-    let tz_name = microclaw::engine::chat_timezone::effective_timezone(
-        &state.db,
-        chat_id,
-        &state.config.timezone,
-    );
-    let tz: chrono_tz::Tz = tz_name.parse().unwrap_or(chrono_tz::UTC);
-    let local = Utc::now().with_timezone(&tz);
+    let local = Utc::now().with_timezone(&chat_tz(state, chat_id));
     microclaw::engine::config::in_quiet_hours(window, local.hour() * 60 + local.minute())
 }
 
-async fn evaluate(
+pub(crate) async fn evaluate(
     state: &Arc<AppState>,
     chat_id: i64,
     trigger: Trigger,
@@ -397,11 +420,22 @@ async fn evaluate(
     })
     .await
     .unwrap_or_default();
+    let now = Utc::now();
     let recent: Vec<(String, String)> = recent
         .iter()
-        .map(|m| (m.sender_name.clone(), m.content.clone()))
+        .map(|m| {
+            let label = chrono::DateTime::parse_from_rfc3339(&m.timestamp)
+                .map(|t| format!("[{}] {}", ago(now, t.with_timezone(&Utc)), m.sender_name))
+                .unwrap_or_else(|_| m.sender_name.clone());
+            (label, m.content.clone())
+        })
         .collect();
-    let prompt = proactive::build_motive_prompt(trigger, item_text.as_deref(), &recent);
+    let prompt = proactive::build_motive_prompt(
+        trigger,
+        item_text.as_deref(),
+        &local_now(state, chat_id),
+        &recent,
+    );
     let model = aux_model(state, cfg.evaluator_model.as_deref());
     let response = match state
         .llm

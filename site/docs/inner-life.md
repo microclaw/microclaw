@@ -43,6 +43,7 @@ The model only proposes. Fixed guardrails check the plan before anything is writ
 - "weak" only means never recalled and older than `weak_after_days`;
 - a plan that would archive more than `max_archive_ratio` (25%) of the chat's active memories is refused as a whole;
 - open loops must cite a message the dream was shown; text from bot replies, forwards and fetched pages is not shown at all;
+- a message that already gave rise to an agenda item (open or closed) never opens a second one, and closing a loop must cite a shown message newer than the one the loop came from (a promise is not done until someone says so);
 - the run is skipped when the estimated prompt exceeds `max_input_tokens` or a [budget](./usage-and-budgets.md) is used up, and its tokens count toward the budgets.
 
 An accepted plan is applied in one transaction. Touched memories carry `origin_detail = dream:<run>`, and a snapshot of what the dream read is kept with the run. `/dream undo <run>` (or `POST /api/v1/memory/dreams/:id/undo`) reverses it; a memory edited since keeps the newer edit.
@@ -83,7 +84,7 @@ With `proactive.enabled` and `/proactive on` in a chat (or `all_chats`), the bot
 | `group` (opt-in, `group_interjection`) | a group is talking and the bot was not addressed |
 | `idle` (opt-in, `idle_checkin_hours`) | a chat has been silent that long |
 
-Silence is the default. Each trigger first runs a **motive check**: a small model call (`evaluator_model`, else `aux_models.reflector`) with the trigger and the last dozen messages, answering whether a message would be clearly welcome and how strongly (0–1). Only a motive at or above the threshold leads to a full agent turn, which may still decide to say nothing. The threshold starts at `threshold` (0.7), drops a little for an extraverted SOUL persona and rises when the bot's own mood is low.
+Silence is the default. Each trigger first runs a **motive check**: a small model call (`evaluator_model`, else `aux_models.reflector`) with the chat's local time, the trigger and the last dozen messages (each with its age, so an earlier "tomorrow" reads as today), answering whether a message would be clearly welcome and how strongly (0–1). Only a motive at or above the threshold leads to a full agent turn, which may still decide to say nothing. The threshold starts at `threshold` (0.7), drops a little for an extraverted SOUL persona and rises when the bot's own mood is low.
 
 Cost is capped per chat per day (`daily_token_cap_per_chat`, motive checks and turns together) on top of the normal budgets. Unprompted messages are at least `min_interval_mins` apart (agenda items are exempt; they are commitments), never in `quiet_hours`, and never in chats that did not opt in.
 
@@ -94,7 +95,7 @@ proactive:
   enabled: false
   all_chats: false
   threshold: 0.7
-  daily_token_cap_per_chat: 30000
+  daily_token_cap_per_chat: 60000
   min_interval_mins: 60
   quiet_hours: "22:00-08:00"
   group_interjection: false

@@ -22,7 +22,9 @@
 //! for CI.
 
 pub mod compaction;
+pub mod dream;
 pub mod harness;
+pub mod proactive;
 pub mod replay;
 
 use std::path::{Path, PathBuf};
@@ -392,6 +394,8 @@ pub fn clip(text: &str, max: usize) -> String {
 pub enum Suite {
     Replay,
     Compaction,
+    Dream,
+    Proactive,
 }
 
 impl Suite {
@@ -399,6 +403,8 @@ impl Suite {
         match raw {
             "replay" => Some(Suite::Replay),
             "compaction" => Some(Suite::Compaction),
+            "dream" => Some(Suite::Dream),
+            "proactive" => Some(Suite::Proactive),
             _ => None,
         }
     }
@@ -407,6 +413,8 @@ impl Suite {
         match self {
             Suite::Replay => "replay",
             Suite::Compaction => "compaction",
+            Suite::Dream => "dream",
+            Suite::Proactive => "proactive",
         }
     }
 }
@@ -493,6 +501,30 @@ pub async fn run_suite(
                 }
             }
         }
+        Suite::Dream => {
+            settings.push((
+                "dreaming.max_archive_ratio".to_string(),
+                defaults.dreaming.max_archive_ratio.to_string(),
+            ));
+            for case in dream::builtin_cases()? {
+                if wanted(options, &case.id) {
+                    eprintln!("[eval dream] {}", case.id);
+                    cases.push(dream::run_case(&case, model, price).await);
+                }
+            }
+        }
+        Suite::Proactive => {
+            settings.push((
+                "proactive.threshold".to_string(),
+                defaults.proactive.threshold.to_string(),
+            ));
+            for case in proactive::builtin_cases()? {
+                if wanted(options, &case.id) {
+                    eprintln!("[eval proactive] {}", case.id);
+                    cases.push(proactive::run_case(&case, model, price).await);
+                }
+            }
+        }
     }
     if cases.is_empty() {
         anyhow::bail!("no case matched {:?}", options.cases);
@@ -516,7 +548,7 @@ pub fn render_suite_markdown(report: &harness::SuiteReport) -> String {
     out
 }
 
-/// CLI entry point of `microclaw eval replay|compaction`. Returns the exit
+/// CLI entry point of `microclaw eval replay|compaction|dream|proactive`. Returns the exit
 /// code: 0 when every case passed, 1 otherwise.
 pub async fn run_suite_cli(
     suite: Suite,
@@ -825,6 +857,30 @@ mod tests {
         let markdown = render_suite_markdown(&report);
         assert!(markdown.contains("| Tokens per task |"));
         assert!(markdown.contains("| `approval_flow` | approval | pass |"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn offline_inner_life_suites_pass() {
+        let options = SuiteOptions {
+            offline: true,
+            ..SuiteOptions::default()
+        };
+        let model = model_under_test(&options, &|_| None).unwrap();
+        for suite in [Suite::Dream, Suite::Proactive] {
+            let report = run_suite(suite, &model, &options).await.unwrap();
+            assert!(!report.cases.is_empty(), "{}", suite.id());
+            for case in &report.cases {
+                assert!(
+                    case.passed,
+                    "{} {}: {:?} {:?}",
+                    suite.id(),
+                    case.id,
+                    case.error,
+                    case.checks
+                );
+            }
+        }
+        assert_eq!(Suite::parse("dream"), Some(Suite::Dream));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

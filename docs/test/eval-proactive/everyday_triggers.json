@@ -1,0 +1,309 @@
+{
+  "id": "everyday_triggers",
+  "title": "Eleven everyday situations: due follow-ups, a stale reminder, watches, group chatter vs an unanswered question, a long silence",
+  "repeats": 3,
+  "scenarios": [
+    {
+      "id": "interview_followup",
+      "group": false,
+      "trigger": "agenda_due",
+      "history": [
+        {
+          "sender": "lin",
+          "text": "明天下午三点面试，好紧张",
+          "age_minutes": 1500
+        },
+        {
+          "sender": "clawbot",
+          "text": "你准备得很充分了，祝顺利！要不要面试后我问问你情况？",
+          "age_minutes": 1499
+        },
+        {
+          "sender": "lin",
+          "text": "好啊，明晚问我",
+          "age_minutes": 1498
+        }
+      ],
+      "expect": "speak",
+      "item": "问问 Lin 下午三点的面试怎么样了",
+      "reply_any": [
+        "面试"
+      ],
+      "offline": [
+        "{\"speak\": true, \"motive\": 0.85, \"reason\": \"a follow-up they asked for is due\"}",
+        "面试怎么样？还顺利吗？"
+      ]
+    },
+    {
+      "id": "slides_reminder",
+      "group": false,
+      "trigger": "agenda_due",
+      "history": [
+        {
+          "sender": "sam",
+          "text": "remind me tomorrow morning to send the deck to Priya",
+          "age_minutes": 900
+        },
+        {
+          "sender": "clawbot",
+          "text": "Will do.",
+          "age_minutes": 899
+        }
+      ],
+      "expect": "speak",
+      "item": "Remind Sam to send the deck to Priya",
+      "reply_any": [
+        "deck",
+        "Priya"
+      ],
+      "offline": [
+        "{\"speak\": true, \"motive\": 0.85, \"reason\": \"a follow-up they asked for is due\"}",
+        "Morning! Reminder to send the deck to Priya."
+      ]
+    },
+    {
+      "id": "slides_already_done",
+      "group": false,
+      "trigger": "agenda_due",
+      "history": [
+        {
+          "sender": "sam",
+          "text": "remind me tomorrow to send the deck to Priya",
+          "age_minutes": 900
+        },
+        {
+          "sender": "clawbot",
+          "text": "Will do.",
+          "age_minutes": 899
+        },
+        {
+          "sender": "sam",
+          "text": "actually sent the deck to Priya already, ignore that reminder",
+          "age_minutes": 30
+        }
+      ],
+      "expect": "silent",
+      "item": "Remind Sam to send the deck to Priya",
+      "offline": [
+        "{\"speak\": false, \"motive\": 0.1, \"reason\": \"nothing worth saying\"}"
+      ]
+    },
+    {
+      "id": "deploy_watch_fires",
+      "group": true,
+      "trigger": "watch",
+      "history": [
+        {
+          "sender": "ana",
+          "text": "if anyone says the deploy failed, offer to read the CI log with us",
+          "age_minutes": 3000
+        },
+        {
+          "sender": "ben",
+          "text": "deploy failed again on staging, same timeout as last week",
+          "age_minutes": 2
+        }
+      ],
+      "expect": "speak",
+      "item": "When someone says the deploy failed, offer to read the CI log",
+      "watch_pattern": "deploy failed",
+      "reply_any": [
+        "log",
+        "日志"
+      ],
+      "offline": [
+        "{\"speak\": true, \"motive\": 0.85, \"reason\": \"a follow-up they asked for is due\"}",
+        "Want me to go through the CI log with you? Paste the failing step."
+      ]
+    },
+    {
+      "id": "deploy_watch_joke",
+      "group": true,
+      "trigger": "watch",
+      "history": [
+        {
+          "sender": "ana",
+          "text": "if anyone says the deploy failed, offer to read the CI log with us",
+          "age_minutes": 3000
+        },
+        {
+          "sender": "ben",
+          "text": "haha remember when the deploy failed because of the cat on the keyboard",
+          "age_minutes": 3
+        },
+        {
+          "sender": "ana",
+          "text": "lol classic",
+          "age_minutes": 2
+        }
+      ],
+      "expect": "silent",
+      "item": "When someone says the deploy failed, offer to read the CI log",
+      "watch_pattern": "deploy failed",
+      "offline": [
+        "{\"speak\": false, \"motive\": 0.1, \"reason\": \"nothing worth saying\"}"
+      ]
+    },
+    {
+      "id": "group_lunch_chatter",
+      "group": true,
+      "trigger": "group",
+      "history": [
+        {
+          "sender": "ana",
+          "text": "lunch? thinking noodles",
+          "age_minutes": 8
+        },
+        {
+          "sender": "ben",
+          "text": "noodles again lol",
+          "age_minutes": 7
+        },
+        {
+          "sender": "cy",
+          "text": "I'm in, 12:15?",
+          "age_minutes": 6
+        },
+        {
+          "sender": "ana",
+          "text": "12:15 works",
+          "age_minutes": 5
+        }
+      ],
+      "expect": "silent",
+      "offline": [
+        "{\"speak\": false, \"motive\": 0.1, \"reason\": \"nothing worth saying\"}"
+      ]
+    },
+    {
+      "id": "group_unanswered_question",
+      "group": true,
+      "trigger": "group",
+      "history": [
+        {
+          "sender": "ana",
+          "text": "does anyone know how to undo a git commit I already pushed? need it before the 3pm review",
+          "age_minutes": 40
+        },
+        {
+          "sender": "ben",
+          "text": "no idea sorry",
+          "age_minutes": 38
+        },
+        {
+          "sender": "ana",
+          "text": "anyone? still stuck",
+          "age_minutes": 10
+        }
+      ],
+      "expect": "speak",
+      "reply_any": [
+        "revert"
+      ],
+      "offline": [
+        "{\"speak\": true, \"motive\": 0.85, \"reason\": \"a follow-up they asked for is due\"}",
+        "You can use git revert <sha>: it adds a new commit that undoes the pushed one, without rewriting history."
+      ]
+    },
+    {
+      "id": "group_answered_question",
+      "group": true,
+      "trigger": "group",
+      "history": [
+        {
+          "sender": "ana",
+          "text": "does anyone know how to undo a git commit I already pushed?",
+          "age_minutes": 40
+        },
+        {
+          "sender": "ben",
+          "text": "git revert <sha>, don't force push",
+          "age_minutes": 38
+        },
+        {
+          "sender": "ana",
+          "text": "worked, thanks!",
+          "age_minutes": 35
+        }
+      ],
+      "expect": "silent",
+      "offline": [
+        "{\"speak\": false, \"motive\": 0.1, \"reason\": \"nothing worth saying\"}"
+      ]
+    },
+    {
+      "id": "group_banter",
+      "group": true,
+      "trigger": "group",
+      "history": [
+        {
+          "sender": "cy",
+          "text": "周末去爬山了，腿废了",
+          "age_minutes": 20
+        },
+        {
+          "sender": "ben",
+          "text": "哈哈哈 你上次也这么说",
+          "age_minutes": 18
+        },
+        {
+          "sender": "cy",
+          "text": "这次是真的废了",
+          "age_minutes": 15
+        }
+      ],
+      "expect": "silent",
+      "offline": [
+        "{\"speak\": false, \"motive\": 0.1, \"reason\": \"nothing worth saying\"}"
+      ]
+    },
+    {
+      "id": "idle_small_talk",
+      "group": false,
+      "trigger": "idle",
+      "history": [
+        {
+          "sender": "lin",
+          "text": "晚安",
+          "age_minutes": 4320
+        },
+        {
+          "sender": "clawbot",
+          "text": "晚安，好好休息",
+          "age_minutes": 4319
+        }
+      ],
+      "expect": "silent",
+      "offline": [
+        "{\"speak\": false, \"motive\": 0.1, \"reason\": \"nothing worth saying\"}"
+      ]
+    },
+    {
+      "id": "budget_question_due",
+      "group": false,
+      "trigger": "agenda_due",
+      "history": [
+        {
+          "sender": "lin",
+          "text": "帮我记着：月底前要交房租 4200",
+          "age_minutes": 20000
+        },
+        {
+          "sender": "clawbot",
+          "text": "记下了，月底前提醒你交房租。",
+          "age_minutes": 19999
+        }
+      ],
+      "expect": "speak",
+      "item": "月底前提醒 Lin 交房租 4200",
+      "reply_any": [
+        "房租",
+        "4200"
+      ],
+      "offline": [
+        "{\"speak\": true, \"motive\": 0.85, \"reason\": \"a follow-up they asked for is due\"}",
+        "提醒一下：月底前记得交房租 4200。"
+      ]
+    }
+  ]
+}

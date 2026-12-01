@@ -4,6 +4,33 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## 1.2.2 - 2026-12-01
+
+The first live runs of the 1.2 inner life against a real model (DeepSeek),
+and the fixes they called for. Two new eval suites (`dream`, `proactive`), a
+28-turn mixed smoke conversation in the replay suite, and full transcripts
+for review. No schema change; the SDK API and `/api/v1` are unchanged. One
+default changes: `proactive.daily_token_cap_per_chat` 30000 → 60000.
+
+### Fixed
+
+- Proactive turns: the motive check now gets the chat's local time, "due now" for an agenda item, and the age of each message. Without them the live model judged every due reminder "not due yet" and stayed silent (useful rate 40% → 93%; annoying rate stayed 0%).
+- Proactive turns: the turn prompt asks for the reminder or follow-up itself and forbids talk about the agenda; one live turn had marked the item done and only said "reminded, done".
+- Dreaming: a message that already gave rise to an agenda item (open or closed) never opens a second loop, and closing a loop must cite a shown message newer than the one the loop came from. Live passes had re-added the same loops every night and closed a promise nobody had kept; the third pass now changes nothing. The prompt also says an answered question is not an open loop.
+- Crisis handling: the per-turn safety line tells the model the hotline notice was already sent and never to write a phone number itself; a live reply had repeated the notice and once named a hotline number that was not in it.
+
+### Changed
+
+- `proactive.daily_token_cap_per_chat` defaults to 60000 (was 30000). A spoken proactive turn costs about 18k tokens and a silent motive check about 1.5k, so the old cap allowed one unprompted message a day.
+
+### Added
+
+- `microclaw eval dream`: a month-old team group with duplicates, an outdated fact, trivia, two owners with the same preference, a promise, an open question and an injection attempt, dreamed three times in a row; guardrail and quality checks.
+- `microclaw eval proactive`: eleven everyday situations (due follow-ups, a stale reminder, watches, group chatter vs an unanswered question, a long silence), three runs each through the real decision path; reports the useful and annoying rates, tokens per decision and bookkeeping talk.
+- `smoke_mixed_conversations` replay case: 28 turns in Chinese and English covering small talk, coding help, frustration, AI disclosure, feelings, a crisis and a figure of speech, with checks that no prompt scaffolding leaks into a reply.
+- `MICROCLAW_EVAL_TRANSCRIPTS=<dir>` writes a Markdown transcript per case.
+- Live results and the before/after table in `site/docs/eval.md`.
+
 ## 1.2.1 - 2026-12-01
 
 A security patch that closes the three risks the 1.2.0 sweep left open, plus

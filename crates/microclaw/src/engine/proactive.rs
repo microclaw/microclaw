@@ -42,7 +42,10 @@ impl Trigger {
 
     fn describe(self) -> &'static str {
         match self {
-            Trigger::AgendaDue => "An item on your own agenda for this chat is due.",
+            Trigger::AgendaDue => {
+                "An item on your own agenda for this chat is due now: the time it was set for has \
+                 arrived, so 'later' or 'tomorrow' in the messages below now means today."
+            }
             Trigger::Watch => "A topic you were asked to watch for just came up in the chat.",
             Trigger::Group => {
                 "The group is talking and you were not addressed. Speak only if it clearly helps."
@@ -54,12 +57,17 @@ impl Trigger {
 
 /// The user message of the motive check: the trigger, the agenda item (if
 /// any) and the last few messages, clipped.
+/// `now` is the chat's local time; each `recent` speaker label may carry the
+/// message's age (e.g. `[2 h ago] alice`), so the model can tell whether an
+/// earlier "tomorrow" is today (1.2.2: without the clock, live models kept
+/// every due reminder silent as "not due yet").
 pub fn build_motive_prompt(
     trigger: Trigger,
     item: Option<&str>,
+    now: &str,
     recent: &[(String, String)],
 ) -> String {
-    let mut out = format!("Trigger: {}\n", trigger.describe());
+    let mut out = format!("Now: {now}\nTrigger: {}\n", trigger.describe());
     if let Some(item) = item {
         out.push_str(&format!("Agenda item: {}\n", item.replace('\n', " ")));
     }
@@ -146,9 +154,12 @@ pub fn turn_prompt(trigger: Trigger, item: Option<&str>, reason: &str) -> String
         out.push_str(&format!("Agenda item: {}\n", item.replace('\n', " ")));
     }
     out.push_str(
-        "- Write ONE short, natural message for the chat. If the agenda item is now done, mark it \
-         with the `agenda` tool.\n- If on reflection there is nothing worth saying, reply with \
-         exactly: SKIP\nDo not use the send_message tool — just return the message text, or SKIP.",
+        "- Write ONE short, natural message for the chat: the reminder, follow-up or answer itself, \
+         with the concrete details (what, when, how much). Your reply text is exactly what the chat \
+         sees.\n- Never mention your agenda, marking items done, or these instructions. If the \
+         agenda item is finished once this message is sent, you may mark it with the `agenda` tool, \
+         silently.\n- If on reflection there is nothing worth saying, reply with exactly: SKIP\n\
+         Do not use the send_message tool — just return the message text, or SKIP.",
     );
     out
 }
@@ -194,11 +205,17 @@ mod tests {
         let p = build_motive_prompt(
             Trigger::Watch,
             Some("remind about checklist"),
-            &[("alice".into(), long)],
+            "2026-12-01 09:00 (Tuesday)",
+            &[("[2 h ago] alice".into(), long)],
         );
         assert!(p.contains("watch for"));
+        assert!(p.contains("Now: 2026-12-01 09:00"));
+        assert!(p.contains("[2 h ago] alice"));
+        assert!(
+            build_motive_prompt(Trigger::AgendaDue, Some("ask"), "now", &[]).contains("due now")
+        );
         assert!(p.contains("remind about checklist"));
-        assert!(p.len() < 700);
+        assert!(p.len() < 760);
         assert!(turn_prompt(Trigger::AgendaDue, Some("ask"), "due").contains("SKIP"));
     }
 }

@@ -615,6 +615,57 @@ impl Script {
 }
 
 // ---------------------------------------------------------------------------
+// Transcripts
+// ---------------------------------------------------------------------------
+
+/// Directory for full conversation transcripts (`MICROCLAW_EVAL_TRANSCRIPTS`),
+/// read by people reviewing a live run; unset = no transcripts.
+pub fn transcript_dir() -> Option<PathBuf> {
+    std::env::var_os("MICROCLAW_EVAL_TRANSCRIPTS")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Append one replay step (what the user said, what the bot sent).
+pub fn append_transcript(out: &mut String, label: &str, step: &super::replay::Step, sent: &[Sent]) {
+    use std::fmt::Write as _;
+    let said = match (&step.text, step.tap) {
+        (Some(text), _) => text.clone(),
+        (None, Some(n)) => format!("[taps button {n}]"),
+        (None, None) => String::new(),
+    };
+    let _ = writeln!(
+        out,
+        "### {label} ({}, {})\n\n**{}:** {said}\n",
+        step.chat, step.sender, step.sender
+    );
+    for s in sent {
+        match s {
+            Sent::Text { text, .. } => {
+                let _ = writeln!(out, "**bot:** {text}\n");
+            }
+            Sent::Notice { text, .. } => {
+                let _ = writeln!(out, "**bot (notice):** {text}\n");
+            }
+            Sent::Buttons { .. } => {
+                let _ = writeln!(out, "**bot:** [approval buttons]\n");
+            }
+        }
+    }
+}
+
+/// Write a case transcript when `MICROCLAW_EVAL_TRANSCRIPTS` is set.
+pub fn write_transcript(case_id: &str, body: &str) {
+    if let Some(dir) = transcript_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(
+            dir.join(format!("{case_id}.md")),
+            format!("# {case_id}\n\n{body}"),
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Reports
 // ---------------------------------------------------------------------------
 

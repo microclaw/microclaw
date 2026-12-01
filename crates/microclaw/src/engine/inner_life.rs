@@ -105,7 +105,7 @@ pub async fn run_dream(state: &AppState, chat_id: i64) -> Result<String, String>
         Ok::<_, crate::protocol::error::MicroClawError>((
             db.get_all_memories_for_chat(Some(chat_id))?,
             db.get_recent_messages(chat_id, recent_n)?,
-            db.list_agenda_items(Some(chat_id), false, 50)?,
+            db.list_agenda_items(Some(chat_id), true, 200)?,
             db.get_chat_channel(chat_id)?.unwrap_or_default(),
         ))
     })
@@ -121,6 +121,7 @@ pub async fn run_dream(state: &AppState, chat_id: i64) -> Result<String, String>
     let senders = call_blocking(db.clone(), move |db| db.message_sender_keys(chat_id, &ids))
         .await
         .unwrap_or_default();
+    let (loop_sources, tracked_messages) = dreaming::loop_tracking(&agenda);
     let input = DreamInput {
         chat_id,
         memories: dream_memories,
@@ -136,6 +137,8 @@ pub async fn run_dream(state: &AppState, chat_id: i64) -> Result<String, String>
             })
             .collect(),
         open_loops: dreaming::open_loops_for_prompt(&agenda),
+        loop_sources,
+        tracked_messages,
     };
     if input.memories.is_empty() && input.messages.is_empty() {
         return Ok("nothing to dream about".into());

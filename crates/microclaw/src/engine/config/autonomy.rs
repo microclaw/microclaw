@@ -397,7 +397,10 @@ fn default_proactive_threshold() -> f64 {
     0.7
 }
 fn default_proactive_daily_tokens() -> i64 {
-    30_000
+    // 1.2.2 live runs: a motive check costs about 1.5k tokens, a spoken
+    // turn about 18k (system prompt and tools), so 60k allows about three
+    // unprompted messages a day; 30k allowed one.
+    60_000
 }
 fn default_proactive_min_interval_mins() -> u64 {
     60
