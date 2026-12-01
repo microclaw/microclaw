@@ -115,6 +115,7 @@ fn minimal_config() -> Config {
             microclaw::engine::tool_runtime::web_content_validation::WebContentValidationConfig::default(),
         web_fetch_url_validation: microclaw::engine::tool_runtime::web_fetch::WebFetchUrlValidationConfig::default(
         ),
+        browser_allow_private_network: false,
         web_search: microclaw::engine::tool_runtime::web_search::SearchProviderConfig::default(),
         output_guardrail: microclaw::protocol::redact::OutputGuardrailConfig::default(),
         tool_policy: microclaw_server::tool_guardrails::ToolPolicyConfig::default(),

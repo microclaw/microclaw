@@ -564,3 +564,240 @@ async fn deliver(state: &AppState, routing: &ChatRouting, chat_id: i64, text: &s
         warn!("proactive: delivery failed for chat {chat_id}: {e}");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::test_prelude::{test_config_template, test_state_with_config};
+    use microclaw::engine::llm::LlmProvider;
+    use microclaw::engine::storage::db::{
+        NewAgendaItem, StoredMessage, AGENDA_INTENT, AGENDA_WATCH,
+    };
+    use microclaw::protocol::error::MicroClawError;
+    use microclaw::protocol::llm_types::{MessagesResponse, ToolDefinition, Usage};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Mutex;
+
+    /// Motive checks get `motive`; agent turns get a fixed message. Every
+    /// call reports 300 tokens.
+    struct ScriptedProactiveLlm {
+        motive: Arc<Mutex<f64>>,
+        motive_calls: Arc<AtomicU32>,
+        turn_calls: Arc<AtomicU32>,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmProvider for ScriptedProactiveLlm {
+        async fn send_message(
+            &self,
+            system: &str,
+            _messages: Vec<Message>,
+            _tools: Option<Vec<ToolDefinition>>,
+        ) -> Result<MessagesResponse, MicroClawError> {
+            let text = if system == proactive::MOTIVE_SYSTEM_PROMPT {
+                self.motive_calls.fetch_add(1, Ordering::SeqCst);
+                let m = *self.motive.lock().unwrap();
+                format!(
+                    r#"{{"speak": {}, "motive": {m}, "reason": "scripted"}}"#,
+                    m > 0.5
+                )
+            } else {
+                self.turn_calls.fetch_add(1, Ordering::SeqCst);
+                "Quick follow-up: how did the launch go?".to_string()
+            };
+            Ok(MessagesResponse {
+                content: vec![microclaw::protocol::llm_types::ResponseContentBlock::Text { text }],
+                stop_reason: Some("end_turn".into()),
+                usage: Some(Usage {
+                    input_tokens: 250,
+                    output_tokens: 50,
+                    ..Usage::default()
+                }),
+            })
+        }
+    }
+
+    struct Rig {
+        state: Arc<AppState>,
+        motive: Arc<Mutex<f64>>,
+        motive_calls: Arc<AtomicU32>,
+        turn_calls: Arc<AtomicU32>,
+        chat_id: i64,
+    }
+
+    fn rig(edit: impl FnOnce(&mut crate::config::Config)) -> Rig {
+        let mut cfg = test_config_template();
+        cfg.proactive.enabled = true;
+        cfg.proactive.all_chats = true;
+        cfg.proactive.min_interval_mins = 0;
+        edit(&mut cfg);
+        let motive = Arc::new(Mutex::new(0.9));
+        let motive_calls = Arc::new(AtomicU32::new(0));
+        let turn_calls = Arc::new(AtomicU32::new(0));
+        let state = test_state_with_config(
+            Box::new(ScriptedProactiveLlm {
+                motive: motive.clone(),
+                motive_calls: motive_calls.clone(),
+                turn_calls: turn_calls.clone(),
+            }),
+            cfg,
+        );
+        let chat_id = state
+            .db
+            .resolve_or_create_chat_id("web", "proactive-test", Some("proactive"), "web")
+            .unwrap();
+        Rig {
+            state,
+            motive,
+            motive_calls,
+            turn_calls,
+            chat_id,
+        }
+    }
+
+    fn due_item(r: &Rig, text: &str) -> i64 {
+        r.state
+            .db
+            .insert_agenda_item(&NewAgendaItem {
+                chat_id: r.chat_id,
+                kind: AGENDA_INTENT.into(),
+                content: text.into(),
+                due_at: Some((Utc::now() - chrono::Duration::minutes(1)).to_rfc3339()),
+                origin: "tool".into(),
+                ..Default::default()
+            })
+            .unwrap()
+    }
+
+    fn logs(r: &Rig) -> Vec<(String, String)> {
+        let mut l: Vec<_> = r
+            .state
+            .db
+            .list_proactive_logs(Some(r.chat_id), 50)
+            .unwrap()
+            .into_iter()
+            .map(|l| (l.trigger, l.decision))
+            .collect();
+        l.reverse();
+        l
+    }
+
+    fn bot_messages(r: &Rig) -> usize {
+        r.state
+            .db
+            .get_all_messages(r.chat_id)
+            .unwrap()
+            .iter()
+            .filter(|m| m.is_from_bot)
+            .count()
+    }
+
+    #[tokio::test]
+    async fn due_items_speak_stay_silent_and_respect_the_daily_cap() {
+        // Each model call costs 300 tokens; the cap allows two calls a day.
+        let r = rig(|c| c.proactive.daily_token_cap_per_chat = 700);
+        let mut cursors = ProactiveCursors::default();
+        let started = Utc::now().to_rfc3339();
+
+        // Low motive: silent, with the reason, and no turn.
+        *r.motive.lock().unwrap() = 0.2;
+        due_item(&r, "ask about the launch");
+        proactive_tick(&r.state, &mut cursors, &started).await;
+        assert_eq!(logs(&r), vec![("agenda_due".into(), "silent".into())]);
+        assert_eq!(r.turn_calls.load(Ordering::SeqCst), 0);
+        let reason = r.state.db.list_proactive_logs(Some(r.chat_id), 1).unwrap()[0]
+            .reason
+            .clone()
+            .unwrap();
+        assert!(reason.contains("< threshold"), "{reason}");
+
+        // The item fired once: another tick does nothing.
+        proactive_tick(&r.state, &mut cursors, &started).await;
+        assert_eq!(logs(&r).len(), 1);
+
+        // High motive: a full turn, delivered and stored, logged as spoke.
+        *r.motive.lock().unwrap() = 0.9;
+        due_item(&r, "check on the launch");
+        proactive_tick(&r.state, &mut cursors, &started).await;
+        assert_eq!(logs(&r)[1], ("agenda_due".into(), "spoke".into()));
+        assert_eq!(r.turn_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(bot_messages(&r), 1);
+        let spoke = &r.state.db.list_proactive_logs(Some(r.chat_id), 1).unwrap()[0];
+        assert!(
+            spoke.tokens >= 600,
+            "motive + turn tokens: {}",
+            spoke.tokens
+        );
+
+        // Over the daily cap: skipped without a model call.
+        let before = r.motive_calls.load(Ordering::SeqCst);
+        due_item(&r, "one more thing");
+        proactive_tick(&r.state, &mut cursors, &started).await;
+        assert_eq!(logs(&r)[2], ("agenda_due".into(), "skipped_budget".into()));
+        assert_eq!(r.motive_calls.load(Ordering::SeqCst), before);
+    }
+
+    #[tokio::test]
+    async fn quiet_hours_and_switched_off_chats_defer_without_logging() {
+        let r = rig(|c| c.proactive.quiet_hours = Some("00:00-23:59".into()));
+        let mut cursors = ProactiveCursors::default();
+        let started = Utc::now().to_rfc3339();
+        let id = due_item(&r, "ask about the launch");
+        // Inside quiet hours unless the test runs in the one open minute.
+        let open_minute = {
+            let now = Utc::now();
+            now.hour() == 23 && now.minute() == 59
+        };
+        proactive_tick(&r.state, &mut cursors, &started).await;
+        if !open_minute {
+            assert!(logs(&r).is_empty());
+            assert_eq!(r.motive_calls.load(Ordering::SeqCst), 0);
+            let item = r.state.db.get_agenda_item(id).unwrap().unwrap();
+            assert!(item.last_triggered_at.is_none(), "deferred, not consumed");
+        }
+
+        let off = rig(|c| c.proactive.all_chats = false);
+        due_item(&off, "nope");
+        proactive_tick(&off.state, &mut ProactiveCursors::default(), &started).await;
+        assert!(logs(&off).is_empty());
+        assert_eq!(off.motive_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_watch_fires_once_on_a_new_message_that_mentions_it() {
+        let r = rig(|_| {});
+        let mut cursors = ProactiveCursors::default();
+        let started = (Utc::now() - chrono::Duration::seconds(5)).to_rfc3339();
+        r.state
+            .db
+            .insert_agenda_item(&NewAgendaItem {
+                chat_id: r.chat_id,
+                kind: AGENDA_WATCH.into(),
+                content: "remind them of the release checklist".into(),
+                watch_pattern: Some("Release".into()),
+                origin: "tool".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        // Nothing mentions it yet.
+        proactive_tick(&r.state, &mut cursors, &started).await;
+        assert!(logs(&r).is_empty());
+
+        r.state
+            .db
+            .store_message(&StoredMessage {
+                id: "m-release".into(),
+                chat_id: r.chat_id,
+                sender_name: "alice".into(),
+                content: "shipping the RELEASE tonight".into(),
+                is_from_bot: false,
+                timestamp: Utc::now().to_rfc3339(),
+            })
+            .unwrap();
+        proactive_tick(&r.state, &mut cursors, &started).await;
+        assert_eq!(logs(&r), vec![("watch".into(), "spoke".into())]);
+        // The cursor moved on: the same message does not fire it again.
+        proactive_tick(&r.state, &mut cursors, &started).await;
+        assert_eq!(logs(&r).len(), 1);
+    }
+}

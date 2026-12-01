@@ -611,6 +611,10 @@ web_session_idle_ttl_seconds: 300
 #   disabled_channels: []          # e.g. ["slack"] to keep a work channel plain
 #   extra_channels: []             # further chat channels (an embedding host's own chat surface)
 
+# Let the browser tool open localhost / private-network addresses (to test a
+# local dev server). Off by default; cloud metadata hosts stay blocked.
+# browser_allow_private_network: false
+
 # Honesty and safety on chat channels, above SOUL.md and the persona layer
 # (site/docs/inner-life.md). Both checks are on by default.
 # safety:

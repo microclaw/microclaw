@@ -4,6 +4,18 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## Unreleased
+
+### Security
+
+- `browser`: `open` / `tab new` targets must be `http(s)` and are screened like `web_fetch` URLs (no loopback, private-network, link-local or cloud metadata addresses); `browser_allow_private_network: true` lets it reach local dev servers (metadata hosts stay blocked). The tool is now Medium risk and side-effecting, so plan mode, read-only sub-agents and the SDK `ToolPolicy::ReadOnly` / `WorkspaceWrite` no longer get it.
+- Feishu: the platform chat id and file name are reduced to one safe path segment before a file is saved under `uploads/`.
+
+### Added
+
+- Server tests that run the proactive loop end to end with a scripted model: speak, stay silent with a reason, fire a due item once, the daily token cap, quiet hours, chats that did not opt in, and a watch firing once.
+- `docs/roadmap/v1.2.1-plan-cn.md`.
+
 ## 1.2.0 - 2026-12-01
 
 Inner life, governed: the bot tidies its memory while a chat is quiet,

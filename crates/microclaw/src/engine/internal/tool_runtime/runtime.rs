@@ -118,7 +118,10 @@ pub fn tool_risk(name: &str) -> ToolRisk {
         | "replay_scheduled_task_dlq"
         | "structured_memory_delete"
         | "structured_memory_update"
-        | "agenda" => ToolRisk::Medium,
+        | "agenda"
+        // Runs page scripts, writes screenshots and state files, rewrites
+        // network routes, and keeps logins across chats: not read-only.
+        | "browser" => ToolRisk::Medium,
         // MCP tools are external code with unknown side effects; rating them
         // Low would let them sail under a `max_risk` policy that blocks
         // built-in write tools. Medium matches their SideEffect concurrency
@@ -195,7 +198,6 @@ pub fn tool_concurrency_class(name: &str) -> ToolConcurrencyClass {
         | "subagents_info"
         | "subagents_focused"
         | "subagents_log"
-        | "browser"
         | "bash_output"
         | "explore"
         | "fetch_artifact" => ToolConcurrencyClass::ReadOnly,
@@ -652,6 +654,17 @@ mod tests {
         control.control_chat_ids = vec![control.caller_chat_id];
         assert!(policy.requires_approval(ToolRisk::High, &control));
         assert!(ApprovalPolicy::default().requires_approval(ToolRisk::High, &auth("web")));
+    }
+
+    #[test]
+    fn browser_is_not_a_read_only_tool() {
+        // Plan mode and read-only sub-agents only get ReadOnly tools.
+        assert_eq!(tool_risk("browser"), ToolRisk::Medium);
+        assert_eq!(
+            tool_concurrency_class("browser"),
+            ToolConcurrencyClass::SideEffect
+        );
+        assert!(!is_workspace_tool("browser"));
     }
 
     #[test]

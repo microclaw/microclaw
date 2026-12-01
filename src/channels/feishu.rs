@@ -2790,17 +2790,11 @@ async fn load_feishu_media(
                             return Err(());
                         }
 
-                        let safe_name: String = file_name
-                            .chars()
-                            .map(|c| match c {
-                                'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | '-' | '_' => c,
-                                _ => '_',
-                            })
-                            .collect();
+                        let safe_name = upload_path_segment(&file_name);
                         let dir = std::path::Path::new(&app_state.config.working_dir)
                             .join("uploads")
-                            .join(runtime.channel_name.replace('/', "_"))
-                            .join(&evt.chat_id);
+                            .join(upload_path_segment(&runtime.channel_name))
+                            .join(upload_path_segment(&evt.chat_id));
                         let mut saved_path: Option<String> = None;
                         if let Err(e) = std::fs::create_dir_all(&dir) {
                             error!("Failed to create upload dir {}: {e}", dir.display());
@@ -3177,6 +3171,24 @@ pub(crate) fn contract_inbound(
     Some(inbound)
 }
 
+/// One safe path segment from platform-supplied text (chat id, file name):
+/// only `[A-Za-z0-9._-]`, and never `.`/`..` or empty, so it cannot leave
+/// the uploads directory.
+fn upload_path_segment(raw: &str) -> String {
+    let s: String = raw
+        .chars()
+        .map(|c| match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | '-' | '_' => c,
+            _ => '_',
+        })
+        .collect();
+    if s.is_empty() || s.chars().all(|c| c == '.') {
+        "_".to_string()
+    } else {
+        s
+    }
+}
+
 #[cfg(test)]
 mod mention_tests {
     use super::{
@@ -3456,6 +3468,17 @@ pub fn register_feishu_webhook(router: axum::Router, app_state: Arc<AppState>) -
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn upload_path_segments_cannot_leave_the_uploads_dir() {
+        assert_eq!(super::upload_path_segment("oc_abc123"), "oc_abc123");
+        assert_eq!(super::upload_path_segment("../../etc"), ".._.._etc");
+        assert_eq!(super::upload_path_segment(".."), "_");
+        assert_eq!(super::upload_path_segment(""), "_");
+        assert_eq!(super::upload_path_segment("a/b\\c"), "a_b_c");
+        let p = std::path::Path::new("/w/uploads").join(super::upload_path_segment("../x"));
+        assert!(p.starts_with("/w/uploads") && p.components().count() == 4);
+    }
+
     use super::*;
 
     fn runtime_with(topic_mode: bool) -> FeishuRuntimeContext {

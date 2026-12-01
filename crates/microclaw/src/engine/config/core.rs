@@ -534,6 +534,11 @@ pub struct Config {
     pub web_fetch_validation: WebContentValidationConfig,
     #[serde(default)]
     pub web_fetch_url_validation: WebFetchUrlValidationConfig,
+    /// Let the `browser` tool open loopback, private-network and link-local
+    /// addresses (local dev servers). Off by default: navigation targets
+    /// are screened like `web_fetch` URLs, cloud metadata hosts always.
+    #[serde(default)]
+    pub browser_allow_private_network: bool,
     /// Pluggable web-search backend (duckduckgo | searxng | brave | tavily | keenable | specstream).
     /// Defaults to DuckDuckGo, preserving historical behavior.
     #[serde(default)]
@@ -1231,6 +1236,7 @@ impl Config {
             web_session_idle_ttl_seconds: 300,
             web_fetch_validation: WebContentValidationConfig::default(),
             web_fetch_url_validation: WebFetchUrlValidationConfig::default(),
+            browser_allow_private_network: false,
             web_search: SearchProviderConfig::default(),
             output_guardrail: OutputGuardrailConfig::default(),
             tool_policy: crate::engine::tool_guardrails::ToolPolicyConfig::default(),

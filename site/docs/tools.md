@@ -151,6 +151,8 @@ Headless browser automation via [agent-browser](https://github.com/vercel-labs/a
 
 Output truncated at 30,000 characters. Always run `snapshot -i` after navigation or interaction to see the updated page state.
 
+**Safety**: `browser` is a Medium-risk, side-effecting tool (it runs page scripts, writes files and keeps logins), so plan mode and read-only sub-agents do not get it. Files it uploads or writes go through the path guard. `open` / `tab new` targets must be `http(s)` and are screened like `web_fetch` URLs: loopback, private-network and link-local addresses are refused unless `browser_allow_private_network: true` (for testing a local dev server); cloud metadata endpoints are always refused. Redirects and links followed inside a page are not screened.
+
 ---
 
 ### read_file

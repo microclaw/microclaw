@@ -13,6 +13,7 @@ use super::{auth_context_from_input, schema_object, Tool, ToolResult};
 pub struct BrowserTool {
     data_dir: PathBuf,
     default_timeout_secs: u64,
+    allow_private_network: bool,
 }
 
 fn split_browser_command(command: &str) -> Result<Vec<String>, String> {
@@ -100,12 +101,76 @@ fn check_browser_file_args(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The URL a navigation command (`open <url>`, `tab new <url>`) goes to.
+fn browser_nav_url(args: &[String]) -> Option<&str> {
+    fn first_non_flag(rest: &[String]) -> Option<&str> {
+        rest.iter()
+            .map(String::as_str)
+            .find(|a| !a.starts_with('-'))
+    }
+    match args.first().map(String::as_str) {
+        Some("open" | "goto" | "navigate") => args.get(1..).and_then(first_non_flag),
+        Some("tab") if args.get(1).map(String::as_str) == Some("new") => {
+            args.get(2..).and_then(first_non_flag)
+        }
+        _ => None,
+    }
+}
+
+/// Screen a navigation target like a `web_fetch` URL: only http(s) (and
+/// `about:blank`), never cloud metadata hosts, and no loopback / private /
+/// link-local address unless `allow_private` (local dev servers).
+/// Redirects and links followed inside the page are not covered: the
+/// browser resolves those itself.
+fn check_browser_nav_url(raw: &str, allow_private: bool) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("about:blank") {
+        return Ok(());
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let url = reqwest::Url::parse(&with_scheme).map_err(|e| format!("invalid URL '{raw}': {e}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(format!(
+            "browser navigation to '{}:' URLs is not allowed",
+            url.scheme()
+        ));
+    }
+    use crate::engine::internal::tool_runtime::url_safety;
+    let host = url
+        .host_str()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if url_safety::is_metadata_host(&host) {
+        return Err(format!(
+            "URL host '{host}' points at an internal metadata endpoint"
+        ));
+    }
+    if allow_private {
+        return Ok(());
+    }
+    url_safety::check_url_private_ip(&url)
+        .map_err(|e| format!("{e}. Set browser_allow_private_network: true to test local servers."))
+}
+
 impl BrowserTool {
     pub fn new(data_dir: &str) -> Self {
         BrowserTool {
             data_dir: PathBuf::from(data_dir).join("groups"),
             default_timeout_secs: 30,
+            allow_private_network: false,
         }
+    }
+
+    /// `browser_allow_private_network`: let navigation reach loopback and
+    /// private addresses (cloud metadata hosts stay blocked).
+    pub fn with_private_network(mut self, allow: bool) -> Self {
+        self.allow_private_network = allow;
+        self
     }
 
     pub fn with_default_timeout_secs(mut self, timeout_secs: u64) -> Self {
@@ -217,6 +282,11 @@ impl Tool for BrowserTool {
         if let Err(e) = check_browser_file_args(&command_args) {
             return ToolResult::error(e).with_error_type("path_policy_blocked");
         }
+        if let Some(url) = browser_nav_url(&command_args) {
+            if let Err(e) = check_browser_nav_url(url, self.allow_private_network) {
+                return ToolResult::error(e).with_error_type("url_policy_blocked");
+            }
+        }
         args.extend(command_args);
 
         let program = agent_browser_program();
@@ -292,6 +362,36 @@ mod tests {
         assert!(check_browser_file_args(&args("upload @e1 ./report.pdf")).is_ok());
         assert!(check_browser_file_args(&args("open https://example.com/.env")).is_ok());
         assert!(check_browser_file_args(&args("fill @e2 \"~/.ssh/id_rsa\"")).is_ok());
+    }
+
+    #[test]
+    fn navigation_targets_are_screened() {
+        let args = |c: &str| split_browser_command(c).unwrap();
+        assert_eq!(
+            browser_nav_url(&args("open http://x.test")),
+            Some("http://x.test")
+        );
+        assert_eq!(
+            browser_nav_url(&args("tab new --bg http://x.test")),
+            Some("http://x.test")
+        );
+        assert_eq!(browser_nav_url(&args("snapshot -i")), None);
+        for blocked in [
+            "http://localhost:3000",
+            "127.0.0.1:8080",
+            "http://[::1]/",
+            "http://169.254.169.254/latest/meta-data",
+            "http://2130706433/",
+            "http://10.0.0.5",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+        ] {
+            assert!(check_browser_nav_url(blocked, false).is_err(), "{blocked}");
+        }
+        assert!(check_browser_nav_url("about:blank", false).is_ok());
+        assert!(check_browser_nav_url("http://127.0.0.1:5173", true).is_ok());
+        assert!(check_browser_nav_url("http://169.254.169.254/", true).is_err());
+        assert!(check_browser_nav_url("http://metadata.google.internal/", true).is_err());
     }
 
     #[test]

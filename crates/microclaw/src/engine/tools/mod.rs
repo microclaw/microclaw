@@ -285,7 +285,8 @@ impl ToolRegistry {
             Box::new(background_process::BashInputTool(processes.clone())),
             Box::new(
                 browser::BrowserTool::new(&config.data_dir)
-                    .with_default_timeout_secs(config.tool_timeout_secs("browser", 30)),
+                    .with_default_timeout_secs(config.tool_timeout_secs("browser", 30))
+                    .with_private_network(config.browser_allow_private_network),
             ),
             Box::new(
                 read_file::ReadFileTool::new_with_isolation(
@@ -598,7 +599,8 @@ impl ToolRegistry {
             Box::new(background_process::BashInputTool(processes.clone())),
             Box::new(
                 browser::BrowserTool::new(&config.data_dir)
-                    .with_default_timeout_secs(config.tool_timeout_secs("browser", 30)),
+                    .with_default_timeout_secs(config.tool_timeout_secs("browser", 30))
+                    .with_private_network(config.browser_allow_private_network),
             ),
             Box::new(
                 read_file::ReadFileTool::new_with_isolation(

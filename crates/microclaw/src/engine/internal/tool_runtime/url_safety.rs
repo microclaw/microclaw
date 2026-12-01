@@ -25,6 +25,24 @@ use reqwest::Url;
 /// address (because the cloud platform does local routing).
 const BLOCKED_HOSTNAMES: &[&str] = &["metadata.google.internal", "metadata.goog", "metadata"];
 
+/// Cloud instance-metadata addresses (AWS/GCP/Azure, AWS IPv6, Alibaba).
+const METADATA_IPS: &[&str] = &["169.254.169.254", "fd00:ec2::254", "100.100.100.200"];
+
+/// Whether a lower-cased host (name or IP literal, brackets allowed) is a
+/// cloud metadata endpoint. Blocked even where private addresses are allowed.
+pub fn is_metadata_host(host: &str) -> bool {
+    let h = host
+        .trim_end_matches('.')
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    BLOCKED_HOSTNAMES.contains(&h)
+        || h.parse::<IpAddr>().ok().is_some_and(|ip| {
+            METADATA_IPS
+                .iter()
+                .any(|m| m.parse::<IpAddr>().ok() == Some(ip))
+        })
+}
+
 /// CGNAT / Shared Address Space (RFC 6598, 100.64.0.0/10) is not flagged by
 /// `IpAddr::is_private`, so we check it explicitly. Used by carrier-grade
 /// NAT, Tailscale/WireGuard VPNs, and some cloud internal networks.
