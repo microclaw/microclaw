@@ -20,10 +20,10 @@ if [[ ! "$release_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; the
 fi
 
 release_version="${release_tag#v}"
+# The set the release workflow builds. The macOS archives are added to the
+# release afterwards by scripts/release_macos_local.sh.
 expected=(
-  "microclaw-${release_version}-aarch64-apple-darwin.tar.gz"
   "microclaw-${release_version}-aarch64-linux-gnu.tar.gz"
-  "microclaw-${release_version}-x86_64-apple-darwin.tar.gz"
   "microclaw-${release_version}-x86_64-linux-gnu.tar.gz"
   "microclaw-${release_version}-x86_64-windows-msvc.zip"
   "reliability-scorecard-${release_tag}.json"

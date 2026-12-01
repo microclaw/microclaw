@@ -144,8 +144,14 @@ CI runs only for pull requests into `main` and pushes to `main`, so this pull re
 the first time the whole workflow set runs on the merged tree. Wait for **CI** and
 **Extended CI** to finish. The release gate (step 3) requires these CI jobs on the merge
 commit: `Web And Docs Build (node 22)`, `Web And Docs Build (node 24)`, `Docker Build`,
-`Security Audit`, `Rust (ubuntu-latest)`, `Rust (macos-latest)`, `Rust (windows-latest)`,
+`Security Audit`, `Rust (ubuntu-latest)`, `Rust (windows-latest)`,
 `Library API`, `Stability Smoke`.
+
+Since 1.2.5 macOS is not built or checked on GitHub (its macOS arm64 runners were rarely
+available): after the release workflow has created the release, run
+`scripts/release_macos_local.sh --tag vX.Y.Z` on an Apple Silicon Mac from a clean checkout
+of the tag. It runs the former `Rust (macos-latest)` checks, builds the two macOS archives,
+uploads them and adds them to `SHA256SUMS.txt`; `release_finalize.sh` waits for them.
 
 The repository has no required checks and auto-merge is off: `gh pr merge --auto` merges
 **immediately**, pending checks or not. Merge only after the checks are green.

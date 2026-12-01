@@ -30,6 +30,7 @@ much. No schema change; the SDK API, `/api/v1` and the config are unchanged.
 
 ### Added
 
+- Release: macOS is no longer checked or built on GitHub, whose macOS arm64 runners were rarely available and failed CI ("job was not acquired by Runner"). `scripts/release_macos_local.sh --tag vX.Y.Z` runs the macOS checks on an Apple Silicon Mac, builds both macOS archives, uploads them and adds them to `SHA256SUMS.txt`; the CI job `Rust (macos-latest)` now runs only when CI is started by hand.
 - `.github/workflows/eval-weekly.yml`: the live suites against DeepSeek every Monday (offline when the repository has no key), reports and transcripts as artifacts.
 - `MICROCLAW_EVAL_JUDGE_ROW` picks the persona judge from any provider-matrix row (a Claude judge for a DeepSeek run and the other way round); `MICROCLAW_EVAL_PERSONA_AFFECT=0` measures the persona without the bot's mood.
 - The dream suite checks that a question the bot already answered does not become an open loop.

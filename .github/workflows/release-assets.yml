@@ -71,7 +71,8 @@ jobs:
           # Windows is a release target and the library is published from the same tag, so
           # their jobs gate the release too. Keep this list in step with
           # scripts/release_finalize.sh.
-          REQUIRED_CI_JOBS_JSON: '["Web And Docs Build (node 22)","Web And Docs Build (node 24)","Docker Build","Security Audit","Rust (ubuntu-latest)","Rust (macos-latest)","Rust (windows-latest)","Library API","Stability Smoke"]'
+          # macOS is checked and built locally (scripts/release_macos_local.sh).
+          REQUIRED_CI_JOBS_JSON: '["Web And Docs Build (node 22)","Web And Docs Build (node 24)","Docker Build","Security Audit","Rust (ubuntu-latest)","Rust (windows-latest)","Library API","Stability Smoke"]'
         shell: bash
         run: |
           TARGET_SHA="$(git rev-parse HEAD)"
@@ -183,21 +184,9 @@ jobs:
             target_triple: aarch64-unknown-linux-gnu
             asset_triple: aarch64-linux-gnu
             archive_ext: tar.gz
-          - label: macos-x86_64
-            # Cross-compiled on Apple Silicon: the Intel runners are the
-            # slowest and most queued, and doubled the release time.
-            os: macos-15
-            cross: true
-            bin: microclaw
-            target_triple: x86_64-apple-darwin
-            asset_triple: x86_64-apple-darwin
-            archive_ext: tar.gz
-          - label: macos-arm64
-            os: macos-15
-            bin: microclaw
-            target_triple: aarch64-apple-darwin
-            asset_triple: aarch64-apple-darwin
-            archive_ext: tar.gz
+          # The two macOS archives are built and uploaded locally by
+          # scripts/release_macos_local.sh (GitHub's macOS runners were rarely
+          # available); it also adds them to SHA256SUMS.txt.
           - label: windows-x86_64
             os: windows-latest
             bin: microclaw.exe
@@ -579,12 +568,6 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Download macOS Server artifacts
-        uses: actions/download-artifact@v8
-        with:
-          pattern: macos-*
-          path: dist
-          merge-multiple: true
 
       - name: Download Windows Server artifacts
         uses: actions/download-artifact@v8

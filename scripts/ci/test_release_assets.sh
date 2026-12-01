@@ -8,9 +8,7 @@ trap 'rm -rf "$fixture_dir"' EXIT
 tag="v9.8.7"
 version="${tag#v}"
 assets=(
-  "microclaw-${version}-aarch64-apple-darwin.tar.gz"
   "microclaw-${version}-aarch64-linux-gnu.tar.gz"
-  "microclaw-${version}-x86_64-apple-darwin.tar.gz"
   "microclaw-${version}-x86_64-linux-gnu.tar.gz"
   "microclaw-${version}-x86_64-windows-msvc.zip"
   "reliability-scorecard-${tag}.json"
@@ -36,6 +34,14 @@ if "${repo_root}/scripts/ci/check_release_assets.sh" "$fixture_dir" "$tag" >/dev
   exit 1
 fi
 rm "${fixture_dir}/internal.dockerbuild"
+
+# The macOS archives are uploaded locally, never by the workflow.
+touch "${fixture_dir}/microclaw-${version}-aarch64-apple-darwin.tar.gz"
+if "${repo_root}/scripts/ci/check_release_assets.sh" "$fixture_dir" "$tag" >/dev/null 2>&1; then
+  echo "a macOS archive in the workflow set was incorrectly accepted" >&2
+  exit 1
+fi
+rm "${fixture_dir}/microclaw-${version}-aarch64-apple-darwin.tar.gz"
 
 # MicroClaw Code was removed in 1.0.0: an `mccode` archive must not ship again.
 touch "${fixture_dir}/mccode-${version}-x86_64-linux-gnu.tar.gz"

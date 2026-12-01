@@ -108,8 +108,13 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  # GitHub's macOS arm64 runners are rarely available ("job was not acquired
+  # by Runner"), which failed CI and blocked releases. Since 1.2.5 the macOS
+  # checks run locally (scripts/release_macos_local.sh); this job only runs
+  # when CI is started by hand.
   rust-macos:
     name: Rust (macos-latest)
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
