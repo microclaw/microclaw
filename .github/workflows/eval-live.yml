@@ -1,9 +1,11 @@
-name: Live Eval (weekly)
+name: Live Eval
 
 # Runs the live replay suites (`microclaw eval replay|dream|proactive|persona`)
-# against DeepSeek once a week and on demand, and uploads the score tables
-# and transcripts as workflow artifacts. Catches regressions that only a real
-# model shows (1.2.2–1.2.5 each found some).
+# against DeepSeek on demand only (Actions → Live Eval → Run workflow), and
+# uploads the score tables and transcripts as workflow artifacts. Catches
+# regressions that only a real model shows (1.2.2–1.2.5 each found some).
+# There is no schedule: a full run spends model tokens, so run it before a
+# release that touches prompts, memory or the inner life, not every week.
 #
 # The key is the repository secret DEEPSEEK_API_KEY. Without it the job runs
 # the suites offline (harness only) and says so in the summary instead of
@@ -12,8 +14,6 @@ name: Live Eval (weekly)
 # See site/docs/eval.md.
 
 on:
-  schedule:
-    - cron: '0 6 * * 1' # Mondays 06:00 UTC
   workflow_dispatch:
     inputs:
       suites:
@@ -26,7 +26,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: eval-weekly
+  group: eval-live
   cancel-in-progress: false
 
 env:
@@ -92,7 +92,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: eval-weekly-${{ github.run_id }}
+          name: eval-live-${{ github.run_id }}
           path: eval-out/
           retention-days: 90
 

@@ -4,6 +4,12 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## Unreleased
+
+### Changed
+
+- The live-eval workflow no longer runs every Monday: it is now `.github/workflows/eval-live.yml` (`Live Eval`) and runs only when started by hand, since a full run spends model tokens.
+
 ## 1.2.6 - 2026-12-02
 
 The bot as a group admin in a real Telegram group: group interjection and

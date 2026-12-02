@@ -10,8 +10,8 @@ sidebar_position: 42
 - `microclaw eval compaction`: whether a compaction keeps the facts that matter.
 - `microclaw eval dream`: whether [dreaming](./inner-life#dreaming) tidies memory without losing it (1.2.2).
 - `microclaw eval proactive`: whether the bot [speaks first](./inner-life#proactive-turns) when it should, and only then (1.2.2).
-- A weekly workflow (`.github/workflows/eval-weekly.yml`) runs them against DeepSeek and keeps the reports and transcripts as artifacts.
 - `microclaw eval persona`: whether the [persona](./persona) holds up over long conversations without flattering the user, and whether it beats no persona in a blind comparison (1.2.3).
+- The `Live Eval` workflow (`.github/workflows/eval-live.yml`) runs them against DeepSeek when started by hand and keeps the reports and transcripts as artifacts. It has no schedule, because a full run spends model tokens.
 
 Both suites report the tokens and the estimated cost of every case. This lets a release show what a change costs or saves on the same tasks.
 
