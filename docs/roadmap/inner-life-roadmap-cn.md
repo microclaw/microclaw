@@ -93,7 +93,6 @@
   - 在 `site/docs` 补一个端到端示例：把可治理的 agent 嵌入 Rust 服务，覆盖自定义工具、ToolGate、审批、预算、ScriptedModel 测试。
   - 写一篇和 ZeroClaw 0.9 crates 的对比说明。
 - **跨渠道身份关联**：把同一个人在 Telegram、Slack、Web 上的 sender key 关联到一个 principal，再评估 Web 控制台的 OIDC 登录。
-- **`microclaw import openclaw|hermes`**：导入 SOUL.md、MEMORY.md、USER.md 和技能；导入的技能默认进 `skill_review` 待审。
 - **SKILL.md**：跟进 agentskills.io 规范（`skills.rs` 已经能加载）。
   - agent 自己写的技能必须经人审。
   - 优先纯指令技能；带脚本的技能只在沙箱里运行，因为它们的漏洞率是普通技能的 2.12 倍。
@@ -101,6 +100,7 @@
 ## 不做 / 暂缓
 
 - 不追渠道数量、原生 App、自建技能市场（ClawHub 的教训）。
+- 不做从 OpenClaw、Hermes 等项目的迁移导入（2026-12-02 决定）：专注做自己的。
 - 暂缓 Hermes 式的 LLM 打分审批：它把风险判断交给了模型，和"风险判断不引入随机性"冲突。
 - 暂缓 ZeroClaw 式的 HMAC 工具回执：现有工具调用审计已经覆盖主要需求。
 - 不默认自动应用自学技能；不声称真实感受；不制造情感依赖。
