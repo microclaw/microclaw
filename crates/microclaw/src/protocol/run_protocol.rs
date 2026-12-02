@@ -309,6 +309,8 @@ pub enum RuntimeErrorCode {
     Unavailable,
     /// Anything else.
     Internal,
+    /// A token or cost budget refused the run or stopped it between steps (1.3).
+    BudgetExceeded,
 }
 
 /// A failure reported by a runtime, executor or Worker. Serializable, so it crosses the

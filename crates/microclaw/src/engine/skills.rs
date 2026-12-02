@@ -1197,6 +1197,222 @@ pub fn validate_agentskills_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What `microclaw skill validate` found in one skill directory, against the
+/// Agent Skills specification (agentskills.io/specification). Loading stays
+/// lenient: a skill with only spec issues still loads; this is the strict view
+/// for authors (1.3).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SkillValidation {
+    /// The directory checked.
+    pub dir: PathBuf,
+    /// The skill's `name`, when the frontmatter has one.
+    pub name: Option<String>,
+    /// Violations of a "must" in the spec.
+    pub errors: Vec<String>,
+    /// Departures from a "should" (size guidance, unknown frontmatter keys).
+    pub warnings: Vec<String>,
+}
+
+impl SkillValidation {
+    pub fn is_valid(&self) -> bool {
+        self.errors.is_empty()
+    }
+}
+
+/// Frontmatter keys the spec defines plus MicroClaw's own (`platforms`, `deps`,
+/// `source`, `version`, `updated_at`, `env_file`).
+const KNOWN_FRONTMATTER_KEYS: &[&str] = &[
+    "name",
+    "description",
+    "license",
+    "compatibility",
+    "metadata",
+    "allowed-tools",
+    "platforms",
+    "deps",
+    "source",
+    "version",
+    "updated_at",
+    "env_file",
+];
+
+/// The spec's name rule: 1-64 lowercase letters, digits and single hyphens,
+/// not at either end.
+pub fn spec_name_problem(name: &str) -> Option<String> {
+    if name.is_empty() {
+        return Some("`name` is empty".into());
+    }
+    if name.chars().count() > 64 {
+        return Some(format!(
+            "`name` has {} characters; at most 64",
+            name.chars().count()
+        ));
+    }
+    if let Some(c) = name
+        .chars()
+        .find(|c| !(c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-'))
+    {
+        return Some(format!(
+            "`name` may only use lowercase letters, digits and hyphens (found `{c}`)"
+        ));
+    }
+    if name.starts_with('-') || name.ends_with('-') {
+        return Some("`name` must not start or end with a hyphen".into());
+    }
+    if name.contains("--") {
+        return Some("`name` must not contain consecutive hyphens".into());
+    }
+    None
+}
+
+/// Check one skill directory (the one holding SKILL.md) against the spec.
+pub fn validate_skill_dir(dir: &Path) -> SkillValidation {
+    let mut out = SkillValidation {
+        dir: dir.to_path_buf(),
+        ..Default::default()
+    };
+    let path = dir.join("SKILL.md");
+    let content = match std::fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(e) => {
+            out.errors
+                .push(format!("cannot read {}: {e}", path.display()));
+            return out;
+        }
+    };
+    let (meta, body) = match parse_skill_md_checked(&content, dir) {
+        Ok(parsed) => parsed,
+        Err(reason) => {
+            out.errors.push(reason);
+            return out;
+        }
+    };
+    out.name = Some(meta.name.clone());
+
+    if let Some(problem) = spec_name_problem(&meta.name) {
+        out.errors.push(problem);
+    }
+    let dir_name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if dir_name != meta.name {
+        out.errors.push(format!(
+            "`name` is `{}` but the directory is `{dir_name}`; they must match",
+            meta.name
+        ));
+    }
+    let description = meta.description.trim();
+    if description.is_empty() {
+        out.errors.push(
+            "`description` is missing or empty (say what the skill does and when to use it)".into(),
+        );
+    } else if description.chars().count() > 1024 {
+        out.errors.push(format!(
+            "`description` has {} characters; at most 1024",
+            description.chars().count()
+        ));
+    }
+    if let Some(compat) = meta.compatibility.as_deref() {
+        if compat.chars().count() > 500 {
+            out.errors.push(format!(
+                "`compatibility` has {} characters; at most 500",
+                compat.chars().count()
+            ));
+        }
+    }
+
+    // Keys and `metadata` values, from the raw frontmatter.
+    if let Some(yaml) = frontmatter_block(&content) {
+        if let Ok(serde_yaml::Value::Mapping(map)) =
+            serde_yaml::from_str::<serde_yaml::Value>(&yaml)
+        {
+            for key in map.keys().filter_map(|k| k.as_str()) {
+                if !KNOWN_FRONTMATTER_KEYS.contains(&key) {
+                    out.warnings.push(format!(
+                        "unknown frontmatter key `{key}` (other clients ignore it; put custom fields under `metadata`)"
+                    ));
+                }
+            }
+            match map.get("metadata") {
+                None | Some(serde_yaml::Value::Mapping(_)) => {}
+                Some(_) => out
+                    .errors
+                    .push("`metadata` must be a map of string keys to string values".into()),
+            }
+            if let Some(serde_yaml::Value::Mapping(meta_map)) = map.get("metadata") {
+                for (k, v) in meta_map {
+                    // MicroClaw's own `metadata.openclaw` requirement block is accepted.
+                    let key = k.as_str().unwrap_or_default();
+                    if matches!(key, "openclaw" | "clawdbot") {
+                        continue;
+                    }
+                    if !v.is_string() {
+                        out.warnings.push(format!(
+                            "`metadata.{key}` is not a string; the spec maps string keys to string values"
+                        ));
+                    }
+                }
+            }
+            if let Some(tools) = map.get("allowed-tools") {
+                if !tools.is_string() {
+                    out.errors
+                        .push("`allowed-tools` must be one space-separated string".into());
+                }
+            }
+        }
+    }
+
+    let lines = body.lines().count();
+    if lines > 500 {
+        out.warnings.push(format!(
+            "SKILL.md body has {lines} lines; keep it under 500 and move detail to references/"
+        ));
+    }
+    // About four characters per token.
+    let tokens = body.chars().count() / 4;
+    if tokens > 5000 {
+        out.warnings.push(format!(
+            "SKILL.md body is about {tokens} tokens; under 5000 is recommended"
+        ));
+    }
+    out
+}
+
+/// The skill directories under `path`: `path` itself when it holds SKILL.md,
+/// else each child directory that does.
+pub fn skill_dirs_under(path: &Path) -> Vec<PathBuf> {
+    if path.join("SKILL.md").is_file() {
+        return vec![path.to_path_buf()];
+    }
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join("SKILL.md").is_file())
+        .collect();
+    dirs.sort();
+    dirs
+}
+
+fn frontmatter_block(content: &str) -> Option<String> {
+    let trimmed = content.trim_start_matches('\u{feff}');
+    let mut lines = trimmed.lines();
+    if lines.next()?.trim() != "---" {
+        return None;
+    }
+    let mut yaml = String::new();
+    for line in lines {
+        if line.trim() == "---" || line.trim() == "..." {
+            return Some(yaml);
+        }
+        yaml.push_str(line);
+        yaml.push('\n');
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2024,5 +2240,83 @@ Use this skill.
         let err = manager.set_enabled("missing", false).unwrap_err();
         assert!(err.contains("Skill not found"));
         let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    fn write_spec_skill(root: &Path, dir: &str, content: &str) -> PathBuf {
+        let path = root.join(dir);
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("SKILL.md"), content).unwrap();
+        path
+    }
+
+    #[test]
+    fn validate_accepts_a_spec_skill() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = write_spec_skill(
+            root.path(),
+            "pdf-tools",
+            "---\nname: pdf-tools\ndescription: Fill PDF forms. Use when the user sends a PDF form.\nlicense: Apache-2.0\ncompatibility: Requires poppler\nmetadata:\n  author: example\nallowed-tools: Bash(pdftotext:*) Read\n---\nSteps.\n",
+        );
+        let v = validate_skill_dir(&dir);
+        assert!(v.is_valid(), "{v:?}");
+        assert!(v.warnings.is_empty(), "{v:?}");
+        assert_eq!(v.name.as_deref(), Some("pdf-tools"));
+    }
+
+    #[test]
+    fn validate_reports_each_spec_rule() {
+        assert!(spec_name_problem("ok-name-2").is_none());
+        for bad in [
+            "",
+            "Upper",
+            "under_score",
+            "-lead",
+            "trail-",
+            "two--hyphens",
+        ] {
+            assert!(spec_name_problem(bad).is_some(), "{bad}");
+        }
+        assert!(spec_name_problem(&"a".repeat(65)).is_some());
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = write_spec_skill(
+            root.path(),
+            "other-dir",
+            &format!(
+                "---\nname: My_Skill\ndescription: {}\ncompatibility: {}\ncolor: blue\n---\nbody\n",
+                "d".repeat(1025),
+                "c".repeat(501)
+            ),
+        );
+        let v = validate_skill_dir(&dir);
+        let all = v.errors.join("\n");
+        assert!(all.contains("lowercase letters"), "{all}");
+        assert!(all.contains("must match"), "{all}");
+        assert!(all.contains("at most 1024"), "{all}");
+        assert!(all.contains("at most 500"), "{all}");
+        assert!(v.warnings.iter().any(|w| w.contains("`color`")), "{v:?}");
+
+        let bad_meta = write_spec_skill(
+            root.path(),
+            "bad-meta",
+            "---\nname: bad-meta\ndescription: d\nmetadata: plain\n---\nbody\n",
+        );
+        assert!(validate_skill_dir(&bad_meta).errors[0].contains("metadata"));
+
+        let empty = write_spec_skill(root.path(), "empty", "---\nname: empty\n---\nbody\n");
+        assert!(validate_skill_dir(&empty).errors[0].contains("`description`"));
+        assert_eq!(skill_dirs_under(root.path()).len(), 3);
+        assert_eq!(skill_dirs_under(&empty), vec![empty.clone()]);
+    }
+
+    #[test]
+    fn built_in_skills_follow_the_spec() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/built-in");
+        let dirs = skill_dirs_under(&root);
+        assert!(dirs.len() > 10);
+        for dir in dirs {
+            let v = validate_skill_dir(&dir);
+            assert!(v.is_valid(), "{}: {:?}", dir.display(), v.errors);
+        }
     }
 }

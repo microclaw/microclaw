@@ -413,6 +413,7 @@ If set, it overrides global `bot_username` for that channel.
 | `budgets.daily_tokens` / `budgets.daily_cost_usd` | `0` (off) | All chats together, per calendar day in `timezone` |
 | `budgets.per_chat_daily_tokens` / `budgets.per_chat_daily_cost_usd` | `0` (off) | One chat, per day |
 | `budgets.per_session_tokens` / `budgets.per_session_cost_usd` | `0` (off) | One chat session, until `/reset` |
+| `budgets.per_turn_tokens` / `budgets.per_turn_cost_usd` | `0` (off) | One interactive turn (one SDK run), checked between model calls (1.3) |
 | `budgets.per_task_run_tokens` / `budgets.per_task_run_cost_usd` | `0` (off) | One scheduled task run |
 | `budgets.exempt_control_chats` | `true` | Control chats skip the per-chat and per-session limits |
 | `operators` | `{}` | Operator sender ids per channel instance, e.g. `{telegram: ["123"], webhook.ops: [alice]}` |

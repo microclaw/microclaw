@@ -533,6 +533,8 @@ web_session_idle_ttl_seconds: 300
 #   per_chat_daily_cost_usd: 0
 #   per_session_tokens: 0
 #   per_session_cost_usd: 0
+#   per_turn_tokens: 0             # one interactive turn, checked between model calls
+#   per_turn_cost_usd: 0
 #   per_task_run_tokens: 0
 #   per_task_run_cost_usd: 0
 #   exempt_control_chats: true

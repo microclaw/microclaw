@@ -135,6 +135,8 @@ pub(crate) async fn api_usage_summary(
                 "per_chat_daily_cost_usd": b.per_chat_daily_cost_usd,
                 "per_session_tokens": b.per_session_tokens,
                 "per_session_cost_usd": b.per_session_cost_usd,
+                "per_turn_tokens": b.per_turn_tokens,
+                "per_turn_cost_usd": b.per_turn_cost_usd,
                 "per_task_run_tokens": b.per_task_run_tokens,
                 "per_task_run_cost_usd": b.per_task_run_cost_usd,
             },

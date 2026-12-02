@@ -144,6 +144,31 @@ Example tool input:
 }
 ```
 
+## Write a skill to the Agent Skills spec
+
+MicroClaw reads `SKILL.md` files in the [Agent Skills](https://agentskills.io/specification) format, so a skill written for another client works here and the other way round. `microclaw skill validate` (1.3) checks a skill, or a directory of skills, against the spec. It needs no config file and exits non-zero when it finds an error:
+
+```bash
+microclaw skill validate ./my-skill
+microclaw skill validate ~/.microclaw/skills --json
+```
+
+| Field | Rule checked |
+|---|---|
+| `name` | required; 1-64 lowercase letters, digits and hyphens; no hyphen at either end or twice in a row; same as the directory name |
+| `description` | required; 1-1024 characters; say what the skill does and when to use it |
+| `compatibility` | optional; at most 500 characters |
+| `metadata` | optional; a map (string values are expected) |
+| `license`, `allowed-tools` | optional; `allowed-tools` is one space-separated string |
+
+Warnings, which do not fail the check:
+- A frontmatter key that is neither in the spec nor one of MicroClaw's own (`platforms`, `deps`, `source`, `version`, `updated_at`, `env_file`). Put custom fields under `metadata`.
+- A body over 500 lines or about 5,000 tokens. Move the detail to `references/`.
+
+All 45 bundled skills pass. Loading stays lenient: a skill with a spec error still loads if MicroClaw can parse it.
+
+`allowed-tools` is shown with the skill but grants nothing. In MicroClaw, a skill never pre-approves a tool. Every call still goes through the tool policy, the approval policy and, in the SDK, the tool gate. A skill from someone else cannot widen what the agent may do.
+
 ## Notes
 
 - Apple-related skills are macOS-only.

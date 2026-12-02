@@ -191,6 +191,94 @@ impl ToolResultLimit {
     }
 }
 
+/// Token and cost limits for the runs of one [`MicroClaw`](crate::MicroClaw) (1.3).
+///
+/// A run that would start past a limit fails with
+/// [`Error::BudgetExceeded`](crate::Error::BudgetExceeded) before the model is called; a run
+/// that crosses a limit is stopped at the next step boundary (every tool call that ran keeps
+/// its result in the session) and fails the same way. Usage is the provider's reported
+/// tokens, stored with the session. Cost limits count only models with a known price (the
+/// built-in list); usage of other models counts for token limits only. A day is a calendar
+/// day in the system timezone. A limit of `0` is off.
+///
+/// ```
+/// use microclaw::Budget;
+/// let budget = Budget::new()
+///     .per_run_tokens(50_000)
+///     .per_session_daily_tokens(400_000)
+///     .daily_cost_usd(20.0);
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Budget {
+    pub(crate) per_run_tokens: i64,
+    pub(crate) per_run_cost_usd: f64,
+    pub(crate) per_session_tokens: i64,
+    pub(crate) per_session_cost_usd: f64,
+    pub(crate) per_session_daily_tokens: i64,
+    pub(crate) per_session_daily_cost_usd: f64,
+    pub(crate) daily_tokens: i64,
+    pub(crate) daily_cost_usd: f64,
+}
+
+impl Budget {
+    /// No limits.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Tokens one run may use.
+    pub fn per_run_tokens(mut self, tokens: u64) -> Self {
+        self.per_run_tokens = clamp_tokens(tokens);
+        self
+    }
+
+    /// US dollars one run may spend.
+    pub fn per_run_cost_usd(mut self, usd: f64) -> Self {
+        self.per_run_cost_usd = usd.max(0.0);
+        self
+    }
+
+    /// Tokens one session may use from its first run on.
+    pub fn per_session_tokens(mut self, tokens: u64) -> Self {
+        self.per_session_tokens = clamp_tokens(tokens);
+        self
+    }
+
+    /// US dollars one session may spend from its first run on.
+    pub fn per_session_cost_usd(mut self, usd: f64) -> Self {
+        self.per_session_cost_usd = usd.max(0.0);
+        self
+    }
+
+    /// Tokens one session may use per calendar day.
+    pub fn per_session_daily_tokens(mut self, tokens: u64) -> Self {
+        self.per_session_daily_tokens = clamp_tokens(tokens);
+        self
+    }
+
+    /// US dollars one session may spend per calendar day.
+    pub fn per_session_daily_cost_usd(mut self, usd: f64) -> Self {
+        self.per_session_daily_cost_usd = usd.max(0.0);
+        self
+    }
+
+    /// Tokens all sessions together may use per calendar day.
+    pub fn daily_tokens(mut self, tokens: u64) -> Self {
+        self.daily_tokens = clamp_tokens(tokens);
+        self
+    }
+
+    /// US dollars all sessions together may spend per calendar day.
+    pub fn daily_cost_usd(mut self, usd: f64) -> Self {
+        self.daily_cost_usd = usd.max(0.0);
+        self
+    }
+}
+
+fn clamp_tokens(tokens: u64) -> i64 {
+    i64::try_from(tokens).unwrap_or(i64::MAX)
+}
+
 /// How much an MCP server's tools are trusted. Maps onto tool risk.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]

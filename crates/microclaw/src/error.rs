@@ -102,6 +102,16 @@ pub enum Error {
         /// What timed out.
         message: String,
     },
+    /// A token or cost budget set with
+    /// [`MicroClawBuilder::budget`](crate::MicroClawBuilder::budget) refused the run before it
+    /// started, or stopped it between two model calls (every tool call that ran has its
+    /// result in the session). Not retryable until the window has room again.
+    #[error("budget exceeded: {message}")]
+    #[non_exhaustive]
+    BudgetExceeded {
+        /// Which limit, how much was used and the limit, as a sentence.
+        message: String,
+    },
     /// A person refused an approval the operation needed.
     #[error("approval denied: {message}")]
     #[non_exhaustive]
@@ -174,6 +184,8 @@ pub enum ErrorKind {
     Unavailable,
     /// [`Error::Internal`]
     Internal,
+    /// [`Error::BudgetExceeded`]
+    BudgetExceeded,
 }
 
 impl Error {
@@ -188,6 +200,7 @@ impl Error {
             Self::Cancelled => ErrorKind::Cancelled,
             Self::Timeout { .. } => ErrorKind::Timeout,
             Self::ApprovalDenied { .. } => ErrorKind::ApprovalDenied,
+            Self::BudgetExceeded { .. } => ErrorKind::BudgetExceeded,
             Self::InvalidRequest { .. } => ErrorKind::InvalidRequest,
             Self::SkillUnavailable { .. } => ErrorKind::SkillUnavailable,
             Self::Unavailable { .. } => ErrorKind::Unavailable,
@@ -237,6 +250,12 @@ impl Error {
     pub(crate) fn from_engine(error: anyhow::Error) -> Self {
         use crate::protocol::error::MicroClawError;
         let message = error.to_string();
+        if error
+            .downcast_ref::<crate::engine::headless::BudgetExceeded>()
+            .is_some()
+        {
+            return Self::BudgetExceeded { message };
+        }
         match error.downcast_ref::<MicroClawError>() {
             Some(MicroClawError::Config(inner)) => {
                 return Self::Configuration {
@@ -331,6 +350,7 @@ impl From<RuntimeError> for Error {
             RuntimeErrorCode::ApprovalDenied => Self::ApprovalDenied { message },
             RuntimeErrorCode::Cancelled => Self::Cancelled,
             RuntimeErrorCode::TimedOut => Self::Timeout { message },
+            RuntimeErrorCode::BudgetExceeded => Self::BudgetExceeded { message },
             RuntimeErrorCode::Unavailable => Self::Unavailable {
                 retryable: error.retryable,
                 message,

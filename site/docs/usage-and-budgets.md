@@ -80,6 +80,8 @@ budgets:
   per_chat_daily_cost_usd: 1.0
   per_session_tokens: 0            # one chat session, until /reset
   per_session_cost_usd: 0
+  per_turn_tokens: 200000          # one turn, checked between model calls (1.3)
+  per_turn_cost_usd: 0
   per_task_run_tokens: 100000      # one scheduled task run
   per_task_run_cost_usd: 0.25
   exempt_control_chats: true       # control chats skip per-chat/session limits

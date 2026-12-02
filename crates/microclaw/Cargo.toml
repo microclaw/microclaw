@@ -1,6 +1,6 @@
 [package]
 name = "microclaw"
-version = "1.2.6"
+version = "1.3.0"
 edition = "2021"
 license.workspace = true
 authors.workspace = true
@@ -209,6 +209,13 @@ required-features = ["standard"]
 name = "delegated_tasks"
 required-features = ["standard"]
 
+# The end-to-end governed agent: custom tools, a ToolGate policy, approvals and budgets.
+# `tests/refund_desk.rs` tests the same policy module with ScriptedModel.
+[[example]]
+name = "refund_desk"
+path = "examples/refund_desk/main.rs"
+required-features = ["standard"]
+
 # Public-API tests. They drive the Agent Engine with `microclaw::testing::ScriptedModel`, so
 # they need `test-support`: `cargo test -p microclaw --features test-support`.
 [[test]]
@@ -233,6 +240,14 @@ required-features = ["test-support"]
 
 [[test]]
 name = "sandbox_unavailable"
+required-features = ["test-support"]
+
+[[test]]
+name = "budgets"
+required-features = ["test-support"]
+
+[[test]]
+name = "refund_desk"
 required-features = ["test-support"]
 
 [dev-dependencies]

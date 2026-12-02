@@ -8,7 +8,7 @@ use std::time::Duration;
 use crate::client::{skill_catalog, MicroClaw, TempStorage};
 use crate::error::Error;
 use crate::options::{
-    ApprovalMode, McpServer, PluginSources, SandboxBackend, ShellSandbox, SubagentAccess,
+    ApprovalMode, Budget, McpServer, PluginSources, SandboxBackend, ShellSandbox, SubagentAccess,
     ToolResultLimit, WorkingDirLayout,
 };
 use crate::tool::{invalid_tool_name, Tool, ToolRisk};
@@ -110,6 +110,7 @@ pub struct MicroClawBuilder {
     context_budget_hint: Option<bool>,
     detachable_commands: Option<bool>,
     tool_result_limit: Option<ToolResultLimit>,
+    budget: Option<Budget>,
     caller_channel: String,
     approvals: Option<ApprovalMode>,
     subagents: Option<SubagentAccess>,
@@ -175,6 +176,7 @@ impl MicroClawBuilder {
             context_budget_hint: None,
             detachable_commands: None,
             tool_result_limit: None,
+            budget: None,
             caller_channel: "embedded-app".into(),
             approvals: None,
             subagents: None,
@@ -353,6 +355,13 @@ impl MicroClawBuilder {
     /// (200,000 when the model is unknown).
     pub fn context_window(mut self, tokens: usize) -> Self {
         self.context_window = Some(tokens).filter(|tokens| *tokens > 0);
+        self
+    }
+
+    /// Token and cost limits for runs, sessions and the day; see [`Budget`]. A run past a
+    /// limit fails with [`Error::BudgetExceeded`]. No limits by default.
+    pub fn budget(mut self, budget: Budget) -> Self {
+        self.budget = Some(budget);
         self
     }
 
@@ -710,6 +719,18 @@ impl MicroClawBuilder {
         }
         if let Some(tokens) = self.compact_keep_recent_tokens {
             config.compact_keep_recent_tokens = tokens;
+        }
+        if let Some(budget) = self.budget {
+            let b = &mut config.budgets;
+            b.per_turn_tokens = budget.per_run_tokens;
+            b.per_turn_cost_usd = budget.per_run_cost_usd;
+            b.per_session_tokens = budget.per_session_tokens;
+            b.per_session_cost_usd = budget.per_session_cost_usd;
+            b.per_chat_daily_tokens = budget.per_session_daily_tokens;
+            b.per_chat_daily_cost_usd = budget.per_session_daily_cost_usd;
+            b.daily_tokens = budget.daily_tokens;
+            b.daily_cost_usd = budget.daily_cost_usd;
+            b.exempt_control_chats = false;
         }
         if let Some(limit) = self.tool_result_limit {
             config.tool_result_truncation_threshold_chars = limit.threshold_chars;

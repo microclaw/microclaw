@@ -194,8 +194,8 @@ pub use crate::builder::{
 };
 #[cfg(feature = "engine")]
 pub use crate::options::{
-    ApprovalMode, McpServer, McpTrust, PluginSources, SandboxBackend, ShellSandbox, SubagentAccess,
-    ToolResultLimit, WorkingDirLayout,
+    ApprovalMode, Budget, McpServer, McpTrust, PluginSources, SandboxBackend, ShellSandbox,
+    SubagentAccess, ToolResultLimit, WorkingDirLayout,
 };
 #[cfg(feature = "engine")]
 pub use crate::tool::{

@@ -88,7 +88,6 @@ impl Default for HeartbeatConfig {
     }
 }
 
-
 pub(crate) fn default_affect_half_life_hours() -> f64 {
     6.0
 }

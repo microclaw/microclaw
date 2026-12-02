@@ -51,6 +51,12 @@ pub struct BudgetsConfig {
     pub per_session_tokens: i64,
     #[serde(default)]
     pub per_session_cost_usd: f64,
+    /// One interactive turn (one SDK run): checked between model calls, so
+    /// a turn stops at the first iteration boundary past the limit (1.3).
+    #[serde(default)]
+    pub per_turn_tokens: i64,
+    #[serde(default)]
+    pub per_turn_cost_usd: f64,
     /// One run of a scheduled task.
     #[serde(default)]
     pub per_task_run_tokens: i64,
@@ -71,6 +77,8 @@ impl Default for BudgetsConfig {
             per_chat_daily_cost_usd: 0.0,
             per_session_tokens: 0,
             per_session_cost_usd: 0.0,
+            per_turn_tokens: 0,
+            per_turn_cost_usd: 0.0,
             per_task_run_tokens: 0,
             per_task_run_cost_usd: 0.0,
             exempt_control_chats: default_budgets_exempt_control_chats(),
@@ -87,6 +95,8 @@ impl BudgetsConfig {
             || self.per_chat_daily_cost_usd > 0.0
             || self.per_session_tokens > 0
             || self.per_session_cost_usd > 0.0
+            || self.per_turn_tokens > 0
+            || self.per_turn_cost_usd > 0.0
             || self.per_task_run_tokens > 0
             || self.per_task_run_cost_usd > 0.0
     }

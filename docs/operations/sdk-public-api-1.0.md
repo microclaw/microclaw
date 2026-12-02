@@ -4,7 +4,7 @@
 
 This is the complete list of public items of the `microclaw` library with the features `full` and `test-support`: the surface that 1.0 commits to under semantic versioning. Items reachable only with `server-internals` or `cli` are not part of it.
 
-**660 public items**: 103 types, traits, functions and constants, plus their public fields, variants and methods.
+**674 public items**: 104 types, traits, functions and constants, plus their public fields, variants and methods.
 
 Every item is available at the crate root (`microclaw::Name`) unless its section names a module. The *Feature* line gives the smallest feature that provides the section. Trait implementations are listed by name; derived and hand-written ones are both part of the API. Signatures are abbreviated: paths are shortened to their last segment and `where` clauses are omitted (see docs.rs for the exact declarations).
 
@@ -96,6 +96,7 @@ Feature: `standard`
   - `fn compact_keep_recent_tokens(self, tokens: usize) -> Self`
   - `fn compact_instructions(self, instructions: impl Into<String>) -> Self`
   - `fn context_window(self, tokens: usize) -> Self`
+  - `fn budget(self, budget: Budget) -> Self`
   - `fn tool_result_limit(self, limit: ToolResultLimit) -> Self`
   - `fn explore_tool(self, enabled: bool) -> Self`
   - `fn context_budget_hint(self, enabled: bool) -> Self`
@@ -157,6 +158,17 @@ Feature: `standard`
   - variant `Shared`
   - variant `PerSession`
   - implements: Clone, Copy, Debug, Default, Eq, Hash, PartialEq, StructuralPartialEq
+- struct `Budget`
+  - `fn new() -> Self`
+  - `fn per_run_tokens(self, tokens: u64) -> Self`
+  - `fn per_run_cost_usd(self, usd: f64) -> Self`
+  - `fn per_session_tokens(self, tokens: u64) -> Self`
+  - `fn per_session_cost_usd(self, usd: f64) -> Self`
+  - `fn per_session_daily_tokens(self, tokens: u64) -> Self`
+  - `fn per_session_daily_cost_usd(self, usd: f64) -> Self`
+  - `fn daily_tokens(self, tokens: u64) -> Self`
+  - `fn daily_cost_usd(self, usd: f64) -> Self`
+  - implements: Clone, Copy, Debug, Default, PartialEq, StructuralPartialEq
 - struct `McpServer`
   - `fn stdio(name: impl Into<String>, command: impl Into<String>) -> Self`
   - `fn http(name: impl Into<String>, url: impl Into<String>) -> Self`
@@ -286,6 +298,7 @@ Feature: `runtime`
   - variant `Storage { message: String, source: Option<BoxError> }`
   - variant `Cancelled`
   - variant `Timeout { message: String }`
+  - variant `BudgetExceeded { message: String }`
   - variant `ApprovalDenied { message: String }`
   - variant `InvalidRequest { message: String }`
   - variant `SkillUnavailable { name: String }`
@@ -303,6 +316,7 @@ Feature: `runtime`
   - variant `Cancelled`
   - variant `Timeout`
   - variant `ApprovalDenied`
+  - variant `BudgetExceeded`
   - variant `InvalidRequest`
   - variant `SkillUnavailable`
   - variant `Unavailable`
@@ -593,6 +607,7 @@ Feature: `minimal`
   - variant `ApprovalDenied`
   - variant `Cancelled`
   - variant `TimedOut`
+  - variant `BudgetExceeded`
   - variant `Unavailable`
   - variant `Internal`
   - implements: Clone, Copy, Debug, Deserialize<'de>, Eq, PartialEq, Serialize, StructuralPartialEq

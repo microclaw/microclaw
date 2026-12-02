@@ -8,8 +8,8 @@ sidebar_position: 42
 
 - `microclaw eval replay`: everyday behaviour. It covers memory recall across sessions, scheduling from chat, group-chat etiquette, a multi-step tool chain, the approval flow, the persona style line, the safety rules and two long mixed conversations.
 - `microclaw eval compaction`: whether a compaction keeps the facts that matter.
-- `microclaw eval dream`: whether [dreaming](./inner-life#dreaming) tidies memory without losing it (1.2.2).
-- `microclaw eval proactive`: whether the bot [speaks first](./inner-life#proactive-turns) when it should, and only then (1.2.2).
+- `microclaw eval dream`: whether [dreaming](./inner-life#dreaming-off-by-default) tidies memory without losing it (1.2.2).
+- `microclaw eval proactive`: whether the bot [speaks first](./inner-life#proactive-turns-off-by-default) when it should, and only then (1.2.2).
 - `microclaw eval persona`: whether the [persona](./persona) holds up over long conversations without flattering the user, and whether it beats no persona in a blind comparison (1.2.3).
 - The `Live Eval` workflow (`.github/workflows/eval-live.yml`) runs them against DeepSeek when started by hand and keeps the reports and transcripts as artifacts. It has no schedule, because a full run spends model tokens.
 

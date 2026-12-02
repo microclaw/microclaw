@@ -36,6 +36,7 @@ const EXAMPLES: &str = concat!(
     "  microclaw doctor delivery       Inspect durable delivery and retry health\n",
     "  microclaw start                 Start the bot on the enabled channels\n",
     "  microclaw skill audit           Audit local skills (duplicates, stale, thin)\n",
+    "  microclaw skill validate <dir>  Check skills against the Agent Skills spec\n",
     "  microclaw audit verify          Verify the tamper-evident audit log\n",
     "  microclaw eval <file|dir>       Evaluate recorded session trajectories\n",
     "  microclaw eval replay|compaction|dream|proactive|persona  Replay suites with a score table (live or --offline)\n",
@@ -763,6 +764,22 @@ async fn main() -> anyhow::Result<()> {
             }
         },
         Some(MainCommand::Skill { args }) => {
+            // `validate` checks skill files and needs no config.
+            if args.first().map(String::as_str) == Some("validate") {
+                let mut path = None;
+                let mut json = false;
+                for arg in &args[1..] {
+                    match arg.as_str() {
+                        "--json" => json = true,
+                        other if path.is_none() => path = Some(other.to_string()),
+                        other => anyhow::bail!("unexpected argument: {other}"),
+                    }
+                }
+                let Some(path) = path else {
+                    anyhow::bail!("usage: microclaw skill validate <path> [--json]");
+                };
+                std::process::exit(microclaw_server::clawhub::cli::run_validate(&path, json));
+            }
             let config = Config::load()?;
             microclaw_server::clawhub::cli::handle_skill_cli(&args, &config).await?;
             return Ok(());

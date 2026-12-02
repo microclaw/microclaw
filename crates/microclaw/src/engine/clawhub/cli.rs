@@ -234,6 +234,9 @@ pub async fn handle_skill_cli(args: &[String], config: &Config) -> Result<(), Mi
             let code = crate::engine::skill_audit::run_audit(&dir, &cfg, json, strict);
             std::process::exit(code);
         }
+        Some(SkillCommand::Validate { path, json }) => {
+            std::process::exit(run_validate(&path, json))
+        }
         None => {
             println!("Usage: microclaw skill <command>");
             println!("\nCommands:");
@@ -243,6 +246,7 @@ pub async fn handle_skill_cli(args: &[String], config: &Config) -> Result<(), Mi
             println!("  available [--all] List local skills (with diagnostics when --all)");
             println!("  inspect <slug>    Show skill details");
             println!("  audit [--json] [--strict]  Audit local skills for curation actions");
+            println!("  validate <path> [--json]   Check skills against the Agent Skills spec");
             Ok(())
         }
     }
@@ -302,6 +306,59 @@ enum SkillCommand {
         #[arg(long)]
         strict: bool,
     },
+    /// Check skills against the Agent Skills specification (agentskills.io):
+    /// a skill directory, or a directory of skills. Exits non-zero on errors.
+    Validate {
+        /// A skill directory (holding SKILL.md) or a directory of skills
+        path: String,
+        /// Emit a JSON report instead of text
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// `microclaw skill validate <path>`: report and exit code (0 = valid,
+/// 1 = a spec error, 2 = no skill found). Needs no config file.
+pub fn run_validate(path: &str, json: bool) -> i32 {
+    use crate::engine::skills::{skill_dirs_under, validate_skill_dir};
+    let dirs = skill_dirs_under(std::path::Path::new(path));
+    if dirs.is_empty() {
+        eprintln!("no SKILL.md in {path} or its subdirectories");
+        return 2;
+    }
+    let results: Vec<_> = dirs.iter().map(|d| validate_skill_dir(d)).collect();
+    let failed = results.iter().filter(|r| !r.is_valid()).count();
+    if json {
+        let report: Vec<_> = results
+            .iter()
+            .map(|r| {
+                serde_json::json!({
+                    "dir": r.dir.display().to_string(),
+                    "name": r.name,
+                    "valid": r.is_valid(),
+                    "errors": r.errors,
+                    "warnings": r.warnings,
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
+    } else {
+        for r in &results {
+            let mark = if r.is_valid() { "ok  " } else { "FAIL" };
+            println!("{mark} {}", r.dir.display());
+            for e in &r.errors {
+                println!("     error: {e}");
+            }
+            for w in &r.warnings {
+                println!("     warning: {w}");
+            }
+        }
+        println!("{} skill(s) checked, {} with errors", results.len(), failed);
+    }
+    i32::from(failed > 0)
 }
 
 #[cfg(test)]

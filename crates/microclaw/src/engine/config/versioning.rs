@@ -534,7 +534,11 @@ mod tests {
         for issue in &found {
             assert_eq!(issue.kind, ConfigKeyIssueKind::Removed);
             assert!(!issue.auto_fixable);
-            assert!(issue.fix.contains("proactive.enabled: true"), "{}", issue.fix);
+            assert!(
+                issue.fix.contains("proactive.enabled: true"),
+                "{}",
+                issue.fix
+            );
         }
     }
 

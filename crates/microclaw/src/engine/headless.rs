@@ -452,10 +452,30 @@ pub fn provider_status(message: &str) -> Option<u16> {
         .filter(|status| (100..600).contains(status))
 }
 
+/// A `budgets.*` limit refused a headless run or stopped it between two model
+/// calls; the message names the limit (1.3).
+#[derive(Debug, Clone)]
+pub struct BudgetExceeded(pub String);
+
+impl std::fmt::Display for BudgetExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for BudgetExceeded {}
+
 /// Classify a failed run so that hosts can react to the category instead of the text.
 pub fn classify_run_error(error: &anyhow::Error) -> RuntimeError {
     use crate::protocol::error::MicroClawError;
     let message = error.to_string();
+    if error.downcast_ref::<BudgetExceeded>().is_some() {
+        return RuntimeError {
+            code: RuntimeErrorCode::BudgetExceeded,
+            message,
+            retryable: false,
+        };
+    }
     let (code, retryable) = match error.downcast_ref::<MicroClawError>() {
         Some(MicroClawError::LlmApi(_)) => (
             RuntimeErrorCode::Provider,
@@ -1339,6 +1359,30 @@ impl HeadlessRuntime {
             }
             None => (None, None),
         };
+        // With budgets set, open the turn scope so that a refusal or a
+        // mid-turn stop ends the run as `BudgetExceeded` instead of a reply.
+        // The actor is what the loop would derive without a scope.
+        let budget_scope = if self.state.config.budgets.any() {
+            let usage_watermark =
+                call_blocking(self.state.db.clone(), |db| db.llm_usage_watermark())
+                    .await
+                    .unwrap_or(0);
+            Some(crate::engine::turn_scope::enter(
+                &caller_channel,
+                chat_id,
+                crate::engine::turn_scope::TurnScope {
+                    actor: crate::engine::turn_scope::actor_for(
+                        &self.state.config,
+                        &caller_channel,
+                        chat_id,
+                    ),
+                    usage_watermark,
+                    ..Default::default()
+                },
+            ))
+        } else {
+            None
+        };
         let response = run_agent_turn(
             &self.state,
             AgentTurn::new(AgentRequestContext {
@@ -1356,6 +1400,9 @@ impl HeadlessRuntime {
             bridge.await?;
         }
         let response = response?;
+        if let Some(stop) = budget_scope.and_then(|guard| guard.budget_stop()) {
+            return Err(BudgetExceeded(stop).into());
+        }
 
         let bot_msg = StoredMessage {
             id: uuid::Uuid::new_v4().to_string(),
