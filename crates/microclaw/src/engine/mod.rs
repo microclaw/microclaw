@@ -66,6 +66,7 @@ pub mod headless;
 pub mod hooks;
 pub mod http_client;
 pub mod inner_life;
+pub mod lang;
 pub mod learning_foundry;
 pub mod llm;
 pub mod mcp;

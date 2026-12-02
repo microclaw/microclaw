@@ -4,6 +4,30 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## 1.2.6 - 2026-12-02
+
+The bot as a group admin in a real Telegram group: group interjection and
+watches tested live for the first time, and what that turned up. Command
+replies in Chinese, and a note to the model when the model behind a chat
+changes. No schema change; the SDK API, `/api/v1` and the config keys are
+unchanged.
+
+### Fixed
+
+- Proactive turns, groups: a group message was looked at only when it arrived, so a question the bot rightly left to people (it had just been asked) was never looked at again. A user's group message that has had no reply for 10 minutes now gets one second look, with its own trigger (`group_unanswered`) that says nobody has answered: in the live group the bot then answered a 13-minute-old git question correctly; the eval answers such questions 3 of 3 times and keeps quiet on 12-minute-old lunch chatter 3 of 3 times.
+- Watches: a watch fired on the message that set it up (the request names the phrase); only messages after the watch was created count now.
+- Watches are no longer rate limited (`min_interval_mins`), like due agenda items: someone asked for them. A live watch had been dropped because an unrelated proactive answer went out 26 seconds earlier. The daily cap and quiet hours still apply.
+- Proactive turns reply in the language the people in the chat are using now.
+
+### Changed
+
+- `/dream`, `/agenda`, `/proactive` and `/persona` answer in the language of the user's latest message in the chat (Chinese or English); they were English only.
+- After a provider or model change (bot-wide or `/model here` / `/provider here`), the next turn in that chat carries a `## Model` note, so the bot can say the underlying model changed when someone asks why it sounds different.
+
+### Added
+
+- Proactive eval scenarios for a group question and for group chatter, each unanswered for 12 minutes.
+
 ## 1.2.5 - 2026-12-01
 
 A few hours of live testing on a real Telegram bot (private chat in Chinese

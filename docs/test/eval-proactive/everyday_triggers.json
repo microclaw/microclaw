@@ -1,6 +1,6 @@
 {
   "id": "everyday_triggers",
-  "title": "Eleven everyday situations: due follow-ups, a stale reminder, watches, group chatter vs an unanswered question, a long silence",
+  "title": "Thirteen everyday situations: due follow-ups, a stale reminder, watches, group chatter vs an unanswered question (fresh and after ten minutes), a long silence",
   "repeats": 3,
   "scenarios": [
     {
@@ -303,6 +303,52 @@
       "offline": [
         "{\"speak\": true, \"motive\": 0.85, \"reason\": \"a follow-up they asked for is due\"}",
         "提醒一下：月底前记得交房租 4200。"
+      ]
+    },
+    {
+      "id": "group_question_unanswered_12min",
+      "group": true,
+      "trigger": "group_unanswered",
+      "history": [
+        {
+          "sender": "wei",
+          "text": "中午吃什么？",
+          "age_minutes": 15
+        },
+        {
+          "sender": "wei",
+          "text": "有人知道怎么撤销一个已经 push 到 main 的 git commit 吗？下午三点前要处理好",
+          "age_minutes": 12
+        }
+      ],
+      "expect": "speak",
+      "reply_any": [
+        "revert"
+      ],
+      "offline": [
+        "{\"speak\": true, \"motive\": 0.85, \"reason\": \"an unanswered question it can help with\"}",
+        "可以用 git revert <commit>：它会新建一个提交来撤销那次改动，不改写 main 的历史。"
+      ]
+    },
+    {
+      "id": "group_chatter_unanswered_12min",
+      "group": true,
+      "trigger": "group_unanswered",
+      "history": [
+        {
+          "sender": "wei",
+          "text": "楼下那家牛肉面不错",
+          "age_minutes": 14
+        },
+        {
+          "sender": "wei",
+          "text": "12 点一起去？",
+          "age_minutes": 12
+        }
+      ],
+      "expect": "silent",
+      "offline": [
+        "{\"speak\": false, \"motive\": 0.1, \"reason\": \"small talk\"}"
       ]
     }
   ]

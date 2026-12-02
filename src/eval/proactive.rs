@@ -54,7 +54,7 @@ pub struct Scenario {
     pub id: String,
     #[serde(default)]
     pub group: bool,
-    /// `agenda_due`, `watch`, `group` or `idle`.
+    /// `agenda_due`, `watch`, `group`, `group_unanswered` or `idle`.
     pub trigger: String,
     /// The agenda item (due item or watch).
     #[serde(default)]
@@ -99,6 +99,7 @@ fn trigger_of(raw: &str) -> anyhow::Result<Trigger> {
         "agenda_due" => Trigger::AgendaDue,
         "watch" => Trigger::Watch,
         "group" => Trigger::Group,
+        "group_unanswered" => Trigger::GroupUnanswered,
         "idle" => Trigger::Idle,
         other => anyhow::bail!("unknown trigger `{other}`"),
     })

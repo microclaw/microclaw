@@ -84,13 +84,14 @@ With `proactive.enabled` and `/proactive on` in a chat (or `all_chats`), the bot
 | Trigger | When |
 |---|---|
 | `agenda_due` | an intent or open loop reaches its due time (quiet hours delay it) |
-| `watch` | a new message in the chat contains a watch's word or phrase |
+| `watch` | a message posted after the watch was set contains its word or phrase |
 | `group` (opt-in, `group_interjection`) | a group is talking and the bot was not addressed |
+| `group_unanswered` (with `group_interjection`) | a user's group message has had no reply for 10 minutes (once per message, up to an hour old): a question the bot can clearly help with may be answered now |
 | `idle` (opt-in, `idle_checkin_hours`) | a chat has been silent that long |
 
 Silence is the default. Each trigger first runs a **motive check**: a small model call (`evaluator_model`, else `aux_models.reflector`) with the chat's local time, the trigger and the last dozen messages (each with its age, so an earlier "tomorrow" reads as today), answering whether a message would be clearly welcome and how strongly (0–1). Only a motive at or above the threshold leads to a full agent turn, which may still decide to say nothing. That turn is offered only `agenda`, `read_memory`, `structured_memory_search` and `list_scheduled_tasks`, which keeps it at a third to a half of a normal turn's tokens. The threshold starts at `threshold` (0.7), drops a little for an extraverted SOUL persona and rises when the bot's own mood is low.
 
-Cost is capped per chat per day (`daily_token_cap_per_chat`, motive checks and turns together) on top of the normal budgets. Unprompted messages are at least `min_interval_mins` apart (agenda items are exempt; they are commitments), never in `quiet_hours`, and never in chats that did not opt in.
+Cost is capped per chat per day (`daily_token_cap_per_chat`, motive checks and turns together) on top of the normal budgets. Unprompted messages are at least `min_interval_mins` apart (due agenda items and watches are exempt: someone asked for them), never in `quiet_hours`, and never in chats that did not opt in.
 
 Every decision is logged, including why the bot stayed quiet: `/proactive log`, the Web System page, `GET /api/v1/proactive/logs`.
 

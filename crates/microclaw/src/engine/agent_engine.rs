@@ -1668,6 +1668,31 @@ async fn crisis_notice_target(state: &AppState, channel: &str, chat_id: i64) -> 
     }
 }
 
+/// Remember which provider/model answered in this chat; when it differs
+/// from the last one, the `## Model` line for this turn.
+async fn note_model_for_chat(
+    state: &AppState,
+    chat_id: i64,
+    provider: &str,
+    model: &str,
+) -> Option<String> {
+    let current = format!("{provider}/{model}");
+    let key = format!("last_model:{chat_id}");
+    let (key_read, now) = (key.clone(), current.clone());
+    let previous = call_blocking(state.db.clone(), move |db| {
+        let previous = db.get_runtime_meta(&key_read)?;
+        if previous.as_deref() != Some(now.as_str()) {
+            db.set_runtime_meta(&key_read, &now)?;
+        }
+        Ok::<_, crate::protocol::error::MicroClawError>(previous)
+    })
+    .await
+    .ok()
+    .flatten()?;
+    (previous != current)
+        .then(|| crate::engine::turn_context::model_change_line(&previous, &current))
+}
+
 async fn notify_operator_of_crisis(state: &AppState, channel: &str, chat_id: i64) {
     let Some(target) = crisis_notice_target(state, channel, chat_id).await else {
         warn!(
@@ -2440,7 +2465,7 @@ async fn process_with_agent_logic(
         String::new()
     };
 
-    let turn_context = TurnContext {
+    let mut turn_context = TurnContext {
         query_scoped_memories: query_scoped_db_memory,
         ranked_skills,
         mood,
@@ -2451,6 +2476,7 @@ async fn process_with_agent_logic(
         expression: expression_line,
         rapport,
         safety: safety_signals.line().map(str::to_string),
+        model_change: None,
     };
     // The `<turn_context>` block is rendered and frozen into this turn's user
     // message once the history is final for the turn (after the pre-turn
@@ -2621,6 +2647,13 @@ async fn process_with_agent_logic(
     let (effective_profile, effective_model, _session_settings) =
         resolve_effective_provider_and_model(state, context.caller_channel, chat_id).await;
     metrics.model = effective_model.clone();
+    turn_context.model_change = note_model_for_chat(
+        state,
+        chat_id,
+        &effective_profile.provider,
+        &effective_model,
+    )
+    .await;
     let scoped_provider = if effective_profile.alias != state.config.llm_provider {
         Some(crate::engine::llm::create_provider(
             &build_provider_runtime_config(state, &effective_profile, &effective_model),
@@ -5196,8 +5229,9 @@ pub(crate) async fn summarize_once(
 mod tests {
     use super::{
         build_db_memory_context, crisis_notice_target, duplicate_call_key,
-        format_mid_turn_injection, history_to_claude_messages, process_with_agent,
-        safe_compact_split, sanitize_user_visible_text, strip_thinking, AgentRequestContext,
+        format_mid_turn_injection, history_to_claude_messages, note_model_for_chat,
+        process_with_agent, safe_compact_split, sanitize_user_visible_text, strip_thinking,
+        AgentRequestContext,
     };
     use crate::protocol::llm_types::{ContentBlock, MessageContent};
 
@@ -6144,6 +6178,64 @@ mod tests {
 
         drop(state);
         let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn test_model_change_is_noted_once() {
+        let base_dir = std::env::temp_dir().join(format!("mc_model_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base_dir).unwrap();
+        let state = test_state_with_base_dir(&base_dir);
+        // The first turn has nothing to compare with.
+        assert_eq!(
+            note_model_for_chat(&state, 9, "deepseek", "deepseek-chat").await,
+            None
+        );
+        assert_eq!(
+            note_model_for_chat(&state, 9, "deepseek", "deepseek-chat").await,
+            None
+        );
+        let note = note_model_for_chat(&state, 9, "anthropic", "claude-sonnet-5-5")
+            .await
+            .unwrap();
+        assert!(note.contains("was deepseek/deepseek-chat, now anthropic/claude-sonnet-5-5"));
+        // Only the first turn after the change carries it.
+        assert_eq!(
+            note_model_for_chat(&state, 9, "anthropic", "claude-sonnet-5-5").await,
+            None
+        );
+        // Other chats are separate.
+        assert_eq!(
+            note_model_for_chat(&state, 10, "anthropic", "claude-sonnet-5-5").await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn test_inner_life_commands_answer_in_the_chat_language() {
+        let base_dir = std::env::temp_dir().join(format!("mc_lang_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base_dir).unwrap();
+        let state = test_state_with_base_dir(&base_dir);
+        let chat = state
+            .db
+            .resolve_or_create_chat_id("telegram", "lang-chat", Some("t"), "private")
+            .unwrap();
+        let agenda = |s| async move {
+            crate::engine::inner_life::handle_agenda_command(s, chat, "telegram", "", None).await
+        };
+        assert!(agenda(&state)
+            .await
+            .contains("agenda for this chat is empty"));
+        store_user_message(&state.db, chat, "今天有点忙");
+        assert!(agenda(&state).await.contains("agenda 是空的"));
+        let proactive =
+            crate::engine::inner_life::handle_proactive_command(&state, chat, "telegram", "", None)
+                .await;
+        assert!(proactive.contains("主动发言"), "{proactive}");
+        // A later English message switches back.
+        store_user_message(&state.db, chat, "switching to English");
+        assert!(agenda(&state)
+            .await
+            .contains("agenda for this chat is empty"));
     }
 
     #[tokio::test]

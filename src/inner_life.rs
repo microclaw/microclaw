@@ -91,7 +91,16 @@ struct ProactiveCursors {
     watch_since: HashMap<i64, String>,
     group_since: HashMap<i64, String>,
     idle_checked: HashMap<i64, chrono::DateTime<Utc>>,
+    /// The last message a group got its second look for.
+    second_look: HashMap<i64, String>,
 }
+
+/// A group message nobody has replied to gets a second look after this
+/// long (1.2.6 live run: a fresh question was rightly left to people, and
+/// then never looked at again).
+const GROUP_SECOND_LOOK_MINS: i64 = 10;
+/// Messages older than this get no second look.
+const GROUP_SECOND_LOOK_MAX_MINS: i64 = 60;
 
 pub fn spawn_proactive(state: Arc<AppState>) {
     if !state.config.proactive.enabled {
@@ -160,16 +169,18 @@ async fn proactive_tick(state: &Arc<AppState>, cursors: &mut ProactiveCursors, s
         if let Some(last) = msgs.last() {
             cursors.watch_since.insert(chat_id, last.timestamp.clone());
         }
-        let texts: Vec<String> = msgs
-            .iter()
-            .filter(|m| !m.is_from_bot)
-            .map(|m| m.content.to_lowercase())
-            .collect();
         for item in items {
             let Some(pattern) = item.watch_pattern.as_deref().map(str::to_lowercase) else {
                 continue;
             };
-            if pattern.trim().is_empty() || !texts.iter().any(|t| t.contains(pattern.trim())) {
+            // Only messages after the watch was set: the request that set it
+            // usually names the phrase itself (1.2.6 live run).
+            let hit = msgs.iter().any(|m| {
+                !m.is_from_bot
+                    && is_after(&m.timestamp, &item.created_at)
+                    && m.content.to_lowercase().contains(pattern.trim())
+            });
+            if pattern.trim().is_empty() || !hit {
                 continue;
             }
             evaluate(state, chat_id, Trigger::Watch, Some(&item)).await;
@@ -183,7 +194,7 @@ async fn proactive_tick(state: &Arc<AppState>, cursors: &mut ProactiveCursors, s
 
     // 3. Group conversations the bot was not addressed in (opt-in).
     if state.config.proactive.group_interjection {
-        let since = (now - chrono::Duration::minutes(10)).to_rfc3339();
+        let since = (now - chrono::Duration::minutes(GROUP_SECOND_LOOK_MAX_MINS)).to_rfc3339();
         let chats = call_blocking(state.db.clone(), move |db| {
             db.get_active_chat_ids_since(&since)
         })
@@ -201,7 +212,30 @@ async fn proactive_tick(state: &Arc<AppState>, cursors: &mut ProactiveCursors, s
             })
             .await
             .unwrap_or_default();
-            let Some(last) = fresh.last() else { continue };
+            let Some(last) = fresh.last() else {
+                // Nothing new: maybe a message is still waiting for a reply.
+                let latest = call_blocking(state.db.clone(), move |db| {
+                    db.get_recent_messages(chat_id, 1)
+                })
+                .await
+                .unwrap_or_default();
+                let Some(latest) = latest.last() else {
+                    continue;
+                };
+                let age = chrono::DateTime::parse_from_rfc3339(&latest.timestamp)
+                    .map(|t| {
+                        now.signed_duration_since(t.with_timezone(&Utc))
+                            .num_minutes()
+                    })
+                    .unwrap_or(i64::MAX);
+                let looked = cursors.second_look.get(&chat_id) == Some(&latest.id);
+                if !second_look_due(latest.is_from_bot, age, looked) {
+                    continue;
+                }
+                cursors.second_look.insert(chat_id, latest.id.clone());
+                evaluate(state, chat_id, Trigger::GroupUnanswered, None).await;
+                continue;
+            };
             cursors.group_since.insert(chat_id, last.timestamp.clone());
             // Only when the latest message is from someone else and the bot
             // has not answered since.
@@ -283,6 +317,25 @@ fn proactive_profile() -> microclaw::protocol::run_protocol::AgentProfile {
     profile
 }
 
+/// Whether a group's latest message gets its second look now: a user's
+/// message, unanswered for 10 to 60 minutes, not looked at twice already.
+fn second_look_due(from_bot: bool, age_mins: i64, already_looked: bool) -> bool {
+    !from_bot
+        && !already_looked
+        && (GROUP_SECOND_LOOK_MINS..=GROUP_SECOND_LOOK_MAX_MINS).contains(&age_mins)
+}
+
+/// Whether RFC 3339 time `a` is later than `b` (false when either fails to parse).
+fn is_after(a: &str, b: &str) -> bool {
+    match (
+        chrono::DateTime::parse_from_rfc3339(a),
+        chrono::DateTime::parse_from_rfc3339(b),
+    ) {
+        (Ok(a), Ok(b)) => a > b,
+        _ => false,
+    }
+}
+
 fn chat_tz(state: &AppState, chat_id: i64) -> chrono_tz::Tz {
     microclaw::engine::chat_timezone::effective_timezone(&state.db, chat_id, &state.config.timezone)
         .parse()
@@ -343,7 +396,9 @@ pub(crate) async fn evaluate(
     else {
         return Decision::Deferred;
     };
-    if trigger == Trigger::Group && !matches!(routing.conversation, ConversationKind::Group) {
+    if matches!(trigger, Trigger::Group | Trigger::GroupUnanswered)
+        && !matches!(routing.conversation, ConversationKind::Group)
+    {
         return Decision::Deferred;
     }
     if quiet_now(state, chat_id) {
@@ -352,8 +407,11 @@ pub(crate) async fn evaluate(
     let item_id = item.map(|i| i.id);
     let item_text = item.map(|i| i.content.clone());
 
-    // Rate limit (agenda items are commitments: they are not rate limited).
-    if trigger != Trigger::AgendaDue {
+    // Rate limit. Due agenda items and watches are commitments someone asked
+    // for, so they are not rate limited (1.2.6 live run: a watch was dropped
+    // because an unrelated proactive answer had gone out 26 s earlier); the
+    // daily cap and quiet hours still apply to them.
+    if !matches!(trigger, Trigger::AgendaDue | Trigger::Watch) {
         let last = call_blocking(state.db.clone(), move |db| {
             db.last_proactive_spoke_at(chat_id)
         })
@@ -363,19 +421,6 @@ pub(crate) async fn evaluate(
         .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok());
         let gap = chrono::Duration::minutes(cfg.min_interval_mins as i64);
         if last.is_some_and(|t| Utc::now().signed_duration_since(t) < gap) {
-            if trigger == Trigger::Watch {
-                return log_decision(
-                    state,
-                    chat_id,
-                    trigger,
-                    "skipped_rate",
-                    None,
-                    Some("spoke too recently".into()),
-                    item_id,
-                    0,
-                )
-                .await;
-            }
             return Decision::Deferred;
         }
     }
@@ -534,7 +579,12 @@ pub(crate) async fn evaluate(
 
     // Speak: one full proactive turn, which may still say SKIP.
     let watermark = budget::usage_watermark(state.db.clone()).await;
-    let turn_prompt = proactive::turn_prompt(trigger, item_text.as_deref(), &motive.reason);
+    let turn_prompt = proactive::turn_prompt(
+        trigger,
+        item_text.as_deref(),
+        &motive.reason,
+        microclaw::engine::lang::chat_language(state.db.clone(), chat_id).await,
+    );
     // A proactive turn says one short thing: offer only the tools it may
     // need, which keeps the request small (1.2.5: a full catalog made a
     // spoken proactive turn cost about 20k tokens).
@@ -857,5 +907,46 @@ mod tests {
         // The cursor moved on: the same message does not fire it again.
         proactive_tick(&r.state, &mut cursors, &started).await;
         assert_eq!(logs(&r).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_watch_ignores_the_message_that_set_it_up() {
+        let r = rig(|_| {});
+        let mut cursors = ProactiveCursors::default();
+        let started = (Utc::now() - chrono::Duration::seconds(30)).to_rfc3339();
+        // The request that asks for the watch names the phrase itself.
+        r.state
+            .db
+            .store_message(&StoredMessage {
+                id: "m-setup".into(),
+                chat_id: r.chat_id,
+                sender_name: "alice".into(),
+                content: "if anyone says deploy failed, point them at the CI log".into(),
+                is_from_bot: false,
+                timestamp: (Utc::now() - chrono::Duration::seconds(10)).to_rfc3339(),
+            })
+            .unwrap();
+        r.state
+            .db
+            .insert_agenda_item(&NewAgendaItem {
+                chat_id: r.chat_id,
+                kind: AGENDA_WATCH.into(),
+                content: "point them at the CI log".into(),
+                watch_pattern: Some("deploy failed".into()),
+                origin: "tool".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        proactive_tick(&r.state, &mut cursors, &started).await;
+        assert!(logs(&r).is_empty(), "{:?}", logs(&r));
+    }
+
+    #[test]
+    fn a_group_message_gets_one_second_look_after_ten_minutes() {
+        assert!(!second_look_due(false, 2, false)); // too fresh: leave it to people
+        assert!(second_look_due(false, 12, false));
+        assert!(!second_look_due(false, 12, true)); // only once
+        assert!(!second_look_due(true, 12, false)); // the bot spoke last
+        assert!(!second_look_due(false, 90, false)); // too old
     }
 }

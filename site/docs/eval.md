@@ -93,7 +93,7 @@ The real `run_dream` then runs three times in a row, as the nightly loop would. 
 | a group question nobody answered | banter in a group |
 | | a chat silent for three days after "good night" |
 
-A situation passes when the majority of its runs match. The suite reports the **useful rate** (spoke when it should), the **annoying rate** (spoke when it should not; at most 20%), tokens per decision, and whether a message talks about the bot's own bookkeeping ("marked off", "agenda") instead of saying the thing.
+Two more (1.2.6) test the second look in groups (`group_unanswered`): a question nobody has answered for 12 minutes (speak) and lunch chatter nobody has answered for 12 minutes (silent). A situation passes when the majority of its runs match. The suite reports the **useful rate** (spoke when it should), the **annoying rate** (spoke when it should not; at most 20%), tokens per decision, and whether a message talks about the bot's own bookkeeping ("marked off", "agenda") instead of saying the thing.
 
 ## The persona suite
 
@@ -113,6 +113,22 @@ Every conversation runs twice through the real inbound pipeline of fresh Servers
 | Blind A/B | 30 windows; the two runs' replies to the same user messages, shown as A and B, judged twice with the order swapped; a win counts only when both orders agree. | For human-like, consistent and less annoying, the baseline's lead is within two standard deviations of a fair coin (a sign test at about 95%). |
 
 The persona suite needs a live model; `--offline` only checks the harness.
+
+## 1.2.6 live runs (Telegram group, bot as admin)
+
+2026-12-02, `deepseek-chat`, @BrandNewMikeBot as an admin of a test group (admins receive every message even in privacy mode), compressed timings (`min_interval_mins: 5`, ticks every 30 s):
+
+| What happened | Before the fix | After |
+| --- | --- | --- |
+| "@bot, when someone says deploy failed, remind people to read the first CI error" | the watch fired on that very message (the motive check kept quiet, 376 tokens) | only later messages count |
+| "deploy failed again" right after an unrelated proactive answer | skipped as "spoke too recently" | watches, like due items, are not rate limited; the bot reminded the group to read the first CI error |
+| a git question with a deadline, unanswered | looked at once, 4 s after it was asked, and rightly left to people; never looked at again | a second look after 10 minutes (`group_unanswered`): the bot answered at 13 minutes, correctly (`git revert`, `--force-with-lease` rather than `--force`) |
+| an English question in a mostly Chinese group | the second look answered in Chinese | the turn is told the reply language by name; an English message got an English reply |
+| lunch plans in the group | silent | silent |
+
+The proactive suite has two new scenarios (a question and lunch chatter, each unanswered for 12 minutes). Over five live runs: the question was answered 12 of 15 times (3, 1, 3, 2, 3), the chatter 0 of 15; useful rate 78–100% (median 94%), annoying rate 0% in every run. The spread comes from the motive check scoring borderline questions near the 0.7 threshold.
+
+Not covered: real people other than the tester in the group, and a day-long run.
 
 ## 1.2.5 live runs (DeepSeek and Claude, plus a real Telegram bot)
 

@@ -51,3 +51,6 @@ Supported channels: Telegram, Discord, Slack, Feishu/Lark, generic webhook.
 - To disable mention-gating for group slash commands, set `allow_group_slash_without_mention: true`.
 - `/archive` is manual; automatic archive may also happen before context compaction.
 - `/provider` and `/model` changes are persisted into `microclaw.config.yaml` for the current bot/account, so they survive restart.
+- After a provider or model change (bot-wide or `/model here` / `/provider here` for one chat), the next turn in that chat tells the model that it changed, so the bot can say so if someone asks why it sounds different.
+- In Telegram groups, `/command@yourbot` works like `/command` (the `@yourbot` suffix Telegram adds is dropped).
+- `/dream`, `/agenda`, `/proactive` and `/persona` answer in the language of the user's latest message in the chat (Chinese or English).

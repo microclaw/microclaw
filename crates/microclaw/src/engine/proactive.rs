@@ -27,6 +27,8 @@ pub enum Trigger {
     AgendaDue,
     Watch,
     Group,
+    /// A group message nobody has replied to for a while (the second look).
+    GroupUnanswered,
     Idle,
 }
 
@@ -36,6 +38,7 @@ impl Trigger {
             Trigger::AgendaDue => "agenda_due",
             Trigger::Watch => "watch",
             Trigger::Group => "group",
+            Trigger::GroupUnanswered => "group_unanswered",
             Trigger::Idle => "idle",
         }
     }
@@ -49,6 +52,12 @@ impl Trigger {
             Trigger::Watch => "A topic you were asked to watch for just came up in the chat.",
             Trigger::Group => {
                 "The group is talking and you were not addressed. Speak only if it clearly helps."
+            }
+            Trigger::GroupUnanswered => {
+                "The latest message in this group has had no reply from anyone for a while (see \
+                 its age). If it is a question or request you can clearly help with, answering now \
+                 is welcome: the people here have had their chance. Small talk, banter and things \
+                 only the people themselves can answer still get silence."
             }
             Trigger::Idle => "The chat has been quiet for a long time.",
         }
@@ -144,12 +153,24 @@ pub fn should_speak(m: &Motive, threshold: f64) -> bool {
 }
 
 /// The override prompt of the proactive turn itself.
-pub fn turn_prompt(trigger: Trigger, item: Option<&str>, reason: &str) -> String {
+/// `lang` is the language of the latest user message: the reply is asked
+/// for in it by name (1.2.6 live run: "the language the people are using"
+/// alone still got a Chinese answer to an English question).
+pub fn turn_prompt(
+    trigger: Trigger,
+    item: Option<&str>,
+    reason: &str,
+    lang: crate::engine::lang::Lang,
+) -> String {
     let mut out = format!(
         "[Proactive turn] {} You decided this is worth a message: {}\n",
         trigger.describe(),
         reason.replace('\n', " ")
     );
+    out.push_str(lang.pick(
+        "Write the message in English (the language of the latest message).\n",
+        "用中文写这条消息（最近一条消息用的是中文）。\n",
+    ));
     if let Some(item) = item {
         out.push_str(&format!("Agenda item: {}\n", item.replace('\n', " ")));
     }
@@ -214,8 +235,15 @@ mod tests {
         assert!(
             build_motive_prompt(Trigger::AgendaDue, Some("ask"), "now", &[]).contains("due now")
         );
+        assert!(
+            build_motive_prompt(Trigger::GroupUnanswered, None, "now", &[])
+                .contains("no reply from anyone")
+        );
         assert!(p.contains("remind about checklist"));
         assert!(p.len() < 760);
-        assert!(turn_prompt(Trigger::AgendaDue, Some("ask"), "due").contains("SKIP"));
+        use crate::engine::lang::Lang;
+        assert!(turn_prompt(Trigger::AgendaDue, Some("ask"), "due", Lang::En).contains("SKIP"));
+        assert!(turn_prompt(Trigger::GroupUnanswered, None, "q", Lang::En).contains("in English"));
+        assert!(turn_prompt(Trigger::GroupUnanswered, None, "q", Lang::Zh).contains("用中文"));
     }
 }

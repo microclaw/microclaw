@@ -334,20 +334,34 @@ pub async fn handle_persona_command(
     sender_id: Option<&str>,
 ) -> String {
     let cfg = &state.config.persona;
+    let lang = crate::engine::lang::chat_language(state.db.clone(), chat_id).await;
+    let l = |en: &'static str, zh: &'static str| lang.pick(en, zh);
     let args = args.trim();
     if args == "reset" {
         if !state.config.is_operator(caller_channel, sender_id) {
-            return "Only an operator can reset my mood here.".to_string();
+            return l(
+                "Only an operator can reset my mood here.",
+                "在这里只有 operator 可以重置我的情绪。",
+            )
+            .to_string();
         }
         let had = crate::engine::affect::reset(&state.db, chat_id).await;
         return if had {
-            "Mood reset to my usual baseline.".to_string()
+            l(
+                "Mood reset to my usual baseline.",
+                "情绪已重置为平时的基线。",
+            )
+            .to_string()
         } else {
-            "Nothing to reset: my mood is at its baseline.".to_string()
+            l(
+                "Nothing to reset: my mood is at its baseline.",
+                "不用重置：情绪就在基线上。",
+            )
+            .to_string()
         };
     }
     if !args.is_empty() {
-        return "Usage: /persona [reset]".to_string();
+        return l("Usage: /persona [reset]", "用法：/persona [reset]").to_string();
     }
 
     let raw =
@@ -357,36 +371,59 @@ pub async fn handle_persona_command(
         .as_ref()
         .map(|p| p.persona.clone())
         .unwrap_or_default();
-    let mut out = String::from("Persona\n");
+    let mut out = String::from(l("Persona\n", "人格\n"));
     out.push_str(
         match (&raw, parsed.as_ref().and_then(|p| p.error.as_ref())) {
-            (None, _) => "- SOUL: none (default identity)\n",
-            (Some(_), Some(_)) => {
-                "- SOUL: loaded, but its frontmatter does not parse (defaults used)\n"
-            }
-            (Some(r), None) if r.trim_start().starts_with("---") => {
-                "- SOUL: loaded with persona frontmatter\n"
-            }
-            (Some(_), None) => "- SOUL: loaded, no frontmatter (defaults used)\n",
+            (None, _) => l(
+                "- SOUL: none (default identity)\n",
+                "- SOUL：未设置（使用默认身份）\n",
+            ),
+            (Some(_), Some(_)) => l(
+                "- SOUL: loaded, but its frontmatter does not parse (defaults used)\n",
+                "- SOUL：已加载，但前置配置解析失败（使用默认值）\n",
+            ),
+            (Some(r), None) if r.trim_start().starts_with("---") => l(
+                "- SOUL: loaded with persona frontmatter\n",
+                "- SOUL：已加载，含人格前置配置\n",
+            ),
+            (Some(_), None) => l(
+                "- SOUL: loaded, no frontmatter (defaults used)\n",
+                "- SOUL：已加载，没有前置配置（使用默认值）\n",
+            ),
         },
     );
     let t = persona.traits;
     out.push_str(&format!(
-        "- Traits: openness {:.1}, conscientiousness {:.1}, extraversion {:.1}, agreeableness {:.1}, neuroticism {:.1}\n",
-        t.openness, t.conscientiousness, t.extraversion, t.agreeableness, t.neuroticism
+        "{} {:.1}, {} {:.1}, {} {:.1}, {} {:.1}, {} {:.1}\n",
+        l("- Traits: openness", "- 性格：开放性"),
+        t.openness,
+        l("conscientiousness", "尽责性"),
+        t.conscientiousness,
+        l("extraversion", "外向性"),
+        t.extraversion,
+        l("agreeableness", "宜人性"),
+        t.agreeableness,
+        l("neuroticism", "神经质"),
+        t.neuroticism
     ));
     out.push_str(&format!(
-        "- Humour: {} (frequency {:.1})\n",
+        "{} {} ({} {:.1})\n",
+        l("- Humour:", "- 幽默："),
         persona.humor.style.label(),
+        l("frequency", "频率"),
         persona.humor.frequency
     ));
     let on = cfg.applies_to(caller_channel);
-    let flag = |b: bool| if b { "on" } else { "off" };
+    let flag = |b: bool| if b { l("on", "开") } else { l("off", "关") };
     out.push_str(&format!(
-        "- Layer here: {} (expression {}, mood {}, running jokes {})\n",
+        "{} {} ({} {}, {} {}, {} {})\n",
+        l("- Layer here:", "- 本聊天的人格层："),
         flag(on),
+        l("expression", "表达变化"),
         flag(on && cfg.expression_variation),
+        l("mood", "情绪"),
         flag(on && cfg.affect.enabled),
+        l("running jokes", "内部梗"),
         flag(on && cfg.rapport_memory)
     ));
     if on && cfg.affect.enabled {
@@ -401,23 +438,32 @@ pub async fn handle_persona_command(
                     cfg.affect.half_life_hours,
                 );
                 let label = if pad.distance(persona.baseline_affect) < 0.1 {
-                    "at my baseline"
+                    l("at my baseline", "在基线上")
                 } else {
                     crate::engine::affect::describe(pad, persona.baseline_affect)
                 };
                 out.push_str(&format!(
-                    "- Mood: {label} (pleasure {:+.2}, arousal {:+.2}, dominance {:+.2}; last change: {})\n",
+                    "{} {label} (pleasure {:+.2}, arousal {:+.2}, dominance {:+.2}; {} {})\n",
+                    l("- Mood:", "- 情绪："),
                     pad.pleasure,
                     pad.arousal,
                     pad.dominance,
-                    if s.cause.is_empty() { "-" } else { s.cause.as_str() }
+                    l("last change:", "最近一次变化："),
+                    if s.cause.is_empty() {
+                        "-"
+                    } else {
+                        s.cause.as_str()
+                    }
                 ));
             }
-            None => out.push_str("- Mood: at my baseline\n"),
+            None => out.push_str(l("- Mood: at my baseline\n", "- 情绪：在基线上\n")),
         }
     }
     if let Some(line) = crate::engine::expression::last_for(chat_id) {
-        out.push_str(&format!("- Last style: {line}\n"));
+        out.push_str(&format!(
+            "{} {line}\n",
+            l("- Last style:", "- 上一条回复的风格：")
+        ));
     }
     out
 }

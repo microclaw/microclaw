@@ -652,7 +652,7 @@ web_session_idle_ttl_seconds: 300
 #   all_chats: false
 #   threshold: 0.7                 # motive needed to speak (persona and mood move it a little)
 #   daily_token_cap_per_chat: 60000
-#   min_interval_mins: 60          # between unprompted messages (agenda items are exempt)
+#   min_interval_mins: 60          # between unprompted messages (due items and watches are exempt)
 #   quiet_hours: "22:00-08:00"     # chat's local time; due items wait until it ends
 #   group_interjection: false
 #   idle_checkin_hours: 0          # 0 = off

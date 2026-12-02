@@ -5,6 +5,7 @@
 use crate::engine::budget::{self, BudgetPhase};
 use crate::engine::dreaming::{self, DreamInput, DreamLimits, DreamVerdict};
 use crate::engine::internal::storage::db::call_blocking;
+use crate::engine::lang::{chat_language, Lang};
 use crate::engine::runtime::AppState;
 use crate::protocol::llm_types::{Message, MessageContent, ResponseContentBlock};
 use chrono::Utc;
@@ -334,7 +335,7 @@ async fn set_switch(state: &AppState, key: String, value: &'static str) {
     let _ = call_blocking(state.db.clone(), move |db| db.set_runtime_meta(&key, value)).await;
 }
 
-/// `/dream [on|off|now|log|undo <run>]`.
+/// `/dream [on|off|now|log|undo <run>]`. Answers in the chat's language.
 pub async fn handle_dream_command(
     state: &AppState,
     chat_id: i64,
@@ -342,11 +343,19 @@ pub async fn handle_dream_command(
     args: &str,
     sender_id: Option<&str>,
 ) -> String {
+    let lang = chat_language(state.db.clone(), chat_id).await;
+    let zh = lang == Lang::Zh;
     let args = args.trim();
     let cfg = &state.config.dreaming;
     let mut parts = args.split_whitespace();
     let sub = parts.next().unwrap_or("");
-    let operator_only = "Only an operator can do that in this chat.".to_string();
+    let operator_only = operator_only(lang);
+    let server_off = lang
+        .pick(
+            "Dreaming is off on this server (dreaming.enabled: false).",
+            "这台服务器没有开启做梦（dreaming.enabled: false）。",
+        )
+        .to_string();
     match sub {
         "" | "status" => {
             let on = dreaming_on_for(state, chat_id).await;
@@ -359,7 +368,8 @@ pub async fn handle_dream_command(
                 .first()
                 .map(|r| {
                     format!(
-                        "\nLast dream: #{} {} ({}) {}",
+                        "\n{} #{} {} ({}) {}",
+                        lang.pick("Last dream:", "上一次做梦："),
                         r.id,
                         r.started_at,
                         r.status,
@@ -368,7 +378,14 @@ pub async fn handle_dream_command(
                 })
                 .unwrap_or_default();
             if !cfg.enabled {
-                format!("Dreaming is off on this server (dreaming.enabled: false).{last}")
+                format!("{server_off}{last}")
+            } else if zh {
+                format!(
+                    "本聊天的做梦：{}。聊天安静 {} 小时后才会做梦，两次之间至少隔 {} 小时。\n/dream on|off、/dream now、/dream log、/dream undo <编号>{last}",
+                    if on { "开" } else { "关" },
+                    cfg.idle_hours,
+                    cfg.min_interval_hours
+                )
             } else {
                 format!(
                     "Dreaming in this chat: {}. Dreams run after {}h of quiet, at most every {}h.\n/dream on|off, /dream now, /dream log, /dream undo <run>{last}",
@@ -388,10 +405,20 @@ pub async fn handle_dream_command(
                 if sub == "on" { "on" } else { "off" },
             )
             .await;
-            if cfg.enabled {
-                format!("Dreaming is now {sub} for this chat.")
+            let state_word = if zh {
+                if sub == "on" {
+                    "开启"
+                } else {
+                    "关闭"
+                }
             } else {
-                format!("Saved: dreaming {sub} for this chat. It takes effect once dreaming.enabled is set on the server.")
+                sub
+            };
+            match (cfg.enabled, zh) {
+                (true, false) => format!("Dreaming is now {sub} for this chat."),
+                (true, true) => format!("本聊天的做梦已{state_word}。"),
+                (false, false) => format!("Saved: dreaming {sub} for this chat. It takes effect once dreaming.enabled is set on the server."),
+                (false, true) => format!("已保存：本聊天的做梦{state_word}。服务器开启 dreaming.enabled 后生效。"),
             }
         }
         "now" => {
@@ -399,11 +426,11 @@ pub async fn handle_dream_command(
                 return operator_only;
             }
             if !cfg.enabled {
-                return "Dreaming is off on this server (dreaming.enabled: false).".into();
+                return server_off;
             }
             match run_dream(state, chat_id).await {
-                Ok(outcome) => format!("Dream finished: {outcome}"),
-                Err(e) => format!("Dream failed: {e}"),
+                Ok(outcome) => format!("{} {outcome}", lang.pick("Dream finished:", "做梦完成：")),
+                Err(e) => format!("{} {e}", lang.pick("Dream failed:", "做梦失败：")),
             }
         }
         "log" => {
@@ -413,9 +440,14 @@ pub async fn handle_dream_command(
             .await
             .unwrap_or_default();
             if runs.is_empty() {
-                return "No dreams yet in this chat.".into();
+                return lang
+                    .pick("No dreams yet in this chat.", "这个聊天还没有做过梦。")
+                    .into();
             }
-            let mut out = String::from("Recent dreams (a log only; never used as memory):\n");
+            let mut out = String::from(lang.pick(
+                "Recent dreams (a log only; never used as memory):\n",
+                "最近的做梦记录（只是日志，不会当作记忆使用）：\n",
+            ));
             for r in runs {
                 out.push_str(&format!(
                     "#{} {} {}{} — {}\n",
@@ -423,14 +455,14 @@ pub async fn handle_dream_command(
                     r.started_at.get(..16).unwrap_or(&r.started_at),
                     r.status,
                     if r.undone_at.is_some() {
-                        " (undone)"
+                        lang.pick(" (undone)", "（已撤销）")
                     } else {
                         ""
                     },
                     r.summary.clone().or(r.error.clone()).unwrap_or_default()
                 ));
                 for c in r.changes.iter().take(8) {
-                    out.push_str(&format!("   · {}\n", describe_change(c)));
+                    out.push_str(&format!("   · {}\n", describe_change_in(lang, c)));
                 }
             }
             out
@@ -443,52 +475,89 @@ pub async fn handle_dream_command(
                 .next()
                 .and_then(|v| v.trim_start_matches('#').parse::<i64>().ok())
             else {
-                return "Usage: /dream undo <run id>".into();
+                return lang
+                    .pick("Usage: /dream undo <run id>", "用法：/dream undo <编号>")
+                    .into();
             };
             match call_blocking(state.db.clone(), move |db| {
                 db.undo_dream_run(run_id, Some(chat_id))
             })
             .await
             {
+                Ok(Some(n)) if zh => format!("已撤销做梦 #{run_id}（还原了 {n} 处改动）。"),
                 Ok(Some(n)) => format!("Dream #{run_id} undone ({n} change(s) reversed)."),
+                Ok(None) if zh => format!("这个聊天里没有可撤销的做梦 #{run_id}。"),
                 Ok(None) => format!("No dream #{run_id} to undo in this chat."),
-                Err(e) => format!("Undo failed: {e}"),
+                Err(e) => format!("{} {e}", lang.pick("Undo failed:", "撤销失败：")),
             }
         }
-        _ => "Usage: /dream [on|off|now|log|undo <run>]".into(),
+        _ => lang
+            .pick(
+                "Usage: /dream [on|off|now|log|undo <run>]",
+                "用法：/dream [on|off|now|log|undo <编号>]",
+            )
+            .into(),
     }
 }
 
-/// One line describing a dream change.
+fn operator_only(lang: Lang) -> String {
+    lang.pick(
+        "Only an operator can do that in this chat.",
+        "在这个聊天里只有 operator 可以这样做。",
+    )
+    .to_string()
+}
+
+/// One line describing a dream change (English).
 pub fn describe_change(c: &crate::engine::internal::storage::db::DreamChange) -> String {
+    describe_change_in(Lang::En, c)
+}
+
+/// One line describing a dream change, in `lang`.
+pub fn describe_change_in(
+    lang: Lang,
+    c: &crate::engine::internal::storage::db::DreamChange,
+) -> String {
     use crate::engine::internal::storage::db::DreamChange;
     let clip = |s: &str| s.chars().take(80).collect::<String>();
+    let zh = lang == Lang::Zh;
     match c {
         DreamChange::Archive {
             memory_id,
             content,
             reason,
-        } => {
-            format!(
-                "archived memory #{memory_id} \"{}\" ({reason})",
-                clip(content)
-            )
-        }
+        } if zh => format!("归档记忆 #{memory_id}“{}”（{reason}）", clip(content)),
+        DreamChange::Archive {
+            memory_id,
+            content,
+            reason,
+        } => format!(
+            "archived memory #{memory_id} \"{}\" ({reason})",
+            clip(content)
+        ),
         DreamChange::Rewrite {
             memory_id,
             after,
             reason,
             ..
-        } => {
-            format!(
-                "rewrote memory #{memory_id} as \"{}\" ({reason})",
-                clip(after)
-            )
-        }
+        } if zh => format!("改写记忆 #{memory_id} 为“{}”（{reason}）", clip(after)),
+        DreamChange::Rewrite {
+            memory_id,
+            after,
+            reason,
+            ..
+        } => format!(
+            "rewrote memory #{memory_id} as \"{}\" ({reason})",
+            clip(after)
+        ),
         DreamChange::OpenLoop {
             agenda_id, content, ..
-        } => {
-            format!("open loop #{agenda_id}: {}", clip(content))
+        } if zh => format!("新增未了事项 #{agenda_id}：{}", clip(content)),
+        DreamChange::OpenLoop {
+            agenda_id, content, ..
+        } => format!("open loop #{agenda_id}: {}", clip(content)),
+        DreamChange::CloseLoop { agenda_id, reason } if zh => {
+            format!("关闭未了事项 #{agenda_id}（{reason}）")
         }
         DreamChange::CloseLoop { agenda_id, reason } => {
             format!("closed loop #{agenda_id} ({reason})")
@@ -496,7 +565,16 @@ pub fn describe_change(c: &crate::engine::internal::storage::db::DreamChange) ->
     }
 }
 
-/// `/agenda [all|done <id>|drop <id>]`.
+fn agenda_kind(lang: Lang, kind: &str) -> String {
+    match (lang, kind) {
+        (Lang::Zh, "open_loop") => "未了事项".into(),
+        (Lang::Zh, "intent") => "打算".into(),
+        (Lang::Zh, "watch") => "留意".into(),
+        _ => kind.to_string(),
+    }
+}
+
+/// `/agenda [all|done <id>|drop <id>]`. Answers in the chat's language.
 pub async fn handle_agenda_command(
     state: &AppState,
     chat_id: i64,
@@ -504,6 +582,8 @@ pub async fn handle_agenda_command(
     args: &str,
     sender_id: Option<&str>,
 ) -> String {
+    let lang = chat_language(state.db.clone(), chat_id).await;
+    let zh = lang == Lang::Zh;
     let mut parts = args.split_whitespace();
     let sub = parts.next().unwrap_or("");
     match sub {
@@ -515,16 +595,29 @@ pub async fn handle_agenda_command(
             .await
             .unwrap_or_default();
             if items.is_empty() {
-                return "The agenda for this chat is empty.".into();
+                return lang
+                    .pick(
+                        "The agenda for this chat is empty.",
+                        "这个聊天的 agenda 是空的。",
+                    )
+                    .into();
             }
-            let mut out = String::from("Agenda (things I mean to do here):\n");
+            let mut out = String::from(lang.pick(
+                "Agenda (things I mean to do here):\n",
+                "Agenda（我打算在这里做的事）：\n",
+            ));
             for i in items {
-                let mut line = format!("#{} [{}] {}", i.id, i.kind, i.content);
+                let mut line = format!("#{} [{}] {}", i.id, agenda_kind(lang, &i.kind), i.content);
                 if let Some(p) = &i.watch_pattern {
-                    line.push_str(&format!(" — when \"{p}\" comes up"));
+                    if zh {
+                        line.push_str(&format!(" — 提到“{p}”时"));
+                    } else {
+                        line.push_str(&format!(" — when \"{p}\" comes up"));
+                    }
                 }
                 if let Some(d) = &i.due_at {
-                    line.push_str(&format!(" — due {}", d.get(..16).unwrap_or(d)));
+                    let d = d.get(..16).unwrap_or(d);
+                    line.push_str(&format!(" — {} {d}", lang.pick("due", "到期")));
                 }
                 if i.status != "open" {
                     line.push_str(&format!(" ({})", i.status));
@@ -532,18 +625,25 @@ pub async fn handle_agenda_command(
                 out.push_str(&line);
                 out.push('\n');
             }
-            out.push_str("/agenda done <id> · /agenda drop <id> · /agenda all");
+            out.push_str(lang.pick(
+                "/agenda done <id> · /agenda drop <id> · /agenda all",
+                "/agenda done <编号> · /agenda drop <编号> · /agenda all",
+            ));
             out
         }
         "done" | "drop" => {
             if !may_change(state, channel, sender_id) {
-                return "Only an operator can do that in this chat.".into();
+                return operator_only(lang);
             }
             let Some(id) = parts
                 .next()
                 .and_then(|v| v.trim_start_matches('#').parse::<i64>().ok())
             else {
-                return format!("Usage: /agenda {sub} <id>");
+                return if zh {
+                    format!("用法：/agenda {sub} <编号>")
+                } else {
+                    format!("Usage: /agenda {sub} <id>")
+                };
             };
             let status = if sub == "done" { "done" } else { "dropped" };
             match call_blocking(state.db.clone(), move |db| {
@@ -551,16 +651,26 @@ pub async fn handle_agenda_command(
             })
             .await
             {
+                Ok(true) if zh => format!(
+                    "Agenda #{id} 已标记为{}。",
+                    if status == "done" { "完成" } else { "放弃" }
+                ),
                 Ok(true) => format!("Agenda item #{id} marked {status}."),
+                Ok(false) if zh => format!("这个聊天里没有 agenda #{id}。"),
                 Ok(false) => format!("No agenda item #{id} in this chat."),
-                Err(e) => format!("Failed: {e}"),
+                Err(e) => format!("{} {e}", lang.pick("Failed:", "失败：")),
             }
         }
-        _ => "Usage: /agenda [all|done <id>|drop <id>]".into(),
+        _ => lang
+            .pick(
+                "Usage: /agenda [all|done <id>|drop <id>]",
+                "用法：/agenda [all|done <编号>|drop <编号>]",
+            )
+            .into(),
     }
 }
 
-/// `/proactive [on|off|log]`.
+/// `/proactive [on|off|log]`. Answers in the chat's language.
 pub async fn handle_proactive_command(
     state: &AppState,
     chat_id: i64,
@@ -568,12 +678,19 @@ pub async fn handle_proactive_command(
     args: &str,
     sender_id: Option<&str>,
 ) -> String {
+    let lang = chat_language(state.db.clone(), chat_id).await;
+    let zh = lang == Lang::Zh;
     let cfg = &state.config.proactive;
     let sub = args.trim();
     match sub {
         "" | "status" => {
             if !cfg.enabled {
-                return "Proactive turns are off on this server (proactive.enabled: false).".into();
+                return lang
+                    .pick(
+                        "Proactive turns are off on this server (proactive.enabled: false).",
+                        "这台服务器没有开启主动发言（proactive.enabled: false）。",
+                    )
+                    .into();
             }
             let on = proactive_on_for(state, chat_id).await;
             let day = budget::day_start_utc(&state.config);
@@ -582,16 +699,27 @@ pub async fn handle_proactive_command(
             })
             .await
             .unwrap_or(0);
-            format!(
-                "Proactive turns in this chat: {}. Today: {spent} of {} tokens. Quiet hours: {}.\n/proactive on|off, /proactive log",
-                if on { "on" } else { "off" },
-                cfg.daily_token_cap_per_chat,
-                cfg.quiet_hours.as_deref().unwrap_or("none")
-            )
+            let quiet = cfg
+                .quiet_hours
+                .as_deref()
+                .unwrap_or(lang.pick("none", "无"));
+            if zh {
+                format!(
+                    "本聊天的主动发言：{}。今天已用 {spent} / {} token。安静时段：{quiet}。\n/proactive on|off、/proactive log",
+                    if on { "开" } else { "关" },
+                    cfg.daily_token_cap_per_chat
+                )
+            } else {
+                format!(
+                    "Proactive turns in this chat: {}. Today: {spent} of {} tokens. Quiet hours: {quiet}.\n/proactive on|off, /proactive log",
+                    if on { "on" } else { "off" },
+                    cfg.daily_token_cap_per_chat
+                )
+            }
         }
         "on" | "off" => {
             if !may_change(state, channel, sender_id) {
-                return "Only an operator can do that in this chat.".into();
+                return operator_only(lang);
             }
             set_switch(
                 state,
@@ -599,7 +727,14 @@ pub async fn handle_proactive_command(
                 if sub == "on" { "on" } else { "off" },
             )
             .await;
-            format!("Proactive turns are now {sub} for this chat.")
+            if zh {
+                format!(
+                    "本聊天的主动发言已{}。",
+                    if sub == "on" { "开启" } else { "关闭" }
+                )
+            } else {
+                format!("Proactive turns are now {sub} for this chat.")
+            }
         }
         "log" => {
             let logs = call_blocking(state.db.clone(), move |db| {
@@ -608,10 +743,17 @@ pub async fn handle_proactive_command(
             .await
             .unwrap_or_default();
             if logs.is_empty() {
-                return "No proactive decisions yet in this chat.".into();
+                return lang
+                    .pick(
+                        "No proactive decisions yet in this chat.",
+                        "这个聊天还没有主动发言的决策记录。",
+                    )
+                    .into();
             }
-            let mut out =
-                String::from("Recent proactive decisions (including why I stayed quiet):\n");
+            let mut out = String::from(lang.pick(
+                "Recent proactive decisions (including why I stayed quiet):\n",
+                "最近的主动发言决策（包括为什么没有开口）：\n",
+            ));
             for l in logs {
                 out.push_str(&format!(
                     "{} {} → {}{} {}\n",
@@ -624,7 +766,12 @@ pub async fn handle_proactive_command(
             }
             out
         }
-        _ => "Usage: /proactive [on|off|log]".into(),
+        _ => lang
+            .pick(
+                "Usage: /proactive [on|off|log]",
+                "用法：/proactive [on|off|log]",
+            )
+            .into(),
     }
 }
 

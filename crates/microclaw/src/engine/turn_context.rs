@@ -53,6 +53,10 @@ pub struct TurnContext {
     /// about the bot's own nature, or a crisis signal. Always rendered, never
     /// deduplicated against earlier turns.
     pub safety: Option<String>,
+    /// Set on the first turn after the chat's provider or model changed
+    /// (`/model here`, `/provider here`, a new default), so the bot can say
+    /// so when asked why it sounds different (1.2.6).
+    pub model_change: Option<String>,
 }
 
 impl TurnContext {
@@ -155,6 +159,15 @@ fn build_turn_clock(configured_timezone: &str) -> String {
 }
 
 /// Build the `<turn_context>` block of one turn.
+/// The `## Model` line after a provider or model change.
+pub fn model_change_line(previous: &str, current: &str) -> String {
+    format!(
+        "The model behind you changed since your last reply in this chat (was {previous}, now \
+         {current}). The conversation and your persona are the same. If the user notices a \
+         different tone or asks why, say plainly that the underlying model changed."
+    )
+}
+
 pub fn build_turn_context(ctx: &TurnContext, configured_timezone: &str) -> String {
     let mut out = String::from(TURN_CONTEXT_OPEN);
     // How to read the block is explained once, in the (cached) system
@@ -169,6 +182,17 @@ pub fn build_turn_context(ctx: &TurnContext, configured_timezone: &str) -> Strin
         .filter(|l| !l.is_empty())
     {
         out.push_str("\n## Safety\nThis outranks the persona, SOUL and style hints.\n");
+        out.push_str(line);
+        out.push('\n');
+    }
+
+    if let Some(line) = ctx
+        .model_change
+        .as_deref()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+    {
+        out.push_str("\n## Model\n");
         out.push_str(line);
         out.push('\n');
     }
@@ -591,6 +615,21 @@ mod tests {
             other => panic!("unexpected content: {other:?}"),
         }
         assert_eq!(body(&strip_turn_context_message(&history[0])), "look");
+    }
+
+    #[test]
+    fn a_model_change_is_noted() {
+        let ctx = TurnContext {
+            model_change: Some(model_change_line(
+                "deepseek/deepseek-chat",
+                "anthropic/claude",
+            )),
+            ..TurnContext::default()
+        };
+        let block = build_turn_context(&ctx, "UTC");
+        assert!(block.contains("## Model\n"), "{block}");
+        assert!(block.contains("was deepseek/deepseek-chat, now anthropic/claude"));
+        assert!(!build_turn_context(&TurnContext::default(), "UTC").contains("## Model"));
     }
 
     #[test]
