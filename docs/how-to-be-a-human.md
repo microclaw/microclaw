@@ -111,7 +111,7 @@
 
 ### 我们实现了
 
-- **长沉默关怀**：`idle_checkin`——沉默超时后，让 agent **有价值才发、否则回 SKIP**（不投递）。
+- **长沉默关怀**：`proactive.idle_checkin_hours`——沉默超时后先过动机判断，有价值才发（1.3 删除了旧的 `idle_checkin` 循环）。
 - **有分寸的主动**：所有"主动发消息"的功能（standup / fan-in / idle check-in）一律
   **默认关闭 + 强节流 + 可开关**——宁可少说，不要打扰。
 

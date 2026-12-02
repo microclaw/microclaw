@@ -1341,7 +1341,7 @@ struct ToolOutcomeEvidence {
 }
 
 /// Prefix of the canned reply returned when the token budget refuses a turn.
-/// Proactive loops (heartbeat / idle check-in / interjection / scheduler)
+/// Proactive loops (heartbeat / proactive turns / scheduler)
 /// match on this to stay silent instead of delivering the refusal to chat.
 pub const TOKEN_BUDGET_REFUSAL_PREFIX: &str = "Daily token budget reached";
 

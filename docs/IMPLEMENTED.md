@@ -49,7 +49,7 @@
 |---|---|---|
 | 群聊社交动态 | ✅ | 群聊时系统提示词注入 group etiquette（何时插话/沉默），`src/agent_engine.rs` 调用点（`chat_type == "group"`） |
 | fan-in 聚合 | ✅ | 见上，`subagents.fan_in_summary`（默认关） |
-| 长沉默关怀（idle check-in） | ✅ | `scheduler::spawn_idle_checkin`；`db.list_idle_chats`；override prompt 让 agent “有价值才发、否则回 SKIP”，SKIP 不投递；默认关 `idle_checkin.enabled`，`idle_hours`/`min_interval_hours` 节流 |
+| 长沉默关怀（idle check-in） | ✅ | 1.3 起由 `proactive.idle_checkin_hours`（`src/inner_life.rs`）提供；旧的 `idle_checkin` 循环已删除 |
 
 ## 4. 出厂即用的内置 Skills（共 42 个）
 

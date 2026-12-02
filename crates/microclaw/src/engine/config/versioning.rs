@@ -75,7 +75,7 @@ impl ConfigKeyIssue {
     }
 }
 
-/// A key that existed in 0.31.0 and is gone in 1.0.
+/// A key that existed in an earlier release and is gone now.
 pub struct RemovedKey {
     /// Dotted path; a `*` segment matches any one key.
     pub path: &'static str,
@@ -85,8 +85,8 @@ pub struct RemovedKey {
     pub auto_fixable: bool,
 }
 
-/// Every 0.31.0 config key removed or renamed in 1.0. The upgrade guide lists
-/// the same keys; `upgrade --dry-run` reports them from this table.
+/// Every config key removed or renamed since 0.31.0 (1.0, and the legacy
+/// proactive loops in 1.3). The upgrade guide lists the same keys; `upgrade --dry-run` reports them from this table.
 pub const REMOVED_KEYS: &[RemovedKey] = &[
     RemovedKey {
         path: "timezone",
@@ -109,6 +109,20 @@ pub const REMOVED_KEYS: &[RemovedKey] = &[
         fix: "removed (ignored since operator passwords were introduced); delete the line, set a \
               password with `microclaw web password <new>` and create API keys for scripts",
         auto_fixable: true,
+    },
+    RemovedKey {
+        path: "interjection",
+        replacement: None,
+        fix: "removed in 1.3 (the 1.2 proactive loop replaces it): delete the section and set \
+              `proactive.enabled: true` and `proactive.group_interjection: true` instead",
+        auto_fixable: false,
+    },
+    RemovedKey {
+        path: "idle_checkin",
+        replacement: None,
+        fix: "removed in 1.3 (the 1.2 proactive loop replaces it): delete the section and set \
+              `proactive.enabled: true` and `proactive.idle_checkin_hours: <hours>` instead",
+        auto_fixable: false,
     },
 ];
 
@@ -511,6 +525,17 @@ mod tests {
             "{}",
             found[0].fix
         );
+    }
+
+    #[test]
+    fn legacy_proactive_loops_are_removed_keys() {
+        let found = issues("interjection:\n  enabled: true\nidle_checkin:\n  enabled: true\n");
+        assert_eq!(found.len(), 2, "{found:?}");
+        for issue in &found {
+            assert_eq!(issue.kind, ConfigKeyIssueKind::Removed);
+            assert!(!issue.auto_fixable);
+            assert!(issue.fix.contains("proactive.enabled: true"), "{}", issue.fix);
+        }
     }
 
     #[test]

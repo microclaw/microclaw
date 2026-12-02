@@ -6,6 +6,10 @@ The format is loosely based on Keep a Changelog. Dates use UTC.
 
 ## Unreleased
 
+### Removed
+
+- The legacy proactive loops `interjection` (unprompted group remarks) and `idle_checkin` (a message after a long silence), superseded in 1.2.0 by the proactive loop. A config that still has either section fails to load with the fix named: set `proactive.enabled: true` with `proactive.group_interjection` / `proactive.idle_checkin_hours`, which add the motive check, quiet hours, a daily cost cap and the decision log. No compatibility shim.
+
 ### Changed
 
 - The live-eval workflow no longer runs every Monday: it is now `.github/workflows/eval-live.yml` (`Live Eval`) and runs only when started by hand, since a full run spends model tokens.

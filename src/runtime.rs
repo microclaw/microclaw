@@ -132,20 +132,6 @@ pub async fn run(
     crate::scheduler::spawn_dlq_replay(state.clone());
     crate::scheduler::spawn_reflector(state.clone());
     crate::scheduler::spawn_task_standup(state.clone());
-    // The 1.2 proactive loop covers the older interjection and idle
-    // check-in loops (`proactive.group_interjection`,
-    // `proactive.idle_checkin_hours`) with a motive check and a cost cap.
-    if state.config.proactive.enabled {
-        if state.config.interjection.enabled || state.config.idle_checkin.enabled {
-            tracing::warn!(
-                "proactive.enabled replaces interjection/idle_checkin; those loops are not started \
-                 (use proactive.group_interjection / proactive.idle_checkin_hours)"
-            );
-        }
-    } else {
-        crate::scheduler::spawn_idle_checkin(state.clone());
-        crate::scheduler::spawn_interjection(state.clone());
-    }
     crate::scheduler::spawn_heartbeat(state.clone());
     crate::scheduler::spawn_memory_consolidation(state.clone());
     crate::inner_life::spawn_dreaming(state.clone());

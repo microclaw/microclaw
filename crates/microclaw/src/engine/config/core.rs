@@ -360,8 +360,6 @@ pub struct Config {
     #[serde(default)]
     pub subagents: SubagentConfig,
     #[serde(default)]
-    pub idle_checkin: IdleCheckinConfig,
-    #[serde(default)]
     pub heartbeat: HeartbeatConfig,
     #[serde(default)]
     pub token_budget: TokenBudgetConfig,
@@ -390,8 +388,6 @@ pub struct Config {
     pub user_message_language: UserMessageLanguage,
     #[serde(default)]
     pub sleep_time: SleepTimeConfig,
-    #[serde(default)]
-    pub interjection: InterjectionConfig,
     /// Persona layer: expression variation, the bot's own mood, rapport memories.
     #[serde(default)]
     pub persona: PersonaConfig,
@@ -1210,14 +1206,12 @@ impl Config {
             allow_group_slash_without_mention: false,
             show_thinking: false,
             subagents: SubagentConfig::default(),
-            idle_checkin: IdleCheckinConfig::default(),
             heartbeat: HeartbeatConfig::default(),
             token_budget: TokenBudgetConfig::default(),
             alerts: AlertsConfig::default(),
             trust_report: TrustReportConfig::default(),
             user_message_language: UserMessageLanguage::default(),
             sleep_time: SleepTimeConfig::default(),
-            interjection: InterjectionConfig::default(),
             persona: PersonaConfig::default(),
             safety: SafetyConfig::default(),
             dreaming: DreamingConfig::default(),

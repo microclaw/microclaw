@@ -92,6 +92,8 @@ fails with a message naming the key and its replacement.
 | `timezone` | `override_timezone` | Comments the line out. 0.31 read `timezone` but ignored it and used the system timezone, so nothing changes. Set `override_timezone: "<IANA name>"` if you want to pin one. |
 | `web_auth_token` | removed | Comments the line out. It was ignored since operator passwords exist. Use `microclaw web password <new>` and API keys (Web console → System). |
 | `channels.web.auth_token` | removed | Comments the line out (same as above). |
+| `interjection` (removed in 1.3) | `proactive.group_interjection` | Nothing: loading fails until you delete the section. Set `proactive.enabled: true` and `proactive.group_interjection: true` for the same behaviour behind a motive check and a cost cap. |
+| `idle_checkin` (removed in 1.3) | `proactive.idle_checkin_hours` | Nothing: loading fails until you delete the section. Set `proactive.enabled: true` and `proactive.idle_checkin_hours: <hours>`. |
 | `channels.<name>.model: <provider preset alias>` (also under `accounts.<id>`) | `channels.<name>.provider_preset: <alias>` | Rewrites the key. 0.31 guessed this at load time; 1.0 reads `model` as a model name only. |
 
 In-code migrations older than 0.31 that are gone with them:

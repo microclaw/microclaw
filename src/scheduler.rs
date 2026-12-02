@@ -1306,41 +1306,11 @@ async fn run_task_standup(
     }
 }
 
-/// Proactive long-silence check-in: after a chat has been quiet for a while,
-/// let the agent reach out IF it has something genuinely useful to say.
-/// OFF by default — outward-facing and uses an LLM call per idle chat.
-pub fn spawn_idle_checkin(state: Arc<AppState>) {
-    if !state.config.idle_checkin.enabled {
-        return;
-    }
-    crate::supervision::spawn_supervised("idle_checkin", move || {
-        let state = state.clone();
-        async move {
-            info!(
-                "Idle check-in started (idle_hours={}, min_interval_hours={})",
-                state.config.idle_checkin.idle_hours, state.config.idle_checkin.min_interval_hours
-            );
-            let mut last_checkin: HashMap<i64, Instant> = HashMap::new();
-            let mut ticker = tokio::time::interval(Duration::from_secs(1800));
-            ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
-            loop {
-                ticker.tick().await;
-                run_idle_checkin(&state, &mut last_checkin).await;
-            }
-        }
-    });
-}
-
 /// SKIP contract appended to every proactive prompt. One copy — the sentinel
 /// wording and the parser in [`proactive_deliverable`] must stay in sync.
 const PROACTIVE_SKIP_CONTRACT: &str = "\n- Otherwise, reply with exactly: SKIP\n\
 Do not invent reasons to message; silence is the right default. Do not use the send_message tool — just \
 return the message text, or SKIP.";
-
-const IDLE_CHECKIN_PROMPT_BODY: &str = "[Proactive idle check-in] This chat has been quiet for a while. \
-Review what you know about this user and any pending follow-ups, due reminders, or promises you made.\n\
-- If — and ONLY if — you have something genuinely useful or kind to say right now (a due follow-up, a \
-relevant update, a gentle nudge on something they asked for), write ONE short, friendly message.";
 
 /// Decide whether a proactive agent reply should be delivered. `None` means
 /// stay silent: empty replies, the SKIP sentinel (tolerating trailing
@@ -1401,63 +1371,6 @@ async fn proactive_turn_and_deliver(
         }
     }
     Ok(())
-}
-
-async fn run_idle_checkin(state: &Arc<AppState>, last_checkin: &mut HashMap<i64, Instant>) {
-    let idle_hours = state.config.idle_checkin.idle_hours.max(1) as i64;
-    let min_interval = Duration::from_secs(
-        state
-            .config
-            .idle_checkin
-            .min_interval_hours
-            .max(1)
-            .saturating_mul(3600),
-    );
-    let cutoff = (Utc::now() - chrono::Duration::hours(idle_hours)).to_rfc3339();
-    let chats =
-        match call_blocking(state.db.clone(), move |db| db.list_idle_chats(&cutoff, 100)).await {
-            Ok(v) => v,
-            Err(e) => {
-                warn!("idle check-in: failed to list idle chats: {e}");
-                return;
-            }
-        };
-
-    for chat_id in chats {
-        // Respect the per-chat min interval.
-        if let Some(t) = last_checkin.get(&chat_id) {
-            if t.elapsed() < min_interval {
-                continue;
-            }
-        }
-        // Skip chats with active background work — they get their own updates.
-        let active = call_blocking(state.db.clone(), move |db| {
-            db.count_active_subagent_runs_for_chat(chat_id)
-        })
-        .await
-        .unwrap_or(0);
-        if active > 0 {
-            continue;
-        }
-
-        let routing = match get_chat_routing(&state.channel_registry, state.db.clone(), chat_id)
-            .await
-            .ok()
-            .flatten()
-        {
-            Some(r) => r,
-            None => continue,
-        };
-
-        let prompt = format!("{IDLE_CHECKIN_PROMPT_BODY}{PROACTIVE_SKIP_CONTRACT}");
-        if let Err(e) =
-            proactive_turn_and_deliver(state, &routing, chat_id, &prompt, "idle check-in").await
-        {
-            warn!("idle check-in: agent run failed for chat {chat_id}: {e}");
-        }
-        // Mark as checked-in regardless of outcome, so we don't retry every tick.
-        last_checkin.insert(chat_id, Instant::now());
-    }
 }
 
 /// OpenClaw-style proactive heartbeat: every `interval_mins`, read each
@@ -1726,131 +1639,6 @@ async fn run_memory_consolidation(state: &Arc<AppState>, last_run: &mut HashMap<
                 "Sleep-time consolidation: archived {} duplicate memories in chat {}",
                 archived, chat_id
             );
-        }
-    }
-}
-
-/// "Inner thoughts" interjection: in an active group chat where the bot wasn't
-/// addressed, occasionally evaluate whether it has something genuinely worth
-/// saying and, if so, chime in once. OFF by default — outward-facing and uses
-/// an LLM call per evaluation.
-pub fn spawn_interjection(state: Arc<AppState>) {
-    if !state.config.interjection.enabled {
-        return;
-    }
-    crate::supervision::spawn_supervised("interjection", move || {
-        let state = state.clone();
-        async move {
-            info!(
-                "Interjection started (min_interval_secs={}, lookback_mins={})",
-                state.config.interjection.min_interval_secs,
-                state.config.interjection.lookback_mins
-            );
-            let mut last_interjection: HashMap<i64, Instant> = HashMap::new();
-            let mut ticker = tokio::time::interval(Duration::from_secs(120));
-            ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
-            loop {
-                ticker.tick().await;
-                run_interjection(&state, &mut last_interjection).await;
-            }
-        }
-    });
-}
-
-const INTERJECTION_PROMPT: &str =
-    "[Group interjection check] You were NOT addressed in this group, \
-but the recent conversation is visible to you.\n\
-- Only if you have something genuinely valuable, welcome, and on-topic to add (a useful fact, a \
-correction of a clear factual error, a helpful pointer), write ONE short message that fits in \
-naturally.\n\
-- Otherwise — which is most of the time — reply with exactly: SKIP\n\
-Do not butt in, do not police the conversation, do not restate what others said. When in doubt, \
-SKIP. Do not use the send_message tool — just return the message, or SKIP.";
-
-async fn run_interjection(state: &Arc<AppState>, last_interjection: &mut HashMap<i64, Instant>) {
-    let min_interval = Duration::from_secs(state.config.interjection.min_interval_secs.max(60));
-    let lookback = state.config.interjection.lookback_mins.max(1) as i64;
-    let since = (Utc::now() - chrono::Duration::minutes(lookback)).to_rfc3339();
-    let chats = match call_blocking(state.db.clone(), move |db| {
-        db.get_active_chat_ids_since(&since)
-    })
-    .await
-    {
-        Ok(v) => v,
-        Err(e) => {
-            warn!("interjection: failed to list active chats: {e}");
-            return;
-        }
-    };
-
-    for chat_id in chats {
-        if let Some(t) = last_interjection.get(&chat_id) {
-            if t.elapsed() < min_interval {
-                continue;
-            }
-        }
-
-        let routing = match get_chat_routing(&state.channel_registry, state.db.clone(), chat_id)
-            .await
-            .ok()
-            .flatten()
-        {
-            Some(r) => r,
-            None => continue,
-        };
-        // Interjection only makes sense in group conversations.
-        if !matches!(routing.conversation, ConversationKind::Group) {
-            continue;
-        }
-
-        // Only consider chats with messages the bot hasn't responded to yet.
-        let pending = call_blocking(state.db.clone(), move |db| {
-            db.get_messages_since_last_bot_response(chat_id, 50, 50)
-        })
-        .await
-        .unwrap_or_default();
-        if !pending.iter().any(|m| !m.is_from_bot) {
-            continue;
-        }
-
-        let response = match process_with_agent(
-            state,
-            AgentRequestContext {
-                caller_channel: &routing.channel_name,
-                chat_id,
-                chat_type: routing.conversation.as_agent_chat_type(),
-            },
-            Some(INTERJECTION_PROMPT),
-            None,
-        )
-        .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                warn!("interjection: agent run failed for chat {chat_id}: {e}");
-                last_interjection.insert(chat_id, Instant::now());
-                continue;
-            }
-        };
-
-        // Mark regardless so we don't re-evaluate every tick.
-        last_interjection.insert(chat_id, Instant::now());
-
-        let Some(reply) = proactive_deliverable(&response) else {
-            continue;
-        };
-
-        let bot_username = state.config.bot_username_for_channel(&routing.channel_name);
-        if let Err(e) = deliver_and_store_bot_message(
-            &state.channel_registry,
-            state.db.clone(),
-            &bot_username,
-            chat_id,
-            reply,
-        )
-        .await
-        {
-            warn!("interjection: delivery failed for chat {chat_id}: {e}");
         }
     }
 }

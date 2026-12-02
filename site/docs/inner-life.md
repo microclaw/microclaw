@@ -108,7 +108,7 @@ proactive:
   # evaluator_model: ...
 ```
 
-When `proactive.enabled` is on, the older `interjection` and `idle_checkin` loops are not started; use `group_interjection` and `idle_checkin_hours` instead. `heartbeat` (HEARTBEAT.md checklists) is unchanged.
+The older top-level `interjection` and `idle_checkin` loops were removed in 1.3: a config that still has either section fails to load. Use `group_interjection` and `idle_checkin_hours` here instead. `heartbeat` (HEARTBEAT.md checklists) is unchanged.
 
 ## Why it works this way
 
