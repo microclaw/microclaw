@@ -30,7 +30,7 @@ Tokio, Reqwest, SQLite, Typst or OpenTelemetry appear in the `minimal` tree.
 ### The Agent Engine (default)
 
 ```toml
-microclaw = { version = "1.2.5" }
+microclaw = { version = "1.2.6" }
 ```
 
 Providers, built-in and custom tools, memory, Skills, MCP, hooks, sub-agents,
@@ -39,7 +39,7 @@ sessions and the shell sandbox.
 ### Protocol only
 
 ```toml
-microclaw = { version = "1.2.5", default-features = false, features = ["minimal"] }
+microclaw = { version = "1.2.6", default-features = false, features = ["minimal"] }
 ```
 
 The request, result, event, control, and Worker wire types, with no async
@@ -49,7 +49,7 @@ add `runtime` for them.
 ### Your own executor, with a remote Worker transport
 
 ```toml
-microclaw = { version = "1.2.5", default-features = false, features = ["runtime", "remote-worker"] }
+microclaw = { version = "1.2.6", default-features = false, features = ["runtime", "remote-worker"] }
 ```
 
 For a control-plane application that submits work to another process, or a
