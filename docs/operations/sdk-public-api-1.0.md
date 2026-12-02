@@ -316,11 +316,11 @@ Feature: `runtime`
   - variant `Cancelled`
   - variant `Timeout`
   - variant `ApprovalDenied`
-  - variant `BudgetExceeded`
   - variant `InvalidRequest`
   - variant `SkillUnavailable`
   - variant `Unavailable`
   - variant `Internal`
+  - variant `BudgetExceeded`
   - implements: Clone, Copy, Debug, Eq, Hash, PartialEq, StructuralPartialEq
 - type `BoxError` = `Box<dyn Error + Send + Sync>`
 - type `Result` = `Result<T, E>`
@@ -607,9 +607,9 @@ Feature: `minimal`
   - variant `ApprovalDenied`
   - variant `Cancelled`
   - variant `TimedOut`
-  - variant `BudgetExceeded`
   - variant `Unavailable`
   - variant `Internal`
+  - variant `BudgetExceeded`
   - implements: Clone, Copy, Debug, Deserialize<'de>, Eq, PartialEq, Serialize, StructuralPartialEq
 - enum `ToolPolicy` — `#[non_exhaustive]`
   - variant `ReadOnly`
