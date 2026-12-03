@@ -171,15 +171,16 @@ jobs:
         target:
           - label: linux-x86_64
             # Pinned: the binaries link against the runner's glibc, and the
-            # documented floor is glibc 2.39 (Ubuntu 24.04). ubuntu-latest
-            # moved to a newer image and raised it to 2.43.
-            os: ubuntu-24.04
+            # documented floor is glibc 2.35 (Ubuntu 22.04; Debian 12 has
+            # 2.36). Until 1.4.1 they were built on Ubuntu 24.04 and needed
+            # 2.39, which left out Debian 12.
+            os: ubuntu-22.04
             bin: microclaw
             target_triple: x86_64-unknown-linux-gnu
             asset_triple: x86_64-linux-gnu
             archive_ext: tar.gz
           - label: linux-arm64
-            os: ubuntu-24.04-arm
+            os: ubuntu-22.04-arm
             bin: microclaw
             target_triple: aarch64-unknown-linux-gnu
             asset_triple: aarch64-linux-gnu
@@ -271,8 +272,8 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          # Release binaries must run on glibc 2.39 (Ubuntu 24.04, Debian 13).
-          floor="2.39"
+          # Release binaries must run on glibc 2.35 (Ubuntu 22.04, Debian 12).
+          floor="2.35"
           for bin in target/release/microclaw; do
             [ -f "$bin" ] || continue
             needed="$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n1)"

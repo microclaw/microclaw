@@ -13,6 +13,9 @@ Everyday use after the 1.4 live tests: notices in the chat's own language, a rec
 - **Stop button on alerts:** a tap also posts a message in the stopped chat ("An operator tapped Stop on an alert. Stopping 2 background sub-agent runs."). Before, the only trace was a toast that disappeared.
 - **Proactive group turns:** the motive check is told that a question still open (nobody answered, the others do not know, or the person asked again) is a case for speaking, and that answered questions, plans, opinions and banter are not.
 
+### Changed (packaging)
+- **Linux binaries run on Debian 12 and Ubuntu 22.04:** the release archives are built on Ubuntu 22.04 and need glibc 2.35 instead of 2.39. The new install check found that 1.4.1 installed on Debian 12 but did not start (`GLIBC_2.39 not found`).
+
 ### Security
 - **Approvals:** a model could approve its own high-risk tool call by writing the engine's internal approval marker into the tool arguments (the refusal message even named the key). Arguments a model writes are now stripped of the engine's reserved keys (`__microclaw_*`, `__subagent_*`) in the main loop, in sub-agents and in the explorer, and the refusal no longer names the key. Affects every version with approval prompts; upgrade if a bot with shell or file tools talks to people or reads content you do not fully trust.
 

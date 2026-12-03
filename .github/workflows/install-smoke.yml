@@ -11,6 +11,10 @@ on:
         description: 'Release to install (for example 1.4.1). Empty = latest.'
         required: false
         default: ''
+      source_build:
+        description: 'Also build the current source on Ubuntu 22.04 and start it on Debian 12'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -61,3 +65,42 @@ jobs:
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           for _ in $(seq 1 30); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 1; done
           scripts/ci/install_smoke.sh service
+
+  # The release archives are built on Ubuntu 22.04 (glibc 2.35). This builds
+  # the current source the same way and starts it on Debian 12, so a change
+  # that breaks the floor shows before a tag.
+  floor-build:
+    name: build on ubuntu-22.04 (${{ matrix.runner }}), run on Debian 12
+    if: github.event.inputs.source_build == 'true'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-22.04-arm]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build embedded web assets
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: floor-build-${{ matrix.runner }}
+      - run: cargo build --release --locked -p microclaw-server --bin microclaw
+      - name: glibc floor
+        run: |
+          needed="$(objdump -T target/release/microclaw | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n1)"
+          echo "needs glibc ${needed}"
+          [ "$(printf '2.35\n%s\n' "$needed" | sort -V | tail -n1)" = "2.35" ]
+      - name: Start it on Debian 12
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src debian:12 bash -c '
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl >/dev/null
+            install -m 0755 target/release/microclaw /usr/local/bin/microclaw
+            scripts/ci/install_smoke.sh foreground'

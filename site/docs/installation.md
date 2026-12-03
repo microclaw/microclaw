@@ -13,22 +13,24 @@ sidebar_position: 3
 
 ### Linux: glibc and OpenSSL
 
-The prebuilt Linux binaries are dynamically linked against **glibc 2.39** (the `ubuntu-latest` build toolchain) and **OpenSSL 3** (`libssl.so.3`). They run only on a distribution whose system glibc is **2.39 or newer**. On an older system you will see errors such as:
+The prebuilt Linux binaries are dynamically linked against glibc and **OpenSSL 3** (`libssl.so.3`). Since 1.5.0 they are built on Ubuntu 22.04 and run on a distribution whose system glibc is **2.35 or newer**; 1.4.1 and earlier needed 2.39. On an older system you will see errors such as:
 
 ```
 microclaw: error while loading shared libraries: libssl.so.3: cannot open shared object file
-microclaw: /lib64/libc.so.6: version `GLIBC_2.39' not found (required by microclaw)
+microclaw: /lib64/libc.so.6: version `GLIBC_2.35' not found (required by microclaw)
 ```
 
-| Distribution                 | glibc       | Status      |
-| ---------------------------- | ----------- | ----------- |
-| Ubuntu 24.04 LTS+            | 2.39        | ✅ works      |
-| Debian 13 (trixie)+         | 2.41        | ✅ works      |
-| AlmaLinux / Rocky / RHEL 10+ | 2.39        | ✅ works      |
-| Fedora 40+                  | 2.39        | ✅ works      |
-| Debian 12 (bookworm)        | 2.36        | ❌ too old    |
-| AlmaLinux / RHEL 8–9        | 2.28–2.34   | ❌ too old    |
-| Ubuntu 22.04 / 20.04        | 2.35 / 2.31 | ❌ too old    |
+| Distribution                 | glibc       | Status                  |
+| ---------------------------- | ----------- | ----------------------- |
+| Ubuntu 22.04 LTS / 24.04 LTS | 2.35 / 2.39 | ✅ works                 |
+| Debian 12 (bookworm)         | 2.36        | ✅ works (since 1.5.0)   |
+| Debian 13 (trixie)+          | 2.41        | ✅ works                 |
+| AlmaLinux / Rocky / RHEL 10+ | 2.39        | ✅ works                 |
+| Fedora 40+                   | 2.39        | ✅ works                 |
+| AlmaLinux / RHEL 8–9         | 2.28–2.34   | ❌ too old               |
+| Ubuntu 20.04                 | 2.31        | ❌ too old               |
+
+Each release is installed on fresh Debian 12, Debian 13 and Ubuntu 24.04 machines by the `Install Smoke` workflow.
 
 Check your version with `ldd --version`. If you only hit the `libssl.so.3` error (glibc is new enough), just install the OpenSSL 3 runtime — `dnf install openssl3-libs` on RHEL-family, `apt install libssl3` on Debian/Ubuntu.
 

@@ -50,7 +50,7 @@ cargo build --release --features sqlite-vec
 
 ### Linux compatibility
 
-Release binaries use the GNU Linux target and are built on GitHub's current `ubuntu-latest` runner. At the time this guide was updated, they require glibc 2.39 or newer and OpenSSL 3.
+Release binaries use the GNU Linux target and are built on GitHub's Ubuntu 22.04 runners. Since 1.5.0 they require glibc 2.35 or newer (Ubuntu 22.04, Debian 12) and OpenSSL 3; 1.4.1 and earlier required glibc 2.39.
 
 Check the local C library before installing:
 
