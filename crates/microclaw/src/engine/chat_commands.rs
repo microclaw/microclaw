@@ -650,13 +650,13 @@ const LOG_FILTER_SCAN_LINES: usize = 5000;
 /// `/stop` answer: how many turns and background sub-agent runs it stopped.
 /// Stop a chat's running turn and its background sub-agent runs (`/stop`,
 /// the Stop button on an alert). The runs stop on purpose, so they do not
-/// report back. Returns the reply text.
-pub async fn stop_chat(
+/// report back. Returns the reply text and how many runs it stopped.
+pub async fn stop_chat_counted(
     state: &AppState,
     caller_channel: &str,
     chat_id: i64,
     reason: &str,
-) -> String {
+) -> (String, usize) {
     let stopped = run_control::abort_runs(caller_channel, chat_id).await;
     let subagents = match crate::engine::tools::subagents::cancel_chat_subagents(
         &state.config,
@@ -676,7 +676,19 @@ pub async fn stop_chat(
     let chinese = crate::engine::messages::chat_language(&state.config, state.db.clone(), chat_id)
         .await
         == crate::engine::config::UserMessageLanguage::Zh;
-    stop_reply(stopped, subagents, chinese)
+    (stop_reply(stopped, subagents, chinese), stopped + subagents)
+}
+
+/// [`stop_chat_counted`] without the count.
+pub async fn stop_chat(
+    state: &AppState,
+    caller_channel: &str,
+    chat_id: i64,
+    reason: &str,
+) -> String {
+    stop_chat_counted(state, caller_channel, chat_id, reason)
+        .await
+        .0
 }
 
 fn stop_reply(turns: usize, subagents: usize, chinese: bool) -> String {

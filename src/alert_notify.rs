@@ -223,17 +223,20 @@ pub async fn process_alert_button(
                     Ok(routing) => routing.channel_name,
                     Err(_) => channel.to_string(),
                 };
-            let reply = microclaw::engine::chat_commands::stop_chat(
+            let (reply, stopped) = microclaw::engine::chat_commands::stop_chat_counted(
                 state,
                 &target_channel,
                 chat_id,
                 "alert_stop",
             )
             .await;
-            // The button answer is a toast that disappears: leave the
-            // outcome in the stopped chat as a message too.
-            if let Err(e) = send_alert(state, chat_id, &stop_record(&reply, chinese), &[]).await {
-                warn!("alert stop: no record left in chat {chat_id}: {e}");
+            // The button answer can be a toast that disappears: when runs
+            // were stopped, leave that in the stopped chat as a message too.
+            if stopped > 0 {
+                if let Err(e) = send_alert(state, chat_id, &stop_record(&reply, chinese), &[]).await
+                {
+                    warn!("alert stop: no record left in chat {chat_id}: {e}");
+                }
             }
             reply
         }
