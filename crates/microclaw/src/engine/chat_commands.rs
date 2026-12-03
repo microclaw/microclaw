@@ -100,8 +100,10 @@ pub fn build_help_response() -> String {
         "  /memory [search <text>|why <id>|fix <id> <text>|forget <id>]",
         "                       Inspect, correct or delete what I remember",
         "  /user [clear]        View or clear your USER.md profile",
+        "  /link [code|list]    Link your accounts on other channels (/unlink to undo)",
         "  /usage [detail]      Today's usage, this chat, remaining budget",
         "  /persona [reset]     My persona, mood and last reply style here",
+        "  /role [list|use <name>|off]  Switch my role here (life assistant, study buddy, …)",
         "  /dream [on|off|now|log|undo <run>]  Memory tidying while the chat is quiet",
         "  /agenda [all|done <id>|drop <id>]   What I mean to do in this chat",
         "  /proactive [on|off|log]             Whether I may speak first here, and why I didn't",
@@ -111,6 +113,9 @@ pub fn build_help_response() -> String {
         "",
         "Safety",
         "  /approvals [clear]   List or revoke standing high-risk tool approvals for this chat",
+        "  /alerts [mute|unmute] Recent watchdog alerts here; mute them for today",
+        "  /sandbox [on|off]    Whether shell commands here run in the sandbox (operators)",
+        "  /answer <id> <n>     Answer an external agent's permission request (operators)",
         "",
         "Diagnostics (admin only)",
         "  /log [N] [keyword]   Tail last N log lines (default 100, max 300); filter by keyword",
@@ -120,6 +125,182 @@ pub fn build_help_response() -> String {
         "Tip: in groups, mention me first (e.g. @bot /status).",
     ]
     .join("\n")
+}
+
+/// `/answer <id> <n>`: answer an external agent's permission request on a
+/// channel without buttons (operators only).
+async fn handle_answer_command(
+    state: &AppState,
+    chat_id: i64,
+    caller_channel: &str,
+    args: &str,
+    sender_id: Option<&str>,
+) -> String {
+    let chinese = call_blocking(state.db.clone(), move |db| {
+        db.get_recent_messages(chat_id, 20)
+    })
+    .await
+    .unwrap_or_default()
+    .iter()
+    .filter(|m| !m.is_from_bot)
+    .any(|m| {
+        m.content
+            .chars()
+            .any(|c| matches!(c, '\u{4E00}'..='\u{9FFF}'))
+    });
+    if !state.config.is_operator(caller_channel, sender_id) {
+        return if chinese {
+            "只有管理员可以回复许可请求。".into()
+        } else {
+            "Only an operator can answer permission requests.".into()
+        };
+    }
+    let mut parts = args.split_whitespace();
+    let (Some(id), Some(Ok(choice)), None) = (
+        parts.next(),
+        parts.next().map(str::parse::<usize>),
+        parts.next(),
+    ) else {
+        return "Usage: /answer <request id> <option number>".into();
+    };
+    let id = id.to_string();
+    match call_blocking(state.db.clone(), move |db| {
+        crate::engine::external_approvals::answer(db, chat_id, &id, choice)
+    })
+    .await
+    {
+        Ok(outcome) => crate::engine::external_approvals::outcome_text(&outcome, chinese),
+        Err(e) => format!("{e}"),
+    }
+}
+
+/// `/sandbox [on|off]`: whether this chat's shell commands run in the
+/// sandbox. Changing it is for operators and goes to the audit chain.
+async fn handle_sandbox_command(
+    state: &AppState,
+    chat_id: i64,
+    caller_channel: &str,
+    arg: &str,
+    sender_id: Option<&str>,
+) -> String {
+    use crate::engine::internal::tool_runtime::sandbox::SandboxMode;
+    let key = crate::engine::tools::bash::chat_sandbox_key(chat_id);
+    match arg {
+        "" => {
+            let chat_off = {
+                let key = key.clone();
+                call_blocking(state.db.clone(), move |db| db.get_runtime_meta(&key))
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|v| v == "off")
+            };
+            let os_sandbox = crate::engine::internal::tool_runtime::local_sandbox::detect();
+            let configured = match state.config.sandbox.mode {
+                SandboxMode::Off => "off".to_string(),
+                SandboxMode::All => "all".to_string(),
+                SandboxMode::Auto => match os_sandbox {
+                    Some(kind) => format!("auto ({})", kind.name()),
+                    None => {
+                        "auto (no OS sandbox on this machine: commands run on the host)".to_string()
+                    }
+                },
+            };
+            let mut text = format!("Sandbox: {configured}.");
+            if chat_off {
+                text.push_str(" Turned off in this chat (/sandbox on to restore).");
+            }
+            text.push_str(&format!(
+                " Commands outside the sandbox: {}.",
+                match state.config.sandbox.unsandboxed_requests {
+                    crate::engine::config::UnsandboxedRequests::Approval => "need approval",
+                    crate::engine::config::UnsandboxedRequests::Allow => "allowed",
+                    crate::engine::config::UnsandboxedRequests::Deny => "refused",
+                }
+            ));
+            text
+        }
+        "on" | "off" => {
+            if !state.config.is_operator(caller_channel, sender_id) {
+                return "Only an operator can change the sandbox for this chat.".into();
+            }
+            let off = arg == "off";
+            let actor = format!("{caller_channel}:{}", sender_id.unwrap_or("unknown"));
+            let target = chat_id.to_string();
+            let result = call_blocking(state.db.clone(), move |db| {
+                if off {
+                    db.set_runtime_meta(&key, "off")?;
+                } else {
+                    db.delete_runtime_meta(&key)?;
+                }
+                db.log_audit_event(
+                    "sandbox",
+                    &actor,
+                    if off { "sandbox_off" } else { "sandbox_on" },
+                    Some(&target),
+                    "ok",
+                    None,
+                )
+                .map(|_| ())
+            })
+            .await;
+            match result {
+                Ok(()) if off => "Sandbox turned off for this chat: shell commands run on the host until /sandbox on.".into(),
+                Ok(()) => "Sandbox restored for this chat (the configured mode applies).".into(),
+                Err(e) => format!("Could not change the sandbox: {e}"),
+            }
+        }
+        _ => "Usage: /sandbox [on|off]".into(),
+    }
+}
+
+/// `/alerts`: recent watchdog alerts of this chat; `mute` / `unmute` for
+/// the rest of the day.
+async fn handle_alerts_command(state: &AppState, chat_id: i64, arg: &str) -> String {
+    match arg {
+        "mute" | "unmute" => {
+            let mute = arg == "mute";
+            match crate::engine::alerts::set_muted(&state.config, state.db.clone(), chat_id, mute)
+                .await
+            {
+                Ok(()) if mute => "Alerts for this chat are muted until tomorrow.".into(),
+                Ok(()) => "Alerts for this chat are on again.".into(),
+                Err(e) => format!("Could not change alert muting: {e}"),
+            }
+        }
+        "" => {
+            let muted =
+                crate::engine::alerts::is_muted(&state.config, state.db.clone(), chat_id).await;
+            let rows = call_blocking(state.db.clone(), move |db| db.list_alerts(Some(chat_id), 5))
+                .await
+                .unwrap_or_default();
+            let mut lines = vec![format!(
+                "Watchdog alerts: {}{}",
+                if state.config.alerts.enabled {
+                    "on"
+                } else {
+                    "off (alerts.enabled = false)"
+                },
+                if muted { ", muted for today" } else { "" }
+            )];
+            if rows.is_empty() {
+                lines.push("No alerts in this chat.".into());
+            }
+            for row in rows {
+                let times = if row.count > 1 {
+                    format!(" ×{}", row.count)
+                } else {
+                    String::new()
+                };
+                lines.push(format!(
+                    "- {} {}{}: {}",
+                    row.last_at, row.kind, times, row.detail
+                ));
+            }
+            lines.join("\n")
+        }
+        _ => "Usage: /alerts [mute|unmute]".into(),
+    }
 }
 
 async fn handle_learning_command(state: &AppState, chat_id: i64, args: &str) -> String {
@@ -467,6 +648,34 @@ const LOG_FILTER_SCAN_LINES: usize = 5000;
 /// logging is only active under the gateway (`MICROCLAW_GATEWAY`); in console
 /// mode logs stream to stdout and there is no file to read.
 /// `/stop` answer: how many turns and background sub-agent runs it stopped.
+/// Stop a chat's running turn and its background sub-agent runs (`/stop`,
+/// the Stop button on an alert). The runs stop on purpose, so they do not
+/// report back. Returns the reply text.
+pub async fn stop_chat(
+    state: &AppState,
+    caller_channel: &str,
+    chat_id: i64,
+    reason: &str,
+) -> String {
+    let stopped = run_control::abort_runs(caller_channel, chat_id).await;
+    let subagents = match crate::engine::tools::subagents::cancel_chat_subagents(
+        &state.config,
+        state.db.clone(),
+        chat_id,
+        reason,
+        true,
+    )
+    .await
+    {
+        Ok(n) => n,
+        Err(e) => {
+            warn!("stop: could not cancel sub-agent runs of chat {chat_id}: {e}");
+            0
+        }
+    };
+    stop_reply(stopped, subagents)
+}
+
 fn stop_reply(turns: usize, subagents: usize) -> String {
     let subagent_text = match subagents {
         0 => None,
@@ -616,20 +825,10 @@ pub async fn handle_chat_command(
 
     if trimmed == "/reset memory" {
         let _ = call_blocking(state.db.clone(), move |db| db.clear_chat_memory(chat_id)).await;
-        let groups_dir = std::path::PathBuf::from(&state.config.data_dir).join("groups");
-        let chat_memory_path = groups_dir
-            .join(caller_channel)
-            .join(chat_id.to_string())
-            .join("AGENTS.md");
-        if let Err(e) = std::fs::remove_file(&chat_memory_path) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                warn!(
-                    "Failed to remove chat memory file for chat {} at {}: {}",
-                    chat_id,
-                    chat_memory_path.display(),
-                    e
-                );
-            }
+        if let Err(e) = state.memory.clear_document(
+            crate::engine::internal::storage::memory::MemoryDocument::Chat(caller_channel, chat_id),
+        ) {
+            warn!("Failed to clear the chat memory document for chat {chat_id}: {e}");
         }
         return Some("Memory cleared for this chat.".to_string());
     }
@@ -682,25 +881,7 @@ pub async fn handle_chat_command(
     }
 
     if trimmed == "/stop" {
-        let stopped = run_control::abort_runs(caller_channel, chat_id).await;
-        // Background sub-agent runs of this chat stop too; the user stopped
-        // them on purpose, so they do not report back.
-        let subagents = match crate::engine::tools::subagents::cancel_chat_subagents(
-            &state.config,
-            state.db.clone(),
-            chat_id,
-            "stop_command",
-            true,
-        )
-        .await
-        {
-            Ok(n) => n,
-            Err(e) => {
-                warn!("/stop: could not cancel sub-agent runs of chat {chat_id}: {e}");
-                0
-            }
-        };
-        return Some(stop_reply(stopped, subagents));
+        return Some(stop_chat(state, caller_channel, chat_id, "stop_command").await);
     }
 
     if trimmed == "/skills" {
@@ -802,6 +983,40 @@ pub async fn handle_chat_command(
             )
             .await,
         );
+    }
+
+    if let Some(args) = command_args(trimmed, "/role") {
+        return Some(crate::engine::roles::handle_role_command(state, chat_id, args.trim()).await);
+    }
+
+    if let Some(args) = command_args(trimmed, "/answer") {
+        return Some(
+            handle_answer_command(state, chat_id, caller_channel, args.trim(), sender_id).await,
+        );
+    }
+
+    if let Some((cmd, args)) = crate::engine::identity_link::link_command_args(trimmed) {
+        return Some(
+            crate::engine::identity_link::handle_link_command(
+                state,
+                chat_id,
+                caller_channel,
+                cmd,
+                args,
+                sender_id,
+            )
+            .await,
+        );
+    }
+
+    if trimmed == "/sandbox" || trimmed.starts_with("/sandbox ") {
+        let arg = trimmed.trim_start_matches("/sandbox").trim();
+        return Some(handle_sandbox_command(state, chat_id, caller_channel, arg, sender_id).await);
+    }
+
+    if trimmed == "/alerts" || trimmed.starts_with("/alerts ") {
+        let arg = trimmed.trim_start_matches("/alerts").trim();
+        return Some(handle_alerts_command(state, chat_id, arg).await);
     }
 
     if trimmed == "/usage" {
@@ -2583,7 +2798,13 @@ mod slash_command_tests {
             "/learn",
             "/user",
             "/usage",
+            "/alerts",
+            "/sandbox",
+            "/link",
+            "/unlink",
+            "/answer",
             "/persona",
+            "/role",
             "/dream",
             "/agenda",
             "/proactive",

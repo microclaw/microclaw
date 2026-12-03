@@ -16,6 +16,8 @@ pub struct MemoryScope {
     /// The member being answered (`None` in a shared chat = nobody's
     /// personal memories, only chat-wide ones).
     pub sender: Option<String>,
+    /// The answered person's other sender keys (linked with `/link`).
+    pub linked: Vec<String>,
 }
 
 impl MemoryScope {
@@ -29,37 +31,100 @@ impl MemoryScope {
         Self {
             shared: true,
             sender: normalize_sender(sender),
+            linked: Vec::new(),
         }
     }
 
-    /// Whether `memory` is visible in this scope.
+    /// A private chat with the person whose key is `sender`: everything in
+    /// the chat, plus that person's own memories from their other chats.
+    pub fn private_for(sender: Option<&str>) -> Self {
+        Self {
+            shared: false,
+            sender: normalize_sender(sender),
+            linked: Vec::new(),
+        }
+    }
+
+    /// Add the person's other identities.
+    pub fn with_linked(mut self, linked: Vec<String>) -> Self {
+        let own = self.sender.clone();
+        self.linked = linked
+            .into_iter()
+            .filter(|k| Some(k) != own.as_ref())
+            .collect();
+        self
+    }
+
+    /// The answered person's keys: the sender and every linked identity.
+    pub fn owners(&self) -> Vec<String> {
+        self.sender
+            .iter()
+            .chain(self.linked.iter())
+            .cloned()
+            .collect()
+    }
+
+    /// Whether `memory` (a memory of the current chat) is visible here.
     pub fn allows(&self, memory: &Memory) -> bool {
         if !self.shared {
             return true;
         }
         match normalize_sender(memory.sender.as_deref()) {
             None => true,
-            Some(owner) => self.sender.as_deref() == Some(owner.as_str()),
+            Some(owner) => self.owners().contains(&owner),
         }
     }
 
-    /// SQL condition on a `memories` row using positional parameter
-    /// `?{param}` for the sender (bound only when [`Self::binds_sender`]).
-    fn sql_condition(&self, alias: &str, param: usize) -> Option<String> {
+    /// `{alias}sender IN (…)` over the owner keys, bound into `values`.
+    fn owners_in(&self, alias: &str, values: &mut Vec<SqlValue>) -> Option<String> {
+        let owners = self.owners();
+        if owners.is_empty() {
+            return None;
+        }
+        let params: Vec<String> = owners
+            .into_iter()
+            .map(|k| {
+                values.push(SqlValue::from(k));
+                format!("?{}", values.len())
+            })
+            .collect();
+        Some(format!("{alias}sender IN ({})", params.join(", ")))
+    }
+
+    /// Owner condition of a shared chat (None when not shared): chat-wide
+    /// memories and the answered person's own.
+    fn sender_condition(&self, alias: &str, values: &mut Vec<SqlValue>) -> Option<String> {
         if !self.shared {
             return None;
         }
-        Some(if self.sender.is_some() {
-            format!(
-                "({alias}sender IS NULL OR TRIM({alias}sender) = '' OR {alias}sender = ?{param})"
-            )
-        } else {
-            format!("({alias}sender IS NULL OR TRIM({alias}sender) = '')")
+        let chat_wide = format!("{alias}sender IS NULL OR TRIM({alias}sender) = ''");
+        Some(match self.owners_in(alias, values) {
+            Some(mine) => format!("({chat_wide} OR {mine})"),
+            None => format!("({chat_wide})"),
         })
     }
 
-    fn binds_sender(&self) -> bool {
-        self.shared && self.sender.is_some()
+    /// Which rows a recall may read, given the chat bound at `?{chat_param}`:
+    /// the chat and global memories (owner-filtered in a shared chat), and
+    /// in a private chat also the person's own memories from other chats.
+    /// Shared chats never pull memories from elsewhere.
+    fn recall_condition(
+        &self,
+        alias: &str,
+        chat_param: usize,
+        values: &mut Vec<SqlValue>,
+    ) -> String {
+        let chat = format!("{alias}chat_id = ?{chat_param} OR {alias}chat_id IS NULL");
+        if self.shared {
+            let owner = self
+                .sender_condition(alias, values)
+                .expect("shared scope has a sender condition");
+            return format!("({chat}) AND {owner}");
+        }
+        match self.owners_in(alias, values) {
+            Some(mine) => format!("({chat} OR {mine})"),
+            None => format!("({chat})"),
+        }
     }
 }
 
@@ -212,7 +277,7 @@ pub fn is_shared_chat_type(chat_type: &str) -> bool {
     SHARED_CHAT_TYPES.contains(&chat_type.trim())
 }
 
-fn compaction_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CompactionRecord> {
+fn compaction_from_row(row: &SqlRow) -> Result<CompactionRecord, MicroClawError> {
     Ok(CompactionRecord {
         id: row.get(0)?,
         chat_id: row.get(1)?,
@@ -232,14 +297,13 @@ fn compaction_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CompactionRe
 const COMPACTION_COLUMNS: &str = "id, chat_id, channel, created_at, method, messages_summarized, \
      messages_kept, tokens_before, tokens_after, summary, summarized_json, reinjected_json";
 
-fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryRecord> {
-    Ok(MemoryRecord {
-        memory: memory_from_row(row)?,
-        chat_channel: row.get(19)?,
-        external_chat_id: row.get(20)?,
-        chat_title: row.get(21)?,
-        chat_type: row.get(22)?,
-    })
+/// A memory-store row of [`record_select`]: the memory plus its own
+/// `chat_channel` / `external_chat_id` (the chat columns are merged in from
+/// the local database by [`Database::attach_chats`]).
+fn record_parts_from_row(
+    row: &SqlRow,
+) -> Result<(Memory, Option<String>, Option<String>), MicroClawError> {
+    Ok((memory_from_sql_row(row)?, row.get(19)?, row.get(20)?))
 }
 
 fn record_select() -> String {
@@ -248,12 +312,7 @@ fn record_select() -> String {
         .map(|c| format!("m.{}", c.trim()))
         .collect::<Vec<_>>()
         .join(", ");
-    format!(
-        "SELECT {columns}, COALESCE(m.chat_channel, c.channel),
-                COALESCE(m.external_chat_id, c.external_chat_id), c.chat_title, c.chat_type
-         FROM memories m
-         LEFT JOIN chats c ON c.chat_id = m.chat_id"
-    )
+    format!("SELECT {columns}, m.chat_channel, m.external_chat_id FROM memories m")
 }
 
 fn stored_message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredMessage> {
@@ -268,6 +327,55 @@ fn stored_message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredMe
 }
 
 impl Database {
+    /// Merge each memory with the local `chats` row of its chat (title,
+    /// type, and channel / external id when the memory has none).
+    fn attach_chats(
+        &self,
+        parts: Vec<(Memory, Option<String>, Option<String>)>,
+    ) -> Result<Vec<MemoryRecord>, MicroClawError> {
+        type ChatCols = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let mut chats: std::collections::HashMap<i64, ChatCols> = std::collections::HashMap::new();
+        {
+            let conn = self.lock_conn();
+            let mut stmt = conn.prepare_cached(
+                "SELECT channel, external_chat_id, chat_title, chat_type
+                 FROM chats WHERE chat_id = ?1",
+            )?;
+            for (memory, _, _) in &parts {
+                let Some(cid) = memory.chat_id else { continue };
+                if chats.contains_key(&cid) {
+                    continue;
+                }
+                if let Some(cols) = stmt
+                    .query_row(params![cid], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    })
+                    .optional()?
+                {
+                    chats.insert(cid, cols);
+                }
+            }
+        }
+        Ok(parts
+            .into_iter()
+            .map(|(memory, chat_channel, external_chat_id)| {
+                let chat = memory.chat_id.and_then(|cid| chats.get(&cid));
+                MemoryRecord {
+                    chat_channel: chat_channel.or_else(|| chat.and_then(|c| c.0.clone())),
+                    external_chat_id: external_chat_id.or_else(|| chat.and_then(|c| c.1.clone())),
+                    chat_title: chat.and_then(|c| c.2.clone()),
+                    chat_type: chat.and_then(|c| c.3.clone()),
+                    memory,
+                }
+            })
+            .collect())
+    }
+
     /// Record who a memory belongs to and why it was written. `set_sender`
     /// also overwrites the owner (creation, explicit re-scoping); otherwise
     /// only the origin fields that are `Some` are replaced.
@@ -277,36 +385,33 @@ impl Database {
         provenance: &MemoryProvenance,
         set_sender: bool,
     ) -> Result<bool, MicroClawError> {
-        let conn = self.lock_conn();
         let sender = normalize_sender(provenance.sender.as_deref());
         let sender_name = sender
             .as_ref()
             .and_then(|_| normalize_sender(provenance.sender_name.as_deref()));
-        let rows = if set_sender {
-            conn.execute(
-                "UPDATE memories
-                 SET sender = ?1,
-                     sender_name = ?5,
-                     origin_message_id = COALESCE(?2, origin_message_id),
-                     origin_detail = COALESCE(?3, origin_detail)
-                 WHERE id = ?4",
-                params![
-                    sender,
-                    provenance.origin_message_id,
-                    provenance.origin_detail,
-                    id,
-                    sender_name
-                ],
-            )?
-        } else {
-            conn.execute(
-                "UPDATE memories
-                 SET origin_message_id = COALESCE(?1, origin_message_id),
-                     origin_detail = COALESCE(?2, origin_detail)
-                 WHERE id = ?3",
-                params![provenance.origin_message_id, provenance.origin_detail, id],
-            )?
-        };
+        let origin_message_id = provenance.origin_message_id.clone();
+        let origin_detail = provenance.origin_detail.clone();
+        let rows = self.memory(move |tx| {
+            if set_sender {
+                tx.execute(
+                    "UPDATE memories
+                     SET sender = ?1,
+                         sender_name = ?5,
+                         origin_message_id = COALESCE(?2, origin_message_id),
+                         origin_detail = COALESCE(?3, origin_detail)
+                     WHERE id = ?4",
+                    sqlp![sender, origin_message_id, origin_detail, id, sender_name],
+                )
+            } else {
+                tx.execute(
+                    "UPDATE memories
+                     SET origin_message_id = COALESCE(?1, origin_message_id),
+                         origin_detail = COALESCE(?2, origin_detail)
+                     WHERE id = ?3",
+                    sqlp![origin_message_id, origin_detail, id],
+                )
+            }
+        })?;
         Ok(rows > 0)
     }
 
@@ -317,15 +422,16 @@ impl Database {
         ids: &[i64],
         detail: &str,
     ) -> Result<usize, MicroClawError> {
-        let conn = self.lock_conn();
-        let mut changed = 0usize;
-        for id in ids {
-            changed += conn.execute(
-                "UPDATE memories SET origin_detail = ?1 WHERE id = ?2",
-                params![detail, id],
-            )?;
-        }
-        Ok(changed)
+        self.memory(|tx| {
+            let mut changed = 0usize;
+            for id in ids {
+                changed += tx.execute(
+                    "UPDATE memories SET origin_detail = ?1 WHERE id = ?2",
+                    sqlp![detail, *id],
+                )?;
+            }
+            Ok(changed)
+        })
     }
 
     /// Memories for prompt injection, filtered by `scope`.
@@ -335,33 +441,28 @@ impl Database {
         limit: usize,
         scope: &MemoryScope,
     ) -> Result<Vec<Memory>, MicroClawError> {
-        let conn = self.lock_conn();
         let now = chrono::Utc::now().to_rfc3339();
-        let mut sql = format!(
+        let mut values = vec![
+            SqlValue::from(chat_id),
+            SqlValue::from(limit),
+            SqlValue::from(now),
+        ];
+        let rows = scope.recall_condition("", 1, &mut values);
+        let sql = format!(
             "SELECT {MEMORY_COLUMNS}
              FROM memories
-             WHERE (chat_id = ?1 OR chat_id IS NULL)
+             WHERE {rows}
                AND is_archived = 0
                AND confidence >= 0.45
-               AND (expires_at IS NULL OR expires_at > ?3)"
+               AND (expires_at IS NULL OR expires_at > ?3)
+             ORDER BY updated_at DESC LIMIT ?2"
         );
-        if let Some(cond) = scope.sql_condition("", 4) {
-            sql.push_str(" AND ");
-            sql.push_str(&cond);
-        }
-        sql.push_str(" ORDER BY updated_at DESC LIMIT ?2");
-        let mut stmt = conn.prepare(&sql)?;
-        let rows = if scope.binds_sender() {
-            stmt.query_map(
-                params![chat_id, limit as i64, now, scope.sender],
-                memory_from_row,
-            )?
-            .collect::<Result<Vec<_>, _>>()?
-        } else {
-            stmt.query_map(params![chat_id, limit as i64, now], memory_from_row)?
-                .collect::<Result<Vec<_>, _>>()?
-        };
-        Ok(rows)
+        self.memory(move |tx| {
+            tx.query(&sql, &values)?
+                .iter()
+                .map(memory_from_sql_row)
+                .collect()
+        })
     }
 
     /// Keyword search filtered by `scope`.
@@ -374,13 +475,19 @@ impl Database {
         broad_recall: bool,
         scope: &MemoryScope,
     ) -> Result<Vec<Memory>, MicroClawError> {
-        let conn = self.lock_conn();
         let pattern = format!("%{}%", query.to_lowercase());
         let now = chrono::Utc::now().to_rfc3339();
+        let mut values = vec![
+            SqlValue::from(chat_id),
+            SqlValue::from(pattern),
+            SqlValue::from(limit),
+            SqlValue::from(now),
+        ];
+        let rows = scope.recall_condition("", 1, &mut values);
         let mut sql = format!(
             "SELECT {MEMORY_COLUMNS}
              FROM memories
-             WHERE (chat_id = ?1 OR chat_id IS NULL)
+             WHERE {rows}
                AND LOWER(content) LIKE ?2
                AND (expires_at IS NULL OR expires_at > ?4)"
         );
@@ -390,26 +497,13 @@ impl Database {
         if !broad_recall {
             sql.push_str(" AND confidence >= 0.45");
         }
-        if let Some(cond) = scope.sql_condition("", 5) {
-            sql.push_str(" AND ");
-            sql.push_str(&cond);
-        }
         sql.push_str(" ORDER BY confidence DESC, updated_at DESC LIMIT ?3");
-        let mut stmt = conn.prepare(&sql)?;
-        let rows = if scope.binds_sender() {
-            stmt.query_map(
-                params![chat_id, pattern, limit as i64, now, scope.sender],
-                memory_from_row,
-            )?
-            .collect::<Result<Vec<_>, _>>()?
-        } else {
-            stmt.query_map(
-                params![chat_id, pattern, limit as i64, now],
-                memory_from_row,
-            )?
-            .collect::<Result<Vec<_>, _>>()?
-        };
-        Ok(rows)
+        self.memory(move |tx| {
+            tx.query(&sql, &values)?
+                .iter()
+                .map(memory_from_sql_row)
+                .collect()
+        })
     }
 
     /// Memories with their chat, for `/memory` and the memory API.
@@ -418,11 +512,9 @@ impl Database {
         &self,
         filter: &MemoryListFilter,
     ) -> Result<(Vec<MemoryRecord>, i64), MicroClawError> {
-        use rusqlite::types::Value;
-        let conn = self.lock_conn();
         let mut conds: Vec<String> = Vec::new();
-        let mut values: Vec<Value> = Vec::new();
-        fn bind(values: &mut Vec<Value>, v: Value) -> usize {
+        let mut values: Vec<SqlValue> = Vec::new();
+        fn bind(values: &mut Vec<SqlValue>, v: SqlValue) -> usize {
             values.push(v);
             values.len()
         }
@@ -442,11 +534,7 @@ impl Database {
             }
         }
         if let Some(scope) = filter.scope.as_ref() {
-            let i = values.len() + 1;
-            if let Some(cond) = scope.sql_condition("m.", i) {
-                if scope.binds_sender() {
-                    bind(&mut values, scope.sender.clone().unwrap_or_default().into());
-                }
+            if let Some(cond) = scope.sender_condition("m.", &mut values) {
                 conds.push(cond);
             }
         }
@@ -485,60 +573,67 @@ impl Database {
         } else {
             format!(" WHERE {}", conds.join(" AND "))
         };
-        let total: i64 = conn.query_row(
-            &format!("SELECT COUNT(*) FROM memories m{where_sql}"),
-            rusqlite::params_from_iter(values.iter()),
-            |row| row.get(0),
-        )?;
         let limit = filter.limit.clamp(1, 500);
         let offset = filter.offset;
-        let sql = format!(
+        let count_sql = format!("SELECT COUNT(*) FROM memories m{where_sql}");
+        let page_sql = format!(
             "{}{where_sql} ORDER BY m.updated_at DESC, m.id DESC LIMIT {limit} OFFSET {offset}",
             record_select()
         );
-        let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt
-            .query_map(rusqlite::params_from_iter(values.iter()), record_from_row)?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok((rows, total))
+        let (parts, total) = self.memory(move |tx| {
+            let total: i64 = query_value(tx, &count_sql, &values)?.unwrap_or(0);
+            let parts = tx
+                .query(&page_sql, &values)?
+                .iter()
+                .map(record_parts_from_row)
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((parts, total))
+        })?;
+        Ok((self.attach_chats(parts)?, total))
     }
 
     /// One memory with its chat.
     pub fn get_memory_record(&self, id: i64) -> Result<Option<MemoryRecord>, MicroClawError> {
-        let conn = self.lock_conn();
-        conn.query_row(
-            &format!("{} WHERE m.id = ?1", record_select()),
-            params![id],
-            record_from_row,
-        )
-        .optional()
-        .map_err(Into::into)
+        let sql = format!("{} WHERE m.id = ?1", record_select());
+        let parts = self.memory(move |tx| {
+            tx.query_opt(&sql, sqlp![id])?
+                .as_ref()
+                .map(record_parts_from_row)
+                .transpose()
+        })?;
+        match parts {
+            Some(parts) => Ok(self.attach_chats(vec![parts])?.into_iter().next()),
+            None => Ok(None),
+        }
     }
 
     /// Remove a memory for good: the row, its supersede edges and its
     /// vector. Returns false when no such memory exists.
     pub fn forget_memory(&self, id: i64) -> Result<bool, MicroClawError> {
-        let conn = self.lock_conn();
-        let tx = conn.unchecked_transaction()?;
-        let rows = tx.execute("DELETE FROM memories WHERE id = ?1", params![id])?;
-        tx.execute(
-            "DELETE FROM memory_supersede_edges WHERE from_memory_id = ?1 OR to_memory_id = ?1",
-            params![id],
-        )?;
-        let has_vec = tx
-            .query_row(
-                "SELECT 1 FROM sqlite_master WHERE name = 'memories_vec'",
-                [],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some();
-        if has_vec {
-            // The vec0 module is only loaded with the sqlite-vec feature; a
-            // failure here leaves an orphan vector that never matches a row.
-            let _ = tx.execute("DELETE FROM memories_vec WHERE rowid = ?1", params![id]);
-        }
-        tx.commit()?;
+        let rows = self.memory(|tx| {
+            // Postgres: `memory_embeddings` rows go with the memory
+            // (ON DELETE CASCADE).
+            let rows = tx.execute("DELETE FROM memories WHERE id = ?1", sqlp![id])?;
+            tx.execute(
+                "DELETE FROM memory_supersede_edges WHERE from_memory_id = ?1 OR to_memory_id = ?1",
+                sqlp![id],
+            )?;
+            if !tx.is_postgres() {
+                let has_vec = tx
+                    .query_opt(
+                        "SELECT 1 FROM sqlite_master WHERE name = 'memories_vec'",
+                        &[],
+                    )?
+                    .is_some();
+                if has_vec {
+                    // The vec0 module is only loaded with the sqlite-vec
+                    // feature; a failure here leaves an orphan vector that
+                    // never matches a row.
+                    let _ = tx.execute("DELETE FROM memories_vec WHERE rowid = ?1", sqlp![id]);
+                }
+            }
+            Ok(rows)
+        })?;
         Ok(rows > 0)
     }
 
@@ -551,23 +646,24 @@ impl Database {
         category: Option<&str>,
         detail: &str,
     ) -> Result<bool, MicroClawError> {
-        let conn = self.lock_conn();
         let now = chrono::Utc::now().to_rfc3339();
-        let rows = conn.execute(
-            "UPDATE memories
-             SET content = ?1,
-                 category = COALESCE(?2, category),
-                 updated_at = ?3,
-                 embedding_model = NULL,
-                 confidence = MAX(confidence, 0.95),
-                 source = 'user_fix',
-                 origin_detail = ?4,
-                 last_seen_at = ?3,
-                 is_archived = 0,
-                 archived_at = NULL
-             WHERE id = ?5",
-            params![content, category, now, detail, id],
-        )?;
+        let rows = self.memory(|tx| {
+            tx.execute(
+                "UPDATE memories
+                 SET content = ?1,
+                     category = COALESCE(?2, category),
+                     updated_at = ?3,
+                     embedding_model = NULL,
+                     confidence = CASE WHEN confidence > 0.95 THEN confidence ELSE 0.95 END,
+                     source = 'user_fix',
+                     origin_detail = ?4,
+                     last_seen_at = ?3,
+                     is_archived = 0,
+                     archived_at = NULL
+                 WHERE id = ?5",
+                sqlp![content, category, now, detail, id],
+            )
+        })?;
         Ok(rows > 0)
     }
 
@@ -579,13 +675,15 @@ impl Database {
         sender: Option<&str>,
         sender_name: Option<&str>,
     ) -> Result<bool, MicroClawError> {
-        let conn = self.lock_conn();
         let sender = normalize_sender(sender);
         let name = sender.as_ref().and_then(|_| normalize_sender(sender_name));
-        let rows = conn.execute(
-            "UPDATE memories SET sender = ?1, sender_name = ?4, updated_at = ?2 WHERE id = ?3",
-            params![sender, chrono::Utc::now().to_rfc3339(), id, name],
-        )?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let rows = self.memory(move |tx| {
+            tx.execute(
+                "UPDATE memories SET sender = ?1, sender_name = ?4, updated_at = ?2 WHERE id = ?3",
+                sqlp![sender, now, id, name],
+            )
+        })?;
         Ok(rows > 0)
     }
 
@@ -604,82 +702,79 @@ impl Database {
         sender: Option<&str>,
         sender_name: Option<&str>,
     ) -> Result<i64, MicroClawError> {
-        let conn = self.lock_conn();
-        let tx = conn.unchecked_transaction()?;
         let now = chrono::Utc::now().to_rfc3339();
         let ids_json = serde_json::to_string(memory_ids)?;
-        tx.execute(
-            "INSERT INTO memory_injection_logs
-                (chat_id, created_at, retrieval_method, candidate_count, selected_count,
-                 omitted_count, tokens_est, memory_ids, message_id, sender, sender_name)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![
-                chat_id,
-                now,
-                retrieval_method,
-                candidate_count as i64,
-                memory_ids.len() as i64,
-                omitted_count as i64,
-                tokens_est as i64,
-                ids_json,
-                message_id,
-                sender,
-                sender_name
-            ],
-        )?;
-        let recall_id = tx.last_insert_rowid();
-        for id in memory_ids {
-            tx.execute(
-                "UPDATE memories
-                 SET last_recalled_at = ?1, last_recall_id = ?2,
-                     recall_count = COALESCE(recall_count, 0) + 1
-                 WHERE id = ?3",
-                params![now, recall_id, id],
+        self.memory(|tx| {
+            let recall_id = tx.insert_id(
+                "INSERT INTO memory_injection_logs
+                    (chat_id, created_at, retrieval_method, candidate_count, selected_count,
+                     omitted_count, tokens_est, memory_ids, message_id, sender, sender_name)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 RETURNING id",
+                sqlp![
+                    chat_id,
+                    &now,
+                    retrieval_method,
+                    candidate_count,
+                    memory_ids.len(),
+                    omitted_count,
+                    tokens_est,
+                    &ids_json,
+                    message_id,
+                    sender,
+                    sender_name
+                ],
             )?;
-        }
-        tx.commit()?;
-        Ok(recall_id)
+            for id in memory_ids {
+                tx.execute(
+                    "UPDATE memories
+                     SET last_recalled_at = ?1, last_recall_id = ?2,
+                         recall_count = COALESCE(recall_count, 0) + 1
+                     WHERE id = ?3",
+                    sqlp![&now, recall_id, *id],
+                )?;
+            }
+            Ok(recall_id)
+        })
     }
 
     /// The most recent recall that included memory `id`.
     pub fn get_last_memory_recall(&self, id: i64) -> Result<Option<MemoryRecall>, MicroClawError> {
-        let conn = self.lock_conn();
-        let recall_id: Option<i64> = conn
-            .query_row(
+        self.memory(|tx| {
+            let recall_id: Option<i64> = query_value::<Option<i64>>(
+                tx,
                 "SELECT last_recall_id FROM memories WHERE id = ?1",
-                params![id],
-                |row| row.get(0),
-            )
-            .optional()?
+                sqlp![id],
+            )?
             .flatten();
-        let Some(recall_id) = recall_id else {
-            return Ok(None);
-        };
-        conn.query_row(
-            "SELECT id, chat_id, created_at, retrieval_method, candidate_count, selected_count,
-                    memory_ids, message_id, sender, sender_name
-             FROM memory_injection_logs WHERE id = ?1",
-            params![recall_id],
-            |row| {
-                let ids: Option<String> = row.get(6)?;
-                Ok(MemoryRecall {
-                    id: row.get(0)?,
-                    chat_id: row.get(1)?,
-                    created_at: row.get(2)?,
-                    retrieval_method: row.get(3)?,
-                    candidate_count: row.get(4)?,
-                    selected_count: row.get(5)?,
-                    memory_ids: ids
-                        .and_then(|s| serde_json::from_str(&s).ok())
-                        .unwrap_or_default(),
-                    message_id: row.get(7)?,
-                    sender: row.get(8)?,
-                    sender_name: row.get(9)?,
-                })
-            },
-        )
-        .optional()
-        .map_err(Into::into)
+            let Some(recall_id) = recall_id else {
+                return Ok(None);
+            };
+            let Some(row) = tx.query_opt(
+                "SELECT id, chat_id, created_at, retrieval_method, candidate_count, selected_count,
+                        memory_ids, message_id, sender, sender_name
+                 FROM memory_injection_logs WHERE id = ?1",
+                sqlp![recall_id],
+            )?
+            else {
+                return Ok(None);
+            };
+            let ids: Option<String> = row.get(6)?;
+            Ok(Some(MemoryRecall {
+                id: row.get(0)?,
+                chat_id: row.get(1)?,
+                created_at: row.get(2)?,
+                retrieval_method: row.get(3)?,
+                candidate_count: row.get(4)?,
+                selected_count: row.get(5)?,
+                memory_ids: ids
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_default(),
+                message_id: row.get(7)?,
+                sender: row.get(8)?,
+                sender_name: row.get(9)?,
+            }))
+        })
     }
 
     /// Supersede edges that touch memory `id`, oldest first.
@@ -687,24 +782,25 @@ impl Database {
         &self,
         id: i64,
     ) -> Result<Vec<MemorySupersedeEdge>, MicroClawError> {
-        let conn = self.lock_conn();
-        let mut stmt = conn.prepare(
-            "SELECT from_memory_id, to_memory_id, reason, created_at
-             FROM memory_supersede_edges
-             WHERE from_memory_id = ?1 OR to_memory_id = ?1
-             ORDER BY created_at ASC, id ASC",
-        )?;
-        let rows = stmt
-            .query_map(params![id], |row| {
+        self.memory(|tx| {
+            tx.query(
+                "SELECT from_memory_id, to_memory_id, reason, created_at
+                 FROM memory_supersede_edges
+                 WHERE from_memory_id = ?1 OR to_memory_id = ?1
+                 ORDER BY created_at ASC, id ASC",
+                sqlp![id],
+            )?
+            .iter()
+            .map(|row| {
                 Ok(MemorySupersedeEdge {
                     from_memory_id: row.get(0)?,
                     to_memory_id: row.get(1)?,
                     reason: row.get(2)?,
                     created_at: row.get(3)?,
                 })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
+            })
+            .collect()
+        })
     }
 
     /// One reflector run by id.
@@ -712,13 +808,14 @@ impl Database {
         &self,
         id: i64,
     ) -> Result<Option<MemoryReflectorRun>, MicroClawError> {
-        let conn = self.lock_conn();
-        conn.query_row(
-            "SELECT id, chat_id, started_at, finished_at, extracted_count, inserted_count,
-                    updated_count, skipped_count, dedup_method, parse_ok, error_text
-             FROM memory_reflector_runs WHERE id = ?1",
-            params![id],
-            |row| {
+        self.memory(|tx| {
+            tx.query_opt(
+                "SELECT id, chat_id, started_at, finished_at, extracted_count, inserted_count,
+                        updated_count, skipped_count, dedup_method, parse_ok, error_text
+                 FROM memory_reflector_runs WHERE id = ?1",
+                sqlp![id],
+            )?
+            .map(|row| {
                 Ok(MemoryReflectorRun {
                     id: row.get(0)?,
                     chat_id: row.get(1)?,
@@ -729,13 +826,12 @@ impl Database {
                     updated_count: row.get(6)?,
                     skipped_count: row.get(7)?,
                     dedup_method: row.get(8)?,
-                    parse_ok: row.get::<_, i64>(9)? != 0,
+                    parse_ok: row.get(9)?,
                     error_text: row.get(10)?,
                 })
-            },
-        )
-        .optional()
-        .map_err(Into::into)
+            })
+            .transpose()
+        })
     }
 
     /// A stored message by its id within a chat.
@@ -847,27 +943,29 @@ impl Database {
         &self,
         record: &NewCompactionRecord,
     ) -> Result<i64, MicroClawError> {
-        let conn = self.lock_conn();
-        conn.execute(
-            "INSERT INTO compaction_records
-                (chat_id, channel, created_at, method, messages_summarized, messages_kept,
-                 tokens_before, tokens_after, summary, summarized_json, reinjected_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![
-                record.chat_id,
-                record.channel,
-                chrono::Utc::now().to_rfc3339(),
-                record.method,
-                record.messages_summarized as i64,
-                record.messages_kept as i64,
-                record.tokens_before as i64,
-                record.tokens_after as i64,
-                record.summary,
-                record.summarized_json,
-                record.reinjected_json
-            ],
-        )?;
-        Ok(conn.last_insert_rowid())
+        let now = chrono::Utc::now().to_rfc3339();
+        self.memory(|tx| {
+            tx.insert_id(
+                "INSERT INTO compaction_records
+                    (chat_id, channel, created_at, method, messages_summarized, messages_kept,
+                     tokens_before, tokens_after, summary, summarized_json, reinjected_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 RETURNING id",
+                sqlp![
+                    record.chat_id,
+                    &record.channel,
+                    now,
+                    &record.method,
+                    record.messages_summarized,
+                    record.messages_kept,
+                    record.tokens_before,
+                    record.tokens_after,
+                    &record.summary,
+                    &record.summarized_json,
+                    &record.reinjected_json
+                ],
+            )
+        })
     }
 
     /// Compaction records, newest first, optionally for one chat. Returns
@@ -878,37 +976,40 @@ impl Database {
         limit: usize,
         offset: usize,
     ) -> Result<(Vec<CompactionRecord>, i64), MicroClawError> {
-        let conn = self.lock_conn();
         let limit = limit.clamp(1, 200) as i64;
         let offset = offset as i64;
-        if let Some(cid) = chat_id {
-            let total: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM compaction_records WHERE chat_id = ?1",
-                params![cid],
-                |row| row.get(0),
-            )?;
-            let mut stmt = conn.prepare(&format!(
-                "SELECT {COMPACTION_COLUMNS} FROM compaction_records WHERE chat_id = ?1
-                 ORDER BY created_at DESC, id DESC LIMIT ?2 OFFSET ?3"
-            ))?;
-            let rows = stmt
-                .query_map(params![cid, limit, offset], compaction_from_row)?
+        self.memory(|tx| {
+            let (total, rows) = if let Some(cid) = chat_id {
+                let total = query_value::<i64>(
+                    tx,
+                    "SELECT COUNT(*) FROM compaction_records WHERE chat_id = ?1",
+                    sqlp![cid],
+                )?;
+                let rows = tx.query(
+                    &format!(
+                        "SELECT {COMPACTION_COLUMNS} FROM compaction_records WHERE chat_id = ?1
+                         ORDER BY created_at DESC, id DESC LIMIT ?2 OFFSET ?3"
+                    ),
+                    sqlp![cid, limit, offset],
+                )?;
+                (total, rows)
+            } else {
+                let total = query_value::<i64>(tx, "SELECT COUNT(*) FROM compaction_records", &[])?;
+                let rows = tx.query(
+                    &format!(
+                        "SELECT {COMPACTION_COLUMNS} FROM compaction_records
+                         ORDER BY created_at DESC, id DESC LIMIT ?1 OFFSET ?2"
+                    ),
+                    sqlp![limit, offset],
+                )?;
+                (total, rows)
+            };
+            let rows = rows
+                .iter()
+                .map(compaction_from_row)
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok((rows, total))
-        } else {
-            let total: i64 =
-                conn.query_row("SELECT COUNT(*) FROM compaction_records", [], |row| {
-                    row.get(0)
-                })?;
-            let mut stmt = conn.prepare(&format!(
-                "SELECT {COMPACTION_COLUMNS} FROM compaction_records
-                 ORDER BY created_at DESC, id DESC LIMIT ?1 OFFSET ?2"
-            ))?;
-            let rows = stmt
-                .query_map(params![limit, offset], compaction_from_row)?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok((rows, total))
-        }
+            Ok((rows, total.unwrap_or(0)))
+        })
     }
 
     /// One compaction record.
@@ -916,14 +1017,15 @@ impl Database {
         &self,
         id: i64,
     ) -> Result<Option<CompactionRecord>, MicroClawError> {
-        let conn = self.lock_conn();
-        conn.query_row(
-            &format!("SELECT {COMPACTION_COLUMNS} FROM compaction_records WHERE id = ?1"),
-            params![id],
-            compaction_from_row,
-        )
-        .optional()
-        .map_err(Into::into)
+        self.memory(|tx| {
+            tx.query_opt(
+                &format!("SELECT {COMPACTION_COLUMNS} FROM compaction_records WHERE id = ?1"),
+                sqlp![id],
+            )?
+            .as_ref()
+            .map(compaction_from_row)
+            .transpose()
+        })
     }
 }
 
@@ -1138,5 +1240,165 @@ mod tests {
         db.record_message_sender(3, "x2", "telegram:1").unwrap();
         assert!(!db.chat_is_shared(3).unwrap());
         cleanup(&dir);
+    }
+
+    #[cfg(feature = "memory-postgres")]
+    #[test]
+    fn postgres_memory_records_round_trip() {
+        use crate::engine::internal::storage::db::memstore::tests::postgres_test_db;
+        let Some((_dir, db)) = postgres_test_db() else {
+            return;
+        };
+        db.upsert_chat(5, Some("team"), "webhook_group").unwrap();
+        let insert = |content: &str, chat_id: Option<i64>| {
+            let content = content.to_string();
+            db.memory(move |tx| {
+                tx.insert_id(
+                    "INSERT INTO memories (chat_id, content, category, created_at, updated_at,
+                        confidence, source, last_seen_at)
+                     VALUES (?1, ?2, 'PROFILE', ?3, ?3, 0.8, 'test', ?3) RETURNING id",
+                    sqlp![chat_id, content, chrono::Utc::now().to_rfc3339()],
+                )
+            })
+            .unwrap()
+        };
+        let alice = insert("Alice is vegetarian", Some(5));
+        let bob = insert("Bob is allergic to nuts", Some(5));
+        let global = insert("Standup is at 10:00", None);
+        for (id, sender) in [(alice, "webhook:alice"), (bob, "webhook:bob")] {
+            assert!(db
+                .annotate_memory(
+                    id,
+                    &MemoryProvenance {
+                        sender: Some(sender.into()),
+                        sender_name: Some(sender.trim_start_matches("webhook:").into()),
+                        origin_message_id: Some("m-1".into()),
+                        origin_detail: Some("test".into()),
+                    },
+                    true,
+                )
+                .unwrap());
+        }
+        db.set_memories_origin_detail(&[alice], "reflector run 1")
+            .unwrap();
+
+        let scope = MemoryScope::shared_for(Some("webhook:alice"));
+        let mut ids: Vec<i64> = db
+            .get_memories_for_context_scoped(5, 50, &scope)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        ids.sort();
+        assert_eq!(ids, vec![alice, global]);
+        let found = db
+            .search_memories_scoped(5, "IS", 50, false, false, &scope)
+            .unwrap();
+        assert!(found.iter().any(|m| m.id == alice));
+        assert!(found.iter().all(|m| m.id != bob));
+
+        let (rows, total) = db
+            .list_memory_records(&MemoryListFilter {
+                chat_id: Some(5),
+                scope: Some(scope.clone()),
+                query: Some("vegetarian".into()),
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(rows[0].memory.id, alice);
+        assert_eq!(rows[0].chat_title.as_deref(), Some("team"));
+        assert_eq!(rows[0].chat_type.as_deref(), Some("webhook_group"));
+        assert_eq!(
+            rows[0].memory.origin_detail.as_deref(),
+            Some("reflector run 1")
+        );
+        assert_eq!(
+            db.list_memory_records(&MemoryListFilter {
+                sender: Some(String::new()),
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap()
+            .1,
+            1
+        );
+
+        let recall = db
+            .record_memory_recall(
+                5,
+                "layered",
+                3,
+                &[alice, global],
+                1,
+                40,
+                Some("m-2"),
+                Some("webhook:alice"),
+                Some("alice"),
+            )
+            .unwrap();
+        let last = db.get_last_memory_recall(alice).unwrap().unwrap();
+        assert_eq!(last.id, recall);
+        assert_eq!(last.memory_ids, vec![alice, global]);
+        assert_eq!(last.sender.as_deref(), Some("webhook:alice"));
+        assert!(db.get_last_memory_recall(bob).unwrap().is_none());
+        let record = db.get_memory_record(alice).unwrap().unwrap();
+        assert_eq!(record.memory.recall_count, 1);
+        assert!(record.memory.last_recalled_at.is_some());
+
+        assert!(db
+            .correct_memory(
+                bob,
+                "Bob is allergic to peanuts",
+                Some("knowledge"),
+                "/memory fix"
+            )
+            .unwrap());
+        let bob_record = db.get_memory_record(bob).unwrap().unwrap().memory;
+        assert_eq!(bob_record.content, "Bob is allergic to peanuts");
+        assert_eq!(bob_record.source, "user_fix");
+        assert!((bob_record.confidence - 0.95).abs() < 1e-9);
+        assert!(db.set_memory_sender(bob, None, Some("bob")).unwrap());
+        assert!(db
+            .get_memory_record(bob)
+            .unwrap()
+            .unwrap()
+            .memory
+            .sender
+            .is_none());
+        assert!(db.forget_memory(bob).unwrap());
+        assert!(db.get_memory_record(bob).unwrap().is_none());
+        assert!(!db.forget_memory(bob).unwrap());
+        assert!(db.get_memory_supersede_edges(bob).unwrap().is_empty());
+        assert!(db.get_memory_reflector_run(1).unwrap().is_none());
+
+        let cid = db
+            .insert_compaction_record(&NewCompactionRecord {
+                chat_id: 5,
+                channel: "webhook".into(),
+                method: "summarized".into(),
+                messages_summarized: 12,
+                messages_kept: 4,
+                tokens_before: 9000,
+                tokens_after: 1200,
+                summary: "Planning a trip.".into(),
+                summarized_json: "[]".into(),
+                reinjected_json: "{}".into(),
+            })
+            .unwrap();
+        let (records, total) = db.list_compaction_records(Some(5), 10, 0).unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(records[0].id, cid);
+        assert_eq!(db.list_compaction_records(None, 10, 0).unwrap().1, 1);
+        assert_eq!(
+            db.get_compaction_record(cid).unwrap().unwrap().tokens_after,
+            1200
+        );
+
+        assert!(db.delete_chat_data(5).unwrap());
+        assert!(db.get_memory_record(alice).unwrap().is_none());
+        assert!(db.get_memory_record(global).unwrap().is_some());
+        assert_eq!(db.list_compaction_records(Some(5), 10, 0).unwrap().1, 0);
     }
 }

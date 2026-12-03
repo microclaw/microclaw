@@ -4,72 +4,105 @@ title: Memory System
 sidebar_position: 7
 ---
 
-MicroClaw memory has three layers of persistence:
+MicroClaw memory has three layers of persistence, all kept in the **memory store**:
 
-- file memory in `AGENTS.md`
-- structured memory in SQLite/MCP (`memories` table)
+- memory documents (`AGENTS.md` / `USER.md` text, table `memory_documents`)
+- structured memories (`memories` table)
 - temporal knowledge graph triples (`knowledge_graph` table)
 
-Prompt injection uses the file memory plus a layered subset of structured memory. The knowledge graph is queried on-demand through dedicated tools, **and is also activated automatically during recall** to inject connected facts (see [Graph-augmented recall](#graph-augmented-recall)).
+Prompt injection uses the memory documents plus a layered subset of structured memory. The knowledge graph is queried on-demand through dedicated tools, **and is also activated automatically during recall** to inject connected facts (see [Graph-augmented recall](#graph-augmented-recall)).
 
-## File memory (AGENTS.md)
+## Memory store
 
-Manually written key-value style notes in `AGENTS.md` files. The LLM writes these via the `write_memory` tool.
+Long-term memory lives in one store, chosen with `memory.backend`:
 
+```yaml
+memory:
+  backend: sqlite            # default: the local microclaw.db
+  # backend: postgres
+  # postgres:
+  #   url: "env:MICROCLAW_MEMORY_PG_URL"   # or postgres://user:pass@host:5432/microclaw
 ```
-~/.microclaw/runtime/groups/
-    AGENTS.md                 # Global memory (shared across all chats)
-    {channel}/
-        AGENTS.md             # Bot/account memory for this channel
-        {chat_id}/
-            AGENTS.md         # Per-chat memory (namespaced by channel)
+
+- `sqlite` (default): the memory tables are in the local `microclaw.db`.
+- `postgres`: the memory tables are in a Postgres database. With the
+  [pgvector](https://github.com/pgvector/pgvector) extension available,
+  semantic recall uses it; without it recall is keyword only. The tables are
+  created on the first successful connection. `url` may be `env:NAME` to keep
+  the password out of the file. `sslmode=disable` connects without TLS;
+  otherwise TLS is used with the public root certificates. Release builds of
+  the Server include Postgres support (cargo feature `memory-postgres`).
+
+The store holds memories with their provenance and recall records, memory
+documents, injection logs, compaction records, reflector state and runs,
+knowledge-graph triples, dreams, agenda items, proactive logs, and the
+cross-channel identity links (`persons`, `person_links`, see
+[Linked accounts](identity-link.md)). Chats, messages, sessions, tasks and the
+audit log stay in the local SQLite database.
+
+**When the store is unreachable** MicroClaw does not fall back to another
+store and does not lose writes:
+
+- recall is skipped for that turn (a warning is logged) and the reply goes on
+  without recalled memories;
+- new memories are queued locally (`memory_write_queue`) and the reply says
+  the memory will be saved later; the watchdog checks the store every minute,
+  replays the queue in order when it is back, and raises a `memory_store`
+  alert while it is not (this upkeep also runs with `alerts.enabled: false`);
+- after three failed writes in a row the reflector pauses its writes.
+
+`/memory status` shows the backend, whether it is reachable, the failure
+counts and the queued writes. `microclaw doctor` has a `storage.memory_store`
+check (for Postgres: reachable, memory count, pgvector version).
+`GET /api/v1/health` reports `memory_backend` with `backend`, `ok`,
+`consecutive_failures`, `total_failures`, `last_error`, `last_success_ts`,
+`last_failure_ts`, `queued_writes` and `reflector_paused`. The Web console
+shows the warning `memory_store_unavailable` while the store is down.
+
+**Moving between stores:**
+
+```sh
+microclaw memory migrate --to postgres --dry-run     # count rows on both sides
+microclaw memory migrate --to postgres               # copy SQLite -> Postgres
+microclaw memory migrate --to sqlite                 # copy Postgres -> SQLite
 ```
+
+`--url` overrides `memory.postgres.url` (`env:NAME` works too); `--json`
+prints the report. Rows are matched by id, so the copy can be repeated, and
+nothing is deleted from the source. Afterwards row counts and a sample of
+memories are compared; a mismatch exits with status 1. Vectors are not
+copied: set `memory.backend`, restart, then run `microclaw reembed`. Stop
+MicroClaw before the copy (or run it again before switching), since writes
+made to the old store after the copy are not included.
+
+Memories are never deleted automatically: expired memories (TTL) and
+capacity overflow are archived, not deleted. Only an explicit delete
+(`/memory forget`, the console, the API, deleting a chat) removes rows.
+
+## Memory documents (AGENTS.md)
+
+Free-form notes the LLM writes with the `write_memory` tool, kept in the
+memory store under a scope:
+
+| Scope | Document |
+|---|---|
+| `global` | Global memory, shared across all chats |
+| `bot:<channel>` | Bot/account memory for one channel |
+| `chat:<channel>:<chat_id>` | Per-chat memory |
+| `user:<channel>:<chat_id>` | The chat's `USER.md` profile |
 
 - LLM can read and write memory using `read_memory` and `write_memory`
 - `scope` supports `global`, `bot`, and `chat`
 - Memory is wrapped in `<global_memory>`, `<bot_memory>`, and `<chat_memory>` tags
-- The memory files live under `DATA_DIR/runtime` (default `~/.microclaw/runtime`)
 - `write_memory` to `scope: "global"` requires the caller chat to be in `control_chat_ids`
 - `write_memory` to `scope: "chat"` updates the latest sender's `## Person: <name>` section when sender identity is available
-- `write_memory` also persists a structured memory row into SQLite (`memories` table)
+- `write_memory` also persists a structured memory row (`memories` table)
 - Explicit commands like `remember ...` / `记住...` also use a deterministic fast path into structured memory
 
-## Optional MCP memory backend
-
-If MCP config contains a server that exposes both `memory_query` and `memory_upsert`, structured-memory operations switch to MCP-first mode.
-Config is loaded from `<data_dir>/mcp.json` plus optional fragments in `<data_dir>/mcp.d/*.json`.
-
-MCP-first coverage:
-
-- structured-memory reads and searches used during prompt construction
-- explicit `remember ...` fast-path writes
-- Reflector insert/update/supersede/touch operations
-- `structured_memory_search`, `structured_memory_update`, and `structured_memory_delete` tool operations
-
-Fallback behavior:
-
-- if MCP is not configured, unavailable, times out, or returns an invalid payload, MicroClaw transparently falls back to built-in SQLite memory for that operation
-- file memory (`AGENTS.md`) remains local and unchanged
-
-Minimal MCP config example (base file or fragment):
-
-```json
-{
-  "defaultProtocolVersion": "2024-11-05",
-  "mcpServers": {
-    "memory": {
-      "transport": "streamable_http",
-      "endpoint": "http://127.0.0.1:8090/mcp",
-      "headers": {
-        "Authorization": "Bearer REPLACE_ME"
-      },
-      "request_timeout_secs": 60
-    }
-  }
-}
-```
-
-The `memory` server must expose MCP tools named exactly `memory_query` and `memory_upsert`.
+Older versions kept these documents as files under `DATA_DIR/runtime/groups/`
+(`AGENTS.md`, `{channel}/AGENTS.md`, `{channel}/{chat_id}/AGENTS.md`). A file
+that is still there is imported into the store the first time it is read and
+renamed to `AGENTS.md.imported`. `/reset memory` clears the chat's document.
 
 ## Chat identity mapping
 
@@ -91,9 +124,9 @@ As sessions grow longer, the model tends to deprioritize voluntary `write_memory
 1. Every `reflector_interval_mins` minutes (default 15), the Reflector scans recently-active chats
 2. Per chat, it reads messages incrementally from a persisted cursor (`memory_reflector_state`) instead of rescanning full windows
 3. It calls the LLM directly and extracts durable facts plus optional entity triples
-4. Extracted memories are stored in SQLite (`memories`), and triples go to `knowledge_graph`
+4. Extracted memories are stored in the memory store (`memories`), and triples go to `knowledge_graph`
 5. Dedup strategy:
-   - with `sqlite-vec` feature + runtime embedding configured: semantic nearest-neighbor check (cosine distance)
+   - with vector search (`sqlite-vec` or pgvector) + runtime embedding configured: semantic nearest-neighbor check (cosine distance)
    - otherwise: Jaccard overlap fallback
 6. Quality gate:
    - low-signal / uncertain snippets are filtered before writing
@@ -146,7 +179,7 @@ memory_max_global_entries: 500
 kg_max_triples_per_chat: 1000
 skill_review_min_tool_calls: 0  # >0 enables post-reflector autonomous skill review
 
-# optional semantic memory runtime config (requires --features sqlite-vec build)
+# optional semantic memory runtime config (vector search: sqlite-vec or pgvector)
 # embedding_provider: "openai"  # openai | ollama
 # embedding_api_key: "..."
 # embedding_base_url: "..."
@@ -194,17 +227,19 @@ memory_graph_max_triples: 10        # cap on injected connected facts
 
 ## Semantic memory behavior
 
-Two-level safety model:
-
-- Compile-time: `sqlite-vec` feature is **off by default**
+- Compile-time: the Server is built with `sqlite-vec` by default; SDK
+  embedders opt in with the `sqlite-vec` feature. On Postgres, vectors use
+  pgvector (`memory_embeddings`) when the extension is installed.
 - Runtime: `embedding_provider` is **unset by default**
 
 Runtime outcomes:
 
-- `sqlite-vec` enabled + embedding configured: semantic KNN retrieval and semantic dedup
-- `sqlite-vec` enabled + embedding not configured: vector table may exist but retrieval/dedup still falls back
-- `sqlite-vec` disabled: keyword retrieval + Jaccard dedup (stable baseline)
-- MCP memory backend enabled: retrieval order comes from MCP query results; local sqlite-vec KNN ranking is skipped
+- vector search available + embedding configured: semantic KNN retrieval and semantic dedup
+- vector search available + embedding not configured: retrieval/dedup fall back to keywords
+- no vector search: keyword retrieval + Jaccard dedup (stable baseline)
+
+After changing the embedding model or moving stores, `microclaw reembed`
+rebuilds the vectors.
 
 ## Shared chats: memories belong to people
 
@@ -227,7 +262,9 @@ written in a shared chat records its **owner** (the member it is about):
   does not fold a group conversation into `USER.md`.
 - Knowledge-graph recall is skipped in shared chats (triples have no owner).
 - Scheduled and system turns in a shared chat only see chat-wide memories.
-- Private chats are unchanged: everything in the chat is recalled.
+- Private chats recall everything in the chat, plus the person's own
+  memories from their other chats and linked accounts (see
+  [Linked accounts](identity-link.md)).
 
 A chat counts as shared when its chat type is a group type (Telegram group,
 Slack channel, Feishu group, webhook `group`), the turn runs as
@@ -249,7 +286,10 @@ any message whose platform sent no sender id (for example a webhook bridge
 that leaves `sender_id` unstable). In such a shared chat, personal facts are
 visible to everyone in it.
 
-Memories from before 1.1 have no owner, so they stay chat-wide. A group's
+Since 1.4 memories written in a private chat are also owned by the sender,
+so they follow the person and stay theirs if the chat later becomes shared.
+Memories from before 1.1 (and private-chat memories from before 1.4) have no
+owner, so they stay chat-wide. A group's
 `USER.md` (the narrative profile, which describes one person) is not
 injected in shared chats and is no longer updated there.
 
@@ -310,5 +350,5 @@ Bot: Noted. Saved memory #123: I prefer Rust examples.
 Reflector: extracted "User prefers Rust code examples" → memories table
 
 [Next session after /reset]
-Bot: [has both AGENTS.md + structured memories in context]
+Bot: [has both the memory documents + structured memories in context]
 ```

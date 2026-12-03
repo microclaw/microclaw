@@ -90,6 +90,7 @@ fn minimal_config() -> Config {
         heartbeat: microclaw_server::config::HeartbeatConfig::default(),
         token_budget: microclaw_server::config::TokenBudgetConfig::default(),
         alerts: microclaw_server::config::AlertsConfig::default(),
+        memory: Default::default(),
         trust_report: microclaw_server::config::TrustReportConfig::default(),
         user_message_language: microclaw_server::config::UserMessageLanguage::default(),
         sleep_time: microclaw_server::config::SleepTimeConfig::default(),
@@ -180,7 +181,7 @@ fn test_yaml_parse_minimal() {
     // Defaults
     assert_eq!(config.llm_provider, "anthropic");
     assert_eq!(config.max_tokens, 8192);
-    assert_eq!(config.max_tool_iterations, 100);
+    assert_eq!(config.max_tool_iterations, 0);
     assert_eq!(config.max_document_size_mb, 100);
     assert_eq!(config.max_history_messages, 50);
     assert_eq!(config.timezone, "auto");

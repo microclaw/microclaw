@@ -316,6 +316,7 @@ fn route_table() -> RouteTable {
         )
         .v1("GET", "/audit", get(api_audit_logs))
         .v1("GET", "/audit/tool-calls", get(api_audit_tool_calls))
+        .v1("GET", "/alerts", get(api_alerts))
         .v1("GET", "/usage", get(api_usage))
         .v1("GET", "/usage/summary", get(api_usage_summary))
         .v1("GET", "/governance", get(governance::api_governance))
@@ -363,6 +364,12 @@ fn route_table() -> RouteTable {
             "GET",
             "/proactive/logs",
             get(super::inner_life::api_list_proactive_logs),
+        )
+        .v1("GET", "/roles", get(super::inner_life::api_list_roles))
+        .v1(
+            "PUT",
+            "/chats/:chat_id/role",
+            put(super::inner_life::api_set_chat_role),
         )
         .v1("GET", "/memory/:id", get(memory::api_get_memory))
         .v1("PATCH", "/memory/:id", patch(memory::api_update_memory))

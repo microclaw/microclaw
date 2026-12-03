@@ -84,7 +84,8 @@ At runtime, at least one channel must be enabled:
 | `override_timezone` | unset | Optional IANA timezone override (for example `Asia/Shanghai`). Default behavior uses detected system timezone; override is applied only when this field is set. |
 | `working_dir_isolation` | `chat` | Working directory isolation mode for `bash/read_file/write_file/edit_file/glob/grep`: `shared` uses `working_dir/shared`, `chat` isolates each chat under `working_dir/chat/<channel>/<chat_id>` |
 | `high_risk_tool_user_confirmation_required` | `true` | Require explicit user confirmation before high-risk tool execution (for example `bash`) |
-| `sandbox.mode` | `off` | Bash execution mode: `off` runs on host; `all` runs bash tool calls in the sandbox (container or local OS sandbox) |
+| `sandbox.mode` | `auto` | Bash execution mode: `auto` uses the local OS sandbox when this machine has one, else runs on the host with a startup warning; `all` always sandboxes (container or local OS sandbox); `off` runs on the host |
+| `sandbox.unsandboxed_requests` | `approval` | What happens when the model asks to run one command outside the sandbox (bash `sandbox: false`): `approval` (a person approves each), `allow`, `deny` |
 | `sandbox.backend` | `auto` | Sandbox backend: `auto` (Docker when it runs, else the local OS sandbox), `docker`, `podman`, `local` (bubblewrap/Landlock on Linux, Seatbelt on macOS; see [Sandbox](#container-sandbox)) |
 | `sandbox.writable_roots` | `[]` | Local OS sandbox: extra directories commands may write, besides the working directory, the temp directory and common tool caches |
 | `sandbox.credential_env_allowlist` | `[]` | Exact names of credential-like environment variables that sandboxed commands still receive (both backends) |
@@ -96,7 +97,7 @@ At runtime, at least one channel must be enabled:
 | `sandbox.require_runtime` | `true` | If true and no sandbox can run while `sandbox.mode=all`, commands fail fast instead of running on the host; with `false` they run on the host, a warning is logged at startup and each result carries a notice |
 | `sandbox.mount_allowlist_path` | unset | Optional external mount allowlist file (one allowed root path per line) |
 | `max_tokens` | `8192` | Max tokens per LLM response |
-| `max_tool_iterations` | `100` | Max tool-use loop iterations per message |
+| `max_tool_iterations` | `0` | Most model calls in one turn; `0` = no limit (the watchdog, `alerts.*`, reports runaway loops and token burn instead) |
 | `max_document_size_mb` | `100` | Maximum allowed inbound Telegram document size (files above limit are rejected with a hint message) |
 | `max_history_messages` | `50` | Number of recent messages sent as context |
 | `control_chat_ids` | `[]` | Chat IDs allowed to perform cross-chat tool actions |
@@ -130,14 +131,11 @@ At runtime, at least one channel must be enabled:
 | `memory_max_global_entries` | `500` | Max active global structured memories (`0` = unlimited) |
 | `kg_max_triples_per_chat` | `1000` | Max active knowledge-graph triples per chat (`0` = unlimited) |
 | `skill_review_min_tool_calls` | `0` | Enables post-reflector autonomous skill review when tool-call count threshold is met (`0` disables) |
-| `subagents.max_concurrent` | `4` | Maximum number of active sub-agent runs across the runtime |
-| `subagents.max_active_per_chat` | `5` | Maximum number of active sub-agent runs allowed per chat |
-| `subagents.run_timeout_secs` | `900` | Timeout for one sub-agent run |
-| `subagents.max_spawn_depth` | `1` | Maximum recursive sub-agent depth |
-| `subagents.max_children_per_run` | `5` | Maximum child runs created from one parent run |
+| `subagents.max_concurrent` | `8` | Maximum number of active sub-agent runs across the runtime |
+| `subagents.max_active_per_chat` | `8` | Maximum number of active sub-agent runs allowed per chat |
+| `subagents.stall_timeout_secs` | `600` | A run with no model reply and no finished tool call for this long is stalled: an alert goes out, and after twice this long the run is cancelled. `0` disables the check. There is no limit on steps, tokens or total time (`run_timeout_secs`, `max_tokens_per_run`, `max_children_per_run` and `orchestrate_max_workers` were removed in 1.4) |
+| `subagents.max_spawn_depth` | `2` | Maximum recursive sub-agent depth |
 | `subagents.announce_relay_interval_secs` | `15` | Polling interval for retrying pending completion notices back to parent chats |
-| `subagents.max_tokens_per_run` | `400000` | Per-run token budget ceiling used by `sessions_spawn` and `subagents_orchestrate` |
-| `subagents.orchestrate_max_workers` | `5` | Worker cap for `subagents_orchestrate` fan-out |
 | `subagents.report_to_parent` | `true` | When a top-level run ends (completed, failed, timed out or cancelled), hand a labelled, clipped result (`[sub-agent <label> finished: <status>]`) to the chat's main agent as a follow-up message — folded into a running turn, or answered by a turn of its own — so the main agent writes the reply, delivered like any other (usage footer, outbox). The turn acts for the person who started the run. Runs stopped with `/stop` and runs a `subagents_orchestrate wait=true` call collects itself are not reported |
 | `subagents.announce_to_chat` | `false` | Also post the raw sub-agent status notice (status, tokens, clipped result) straight into the parent chat |
 | `subagents.thread_bound_routing_enabled` | `true` | Route thread replies to the currently focused sub-agent when supported |
@@ -145,9 +143,19 @@ At runtime, at least one channel must be enabled:
 | `subagents.acp.command` | unset | Inline default ACP worker command used when no named target is selected |
 | `subagents.acp.args` | `[]` | Argument list for the inline default ACP worker command |
 | `subagents.acp.env` | `{}` | Extra environment variables for the inline default ACP worker |
-| `subagents.acp.auto_approve` | `true` | Whether the inline default ACP worker auto-approves ACP permission requests |
+| `subagents.acp.auto_approve` | `false` | `true` approves the inline default ACP worker's permission requests without asking; `false` sends each request to the run's chat (see [ACP](./acp#permission-requests-in-the-chat)) |
 | `subagents.acp.default_target` | unset | Optional default named ACP worker target used by plain `runtime="acp"` |
 | `subagents.acp.targets` | `{}` | Map of named ACP worker targets, each with `enabled`, `command`, `args`, `env`, and `auto_approve` |
+| `alerts.enabled` | `true` | Run the watchdog (stalled runs, token burn, restart storms, daily totals, memory store); see [Alerts](#alerts) |
+| `alerts.interval_secs` | `60` | Seconds between watchdog polls (min 10) |
+| `alerts.cooldown_secs` | `3600` | The same alert for the same chat is sent at most once per this many seconds; repeats are counted |
+| `alerts.restart_storm_threshold` | `5` | Supervised-loop restarts within one poll interval that count as a storm |
+| `alerts.tokens_per_minute` | `300000` | One chat's model tokens per minute (main turn and sub-agents together) that raise an alert |
+| `alerts.daily_tokens` | `20000000` | All chats together per calendar day |
+| `alerts.daily_cost_usd` | `20` | All chats together per day, for models with a known price |
+| `alerts.webhook_url` | unset | Also POST every alert as JSON (`class`, `chat_id`, `run_id`, `message`, `generated_at`) |
+| `memory.backend` | `sqlite` | Where long-term memory lives: `sqlite` (the local database) or `postgres` (see [Memory](./memory#memory-store)) |
+| `memory.postgres.url` | unset | Postgres URL (`postgres://user:pass@host:5432/db`) or `env:NAME`; `sslmode=disable` connects without TLS |
 | `embedding_provider` | unset | Runtime embedding provider (`openai` or `ollama`) for semantic memory; leave unset to disable |
 | `embedding_api_key` | unset | API key for embedding provider (if required) |
 | `embedding_base_url` | unset | Optional custom embedding API base URL |
@@ -287,7 +295,46 @@ Notes:
 - `channels.<name>.accounts.<id>.model` is the bot/account-local model override surface.
 - If two bots share the same model string, they share the same `by_model` override block.
 
-## Container sandbox
+## Alerts
+
+The watchdog replaces fixed caps on sub-agents and turns: work runs as long
+as it needs, and a person is told when something looks wrong. Alerts go to
+the chat concerned and to the control chat (`task_failure_fallback_chat_id`,
+else the first control chat); alerts not about one chat (runtime health,
+daily totals, `memory_store`) go to the control chat only. On channels with
+buttons they carry **Stop** (stop the chat's turn and its sub-agents) and
+**Mute today**; only an operator may tap them. Elsewhere the text names
+`/stop` and `/alerts mute`.
+
+- `/alerts` lists recent alerts in the chat; `/alerts mute` / `/alerts unmute`
+  for today.
+- `GET /api/v1/alerts` lists them for the console.
+- Classes include `stalled` (see `subagents.stall_timeout_secs`), token burn,
+  restart storms, daily tokens and cost, and `memory_store` (the memory store
+  is unreachable; new memories are queued).
+- With `alerts.enabled: false` no alerts are sent, but the memory store upkeep
+  (replaying queued memory writes) still runs.
+
+## Sandbox
+
+Since 1.4 shell commands run in the sandbox by default (`mode: auto`). On
+macOS (Seatbelt) and Linux (bubblewrap, or Landlock) that needs nothing
+installed; on a machine without an OS sandbox (Windows outside WSL2) commands
+run on the host and startup, `doctor` and the Web console warn. The setup
+wizard writes `mode: auto`.
+
+The sandbox can be left per command or per chat:
+
+- The model can ask to run one command outside it with bash `sandbox: false`
+  (to install system packages or write elsewhere).
+  `sandbox.unsandboxed_requests` decides: `approval` (default: a person
+  approves each such command), `allow`, or `deny`.
+- `/sandbox` shows the mode for the chat; `/sandbox off` / `/sandbox on` turn
+  it off and back on for one chat. Only operators may change it, and each
+  change goes to the audit log.
+- External coding agents started as ACP sub-agents are not put in the
+  sandbox: they bring their own, and their permission requests come to the
+  chat instead (see [ACP](./acp)).
 
 To run `bash` tool calls in containers, set:
 
@@ -304,7 +351,8 @@ sandbox:
 ```
 
 Behavior:
-- `sandbox.mode: "off"` (default): host execution.
+- `sandbox.mode: "auto"` (default): the local OS sandbox when available, else host execution with a warning; an explicit `backend: docker` / `podman` uses that runtime when it is available.
+- `sandbox.mode: "off"`: host execution.
 - `sandbox.security_profile` defaults to `hardened`:
   - `hardened`: `--cap-drop ALL --security-opt no-new-privileges` (most restrictive)
   - `standard`: Docker default capabilities (useful when sandbox commands need `apt/chown/su`)

@@ -1,11 +1,11 @@
 use async_trait::async_trait;
 use serde_json::json;
-use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::info;
 
 use crate::engine::internal::storage::db::Database;
 use crate::engine::internal::storage::db::MemoryProvenance;
+use crate::engine::internal::storage::memory::{MemoryDocument, MemoryManager};
 use crate::engine::internal::storage::memory_quality;
 use crate::engine::memory_backend::MemoryBackend;
 use crate::engine::memory_service::current_memory_turn;
@@ -14,15 +14,39 @@ use crate::protocol::llm_types::ToolDefinition;
 use super::{auth_context_from_input, authorize_chat_access, schema_object, Tool, ToolResult};
 
 pub struct ReadMemoryTool {
-    groups_dir: PathBuf,
+    docs: MemoryManager,
     db: Arc<Database>,
 }
 
 impl ReadMemoryTool {
     pub fn new(data_dir: &str, db: Arc<Database>) -> Self {
         ReadMemoryTool {
-            groups_dir: PathBuf::from(data_dir).join("groups"),
+            docs: memory_documents(data_dir, &db),
             db,
+        }
+    }
+}
+
+/// The memory documents, kept in `db`'s memory store.
+fn memory_documents(data_dir: &str, db: &Arc<Database>) -> MemoryManager {
+    let docs = MemoryManager::new(data_dir);
+    docs.attach_store(db.clone());
+    docs
+}
+
+/// Which document a `scope` names, with the channel it lives under.
+enum DocTarget {
+    Global,
+    Bot(String),
+    Chat(String, i64),
+}
+
+impl DocTarget {
+    fn doc(&self) -> MemoryDocument<'_> {
+        match self {
+            DocTarget::Global => MemoryDocument::Global,
+            DocTarget::Bot(channel) => MemoryDocument::Bot(channel),
+            DocTarget::Chat(channel, chat_id) => MemoryDocument::Chat(channel, *chat_id),
         }
     }
 }
@@ -202,12 +226,9 @@ impl Tool for ReadMemoryTool {
             None => return ToolResult::error("Missing 'scope' parameter".into()),
         };
 
-        let path = match scope {
-            "global" => self.groups_dir.join("AGENTS.md"),
-            "bot" => {
-                let channel = memory_channel_from_auth(&input);
-                self.groups_dir.join(channel).join("AGENTS.md")
-            }
+        let target = match scope {
+            "global" => DocTarget::Global,
+            "bot" => DocTarget::Bot(memory_channel_from_auth(&input)),
             "chat" => {
                 let chat_id = match chat_id_from_input_or_auth(&input) {
                     Some(id) => id,
@@ -220,31 +241,29 @@ impl Tool for ReadMemoryTool {
                     Ok(v) => v,
                     Err(e) => return ToolResult::error(e),
                 };
-                self.groups_dir
-                    .join(channel)
-                    .join(chat_id.to_string())
-                    .join("AGENTS.md")
+                DocTarget::Chat(channel, chat_id)
             }
             _ => return ToolResult::error("scope must be 'global', 'bot', or 'chat'".into()),
         };
 
-        info!("Reading memory: {}", path.display());
+        let doc = target.doc();
+        info!("Reading memory: {}", MemoryManager::scope_for(doc));
 
-        match std::fs::read_to_string(&path) {
-            Ok(content) => {
+        match self.docs.read_document(doc) {
+            Some(content) => {
                 if content.trim().is_empty() {
                     ToolResult::success("Memory file is empty.".into())
                 } else {
                     ToolResult::success(content)
                 }
             }
-            Err(_) => ToolResult::success("No memory file found (not yet created).".into()),
+            None => ToolResult::success("No memory file found (not yet created).".into()),
         }
     }
 }
 
 pub struct WriteMemoryTool {
-    groups_dir: PathBuf,
+    docs: MemoryManager,
     db: Arc<Database>,
     memory_backend: Arc<MemoryBackend>,
 }
@@ -252,7 +271,7 @@ pub struct WriteMemoryTool {
 impl WriteMemoryTool {
     pub fn new(data_dir: &str, db: Arc<Database>, memory_backend: Arc<MemoryBackend>) -> Self {
         WriteMemoryTool {
-            groups_dir: PathBuf::from(data_dir).join("groups"),
+            docs: memory_documents(data_dir, &db),
             db,
             memory_backend,
         }
@@ -300,21 +319,20 @@ impl WriteMemoryTool {
             }
             return matches!(updated, Ok(true)).then_some((dup.id, true));
         }
+        // Queued (store unreachable) → no id yet; it is written on recovery.
         let id = self
             .memory_backend
-            .insert_memory_with_metadata(
+            .remember(
                 chat_id,
                 normalized,
                 "KNOWLEDGE",
                 "write_memory_tool",
                 WRITE_MEMORY_CONFIDENCE,
+                provenance,
             )
             .await
-            .ok()?;
-        let _ = self
-            .memory_backend
-            .annotate_memory(id, provenance, true)
-            .await;
+            .ok()?
+            .id()?;
         Some((id, false))
     }
 }
@@ -370,7 +388,7 @@ impl Tool for WriteMemoryTool {
             None => return ToolResult::error("Missing 'content' parameter".into()),
         };
 
-        let (path, memory_chat_id) = match scope {
+        let (target, memory_chat_id) = match scope {
             "global" => {
                 if let Some(auth) = auth_context_from_input(&input) {
                     if !auth.is_control_chat() {
@@ -380,12 +398,9 @@ impl Tool for WriteMemoryTool {
                         ));
                     }
                 }
-                (self.groups_dir.join("AGENTS.md"), None)
+                (DocTarget::Global, None)
             }
-            "bot" => {
-                let channel = memory_channel_from_auth(&input);
-                (self.groups_dir.join(channel).join("AGENTS.md"), None)
-            }
+            "bot" => (DocTarget::Bot(memory_channel_from_auth(&input)), None),
             "chat" => {
                 let chat_id = match chat_id_from_input_or_auth(&input) {
                     Some(id) => id,
@@ -398,24 +413,12 @@ impl Tool for WriteMemoryTool {
                     Ok(v) => v,
                     Err(e) => return ToolResult::error(e),
                 };
-                (
-                    self.groups_dir
-                        .join(channel)
-                        .join(chat_id.to_string())
-                        .join("AGENTS.md"),
-                    Some(chat_id),
-                )
+                (DocTarget::Chat(channel, chat_id), Some(chat_id))
             }
             _ => return ToolResult::error("scope must be 'global', 'bot', or 'chat'".into()),
         };
-
-        info!("Writing memory: {}", path.display());
-
-        if let Some(parent) = path.parent() {
-            if let Err(e) = std::fs::create_dir_all(parent) {
-                return ToolResult::error(format!("Failed to create directory: {e}"));
-            }
-        }
+        let doc = target.doc();
+        info!("Writing memory: {}", MemoryManager::scope_for(doc));
 
         let chat_wide = input
             .get("shared")
@@ -433,7 +436,7 @@ impl Tool for WriteMemoryTool {
         };
         let write_content = if scope == "chat" {
             let chat_id = memory_chat_id.unwrap_or_default();
-            let existing = std::fs::read_to_string(&path).unwrap_or_default();
+            let existing = self.docs.read_document(doc).unwrap_or_default();
             match turn.as_ref() {
                 // Shared chat: a person's section is keyed by their stable
                 // sender id (display names can be copied); without one, or
@@ -456,7 +459,7 @@ impl Tool for WriteMemoryTool {
             content.to_string()
         };
 
-        match std::fs::write(&path, &write_content) {
+        match self.docs.write_document(doc, &write_content) {
             Ok(()) => {
                 let memory_content = content.trim().to_string();
                 let ttl_days = input
@@ -753,9 +756,7 @@ mod tests {
             }))
             .await;
         assert!(!result.is_error, "{}", result.content);
-        let content =
-            std::fs::read_to_string(dir.join("groups").join("web").join("42").join("AGENTS.md"))
-                .unwrap();
+        let content = db.get_memory_document("chat:web:42").unwrap().unwrap();
         assert_eq!(content, "from auth chat id");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -789,13 +790,10 @@ mod tests {
             .await;
         assert!(!r3.is_error, "{}", r3.content);
 
-        let content = std::fs::read_to_string(
-            dir.join("groups")
-                .join("telegram")
-                .join(chat.to_string())
-                .join("AGENTS.md"),
-        )
-        .unwrap();
+        let content = db
+            .get_memory_document(&format!("chat:telegram:{chat}"))
+            .unwrap()
+            .unwrap();
         assert!(content.contains("[telegram:11]"), "{content}");
         assert!(
             content.contains("## Person: bob [telegram:22]"),
@@ -912,7 +910,8 @@ mod tests {
     async fn test_write_memory_global_allowed_for_control_chat() {
         let dir = test_dir();
         let db = test_db(&dir);
-        let tool = WriteMemoryTool::new(dir.to_str().unwrap(), db.clone(), test_backend(db));
+        let tool =
+            WriteMemoryTool::new(dir.to_str().unwrap(), db.clone(), test_backend(db.clone()));
         let result = tool
             .execute(json!({
                 "scope": "global",
@@ -924,7 +923,7 @@ mod tests {
             }))
             .await;
         assert!(!result.is_error, "{}", result.content);
-        let content = std::fs::read_to_string(dir.join("groups").join("AGENTS.md")).unwrap();
+        let content = db.get_memory_document("global").unwrap().unwrap();
         assert_eq!(content, "global ok");
         let _ = std::fs::remove_dir_all(&dir);
     }

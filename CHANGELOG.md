@@ -4,6 +4,84 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## 1.4.0 - 2026-12-03
+
+A role that helps with daily life, and memory that keeps up with it:
+- **Memory store:** long-term memory lives in one store, SQLite by default or Postgres with pgvector, and is never silently lost or deleted.
+- **Linked accounts:** one person's accounts on several channels can be linked, so the bot remembers them everywhere.
+- **Roles:** roles bundle a persona with reminder and follow-up habits.
+- **Sub-agents:** they have no artificial caps; a watchdog reports what goes wrong.
+- **Sandbox:** on by default.
+- **External coding agents:** they ask the chat before they act.
+
+Schema v49. No compatibility shims: removed keys fail config load with the fix named.
+
+### Added
+
+- Memory store (`memory.backend: sqlite | postgres`, `memory.postgres.url`, `env:NAME` accepted).
+  - **What it holds:** memories, the knowledge graph, AGENTS.md / USER.md documents, recall and compaction logs, dreams, agenda and proactive logs, and linked identities. Chats, sessions, tasks and audit stay in local SQLite.
+  - **Postgres:**
+    - Tables are created on first use.
+    - pgvector is used for semantic recall when the extension is installed.
+    - TLS is used unless `sslmode=disable`.
+    - A store that is unreachable at startup does not stop the bot.
+  - **When the store is down:**
+    - Recall is skipped with a warning.
+    - New memories wait in a local queue (`memory_write_queue`) and the reply says so.
+    - The watchdog replays the queue once the store is back and raises a `memory_store` alert while it is not.
+  - `/memory status` shows the store, whether it is reachable, its failure counts and queued writes. `microclaw doctor` checks it (`storage.memory_store`), including pgvector.
+- `microclaw memory migrate --to postgres|sqlite [--url URL] [--dry-run] [--json]` copies every memory store table between SQLite and Postgres.
+  - Rows are matched by id, so the copy can be repeated, and nothing is deleted from the source.
+  - Postgres sequences continue after the copied ids.
+  - Row counts and a sample of memories are compared afterwards.
+  - Vectors are rebuilt with `microclaw reembed`.
+- Linked accounts:
+  - **Commands:** `/link` in a private chat gives a one-time code (8 characters, 10 minutes, single use, 5 wrong tries per 10 minutes). `/link <code>` from the other account links the two, and the first account is told. `/link list` shows the linked accounts and `/unlink [<account>]` removes one. Links and unlinks are in the audit log (`identity`).
+  - **Recall:** in a private chat, a person's own memories from all their linked accounts are recalled. In a group, only the group's chat-wide memories and the answered person's own memories of that group are recalled, and linked accounts count as theirs.
+  - **Operators:** operator rights stay per channel.
+- Roles: `/role [list|use <name>|off]` per chat.
+  - **Built-in roles:** 生活助理 `life` (notes, reminders, next-day follow-up), 学习伙伴 `study` (review plans, quizzes, spaced re-tests) and 写作伙伴 `writing`.
+  - **What a role sets:** the persona, what to pay attention to remembering, the skills to reach for, and its proactive / dreaming defaults.
+  - **Your own roles:** they go in `<data_dir>/roles/<name>/ROLE.md`; unknown frontmatter keys are errors.
+- External coding agents ask the chat.
+  - **Requests:** an ACP sub-agent's permission request (Claude Code, Codex, …) goes to the chat that started the run, one button per option (`/answer <id> <n>` where there are no buttons).
+  - **Answers:** only operators may answer, and an answer counts once. A request not answered in 30 minutes is denied.
+  - **Restarts:** requests are stored in `pending_approvals`; after a restart an unanswered request is closed and a late answer says nothing was approved.
+  - **Stall watchdog:** it waits while a person is being asked.
+- Watchdog alerts (`alerts.*`): stalled sub-agent runs, fast token burn, daily token / cost thresholds, restart storms and an unreachable memory store.
+  - **Delivery:** alerts go to the chat and the control chat, with Stop and "mute today" buttons, and optionally to `alerts.webhook_url`.
+  - **Commands and API:** `/alerts [mute|unmute]` and `GET /api/v1/alerts`.
+- Sandbox controls:
+  - `/sandbox [on|off]` (operators) turns the sandbox off or on for one chat, with an audit entry.
+  - A `bash` call can ask to run outside the sandbox (`sandbox: false`). `sandbox.unsandboxed_requests: approval | allow | deny` decides what happens, and the default is to ask a person.
+- ACP agents are stopped with everything they started: a process group on Unix, a Job Object on Windows.
+- `subagents.acp.targets.<name>.sandbox: true` runs an external agent under the OS sandbox (network allowed); off by default, since coding agents bring their own.
+- CI job `memory-postgres` runs the memory store tests against Postgres 18 with pgvector (`MICROCLAW_TEST_POSTGRES_URL`). The sender-scoping tests run on both stores.
+
+### Changed
+
+- Sandbox: `sandbox.mode: auto` is the default. Shell commands run in the OS sandbox (Seatbelt on macOS, bubblewrap or Landlock on Linux) where one is available, and on the host with a warning where none is. The setup wizard writes `mode: auto`.
+- Sub-agents have no artificial limits:
+  - **No wall-clock limit:** a run that makes no progress for `subagents.stall_timeout_secs` (default 600) raises an alert, and twice that stops it.
+  - **No default token cap:** `budgets.*` set hard limits.
+  - **Defaults:** `max_concurrent` 8, `max_active_per_chat` 8, `max_spawn_depth` 2.
+  - **Iterations:** `max_tool_iterations: 0` (the default) means no limit.
+- `subagents.acp.*.auto_approve` defaults to `false`: permission requests go to the chat (above).
+- Memory documents (AGENTS.md, USER.md) live in the memory store, keyed `global`, `bot:<channel>`, `chat:<channel>:<id>` and `user:<channel>:<id>`. An existing file is imported on first read and renamed `.imported`.
+- A memory written in a private chat belongs to the person who wrote it, as in groups. It follows them to their linked accounts and stays theirs if the chat becomes shared.
+- Memories are never deleted automatically. Expired memories are archived, and the knowledge graph invalidates excess triples instead of deleting them.
+- Semantic recall (`sqlite-vec`) is built into the Server by default.
+- `/api/v1/health` `memory_backend`: `backend`, `ok`, `consecutive_failures`, `total_failures`, `last_error`, `last_success_ts`, `last_failure_ts`, `queued_writes`, `reflector_paused`. The web config warning `memory_store_unavailable` replaces the `memory_provider_*` codes.
+
+### Removed
+
+- The MCP memory backend (an MCP server exposing `memory_query` / `memory_upsert`). Such a server is now an ordinary MCP tool server; use `memory.backend: postgres` for a shared store.
+- `subagents.run_timeout_secs`, `subagents.max_tokens_per_run`, `subagents.max_children_per_run` and `subagents.orchestrate_max_workers`. Each is a load error naming the replacement, and `upgrade --migrate` deletes them.
+
+### Security
+
+- `rustls` 0.23.47 in the SDK consumer test project (`tests/sdk-consumer`), for RUSTSEC-2026-0285, -0346, -0348 and -0349; the main lockfile already had a fixed version.
+
 ## 1.3.0 - 2026-12-02
 
 The SDK release: budgets for embedded agents, one end-to-end example of a

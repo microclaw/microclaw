@@ -11,7 +11,7 @@ use crate::engine::codex_auth::{
 };
 pub use crate::engine::internal::tool_runtime::egress::{EgressPolicyConfig, EgressPolicyMode};
 pub use crate::engine::internal::tool_runtime::sandbox::{
-    SandboxBackend, SandboxConfig, SandboxMode, SecurityProfile,
+    SandboxBackend, SandboxConfig, SandboxMode, SecurityProfile, UnsandboxedRequests,
 };
 pub use crate::engine::internal::tool_runtime::types::WorkingDirIsolation;
 use crate::engine::internal::tool_runtime::web_content_validation::WebContentValidationConfig;
@@ -28,6 +28,7 @@ pub mod governance;
 pub mod integrations;
 pub mod llm_profiles;
 pub mod media;
+pub mod memory_store;
 pub mod subagents;
 #[cfg(test)]
 pub(crate) mod test_prelude;
@@ -41,6 +42,7 @@ pub use self::governance::*;
 pub use self::integrations::*;
 pub use self::llm_profiles::*;
 pub use self::media::*;
+pub use self::memory_store::*;
 pub use self::subagents::*;
 pub use self::usage::*;
 pub use self::versioning::*;

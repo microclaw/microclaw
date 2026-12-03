@@ -189,40 +189,26 @@ pub(crate) fn save_config_yaml(
             .parse::<u64>()
             .map_err(|e| MicroClawError::Config(format!("{key} must be a positive integer: {e}")))
     };
-    let parse_i64_or_default = |raw: String, key: &str, default: i64| {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return Ok(default);
-        }
-        trimmed
-            .parse::<i64>()
-            .map_err(|e| MicroClawError::Config(format!("{key} must be a positive integer: {e}")))
-    };
     let subagents_max_concurrent = parse_usize_or_default(
-        get_with_fallback(subagents_max_concurrent_key(), "4"),
+        get_with_fallback(subagents_max_concurrent_key(), "8"),
         subagents_max_concurrent_key(),
-        4,
+        8,
     )?;
     let subagents_max_active_per_chat = parse_usize_or_default(
-        get_with_fallback(subagents_max_active_per_chat_key(), "5"),
+        get_with_fallback(subagents_max_active_per_chat_key(), "8"),
         subagents_max_active_per_chat_key(),
-        5,
+        8,
     )?;
-    let subagents_run_timeout_secs = parse_u64_or_default(
-        get_with_fallback(subagents_run_timeout_secs_key(), "900"),
-        subagents_run_timeout_secs_key(),
-        900,
+    let subagents_stall_timeout_secs = parse_u64_or_default(
+        get_with_fallback(subagents_stall_timeout_secs_key(), "600"),
+        subagents_stall_timeout_secs_key(),
+        600,
     )?;
     let subagents_announce_to_chat = parse_boolish(&get(subagents_announce_to_chat_key()), false)?;
     let subagents_max_spawn_depth = parse_usize_or_default(
-        get_with_fallback(subagents_max_spawn_depth_key(), "1"),
+        get_with_fallback(subagents_max_spawn_depth_key(), "2"),
         subagents_max_spawn_depth_key(),
-        1,
-    )?;
-    let subagents_max_children_per_run = parse_usize_or_default(
-        get_with_fallback(subagents_max_children_per_run_key(), "5"),
-        subagents_max_children_per_run_key(),
-        5,
+        2,
     )?;
     let subagents_thread_bound_routing_enabled =
         parse_boolish(&get(subagents_thread_bound_routing_enabled_key()), true)?;
@@ -230,16 +216,6 @@ pub(crate) fn save_config_yaml(
         get_with_fallback(subagents_announce_relay_interval_secs_key(), "15"),
         subagents_announce_relay_interval_secs_key(),
         15,
-    )?;
-    let subagents_max_tokens_per_run = parse_i64_or_default(
-        get_with_fallback(subagents_max_tokens_per_run_key(), "400000"),
-        subagents_max_tokens_per_run_key(),
-        400_000,
-    )?;
-    let subagents_orchestrate_max_workers = parse_usize_or_default(
-        get_with_fallback(subagents_orchestrate_max_workers_key(), "5"),
-        subagents_orchestrate_max_workers_key(),
-        5,
     )?;
     let subagents_acp_enabled = parse_boolish(&get(subagents_acp_enabled_key()), false)?;
     let subagents_acp_command = get(subagents_acp_command_key()).trim().to_string();
@@ -827,8 +803,8 @@ pub(crate) fn save_config_yaml(
         subagents_max_active_per_chat
     ));
     yaml.push_str(&format!(
-        "  run_timeout_secs: {}\n",
-        subagents_run_timeout_secs
+        "  stall_timeout_secs: {}\n",
+        subagents_stall_timeout_secs
     ));
     yaml.push_str(&format!(
         "  announce_to_chat: {}\n",
@@ -839,24 +815,12 @@ pub(crate) fn save_config_yaml(
         subagents_max_spawn_depth
     ));
     yaml.push_str(&format!(
-        "  max_children_per_run: {}\n",
-        subagents_max_children_per_run
-    ));
-    yaml.push_str(&format!(
         "  thread_bound_routing_enabled: {}\n",
         subagents_thread_bound_routing_enabled
     ));
     yaml.push_str(&format!(
         "  announce_relay_interval_secs: {}\n",
         subagents_announce_relay_interval_secs
-    ));
-    yaml.push_str(&format!(
-        "  max_tokens_per_run: {}\n",
-        subagents_max_tokens_per_run
-    ));
-    yaml.push_str(&format!(
-        "  orchestrate_max_workers: {}\n",
-        subagents_orchestrate_max_workers
     ));
     if subagents_acp_enabled
         || !subagents_acp_command.is_empty()
@@ -1010,13 +974,13 @@ pub(crate) fn save_config_yaml(
             let lower = v.trim().to_ascii_lowercase();
             lower == "true" || lower == "1" || lower == "yes"
         })
-        .unwrap_or(false);
+        .unwrap_or(true);
     yaml.push_str(
-        "# Optional sandbox for bash tool execution (auto: Docker, else the local OS sandbox)\n",
+        "# Sandbox for shell commands. auto: use the OS sandbox (bubblewrap/Seatbelt) or Docker when present, else run on the host\n",
     );
     yaml.push_str("sandbox:\n");
     if sandbox_enabled {
-        yaml.push_str("  mode: \"all\"\n");
+        yaml.push_str("  mode: \"auto\"\n");
         yaml.push_str("  backend: \"auto\"\n");
     } else {
         yaml.push_str("  mode: \"off\"\n");
@@ -1242,7 +1206,7 @@ mod tests {
         assert!(s.contains("api_key: \"key\""));
         assert!(s.contains("high_risk_tool_user_confirmation_required: true\n"));
         assert!(s.contains("sandbox:\n"));
-        assert!(s.contains("  mode: \"all\"\n"));
+        assert!(s.contains("  mode: \"auto\"\n"));
 
         // Save again to test backup
         let backup2 = save_config_yaml(&yaml_path, &values).unwrap();

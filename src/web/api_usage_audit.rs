@@ -197,3 +197,39 @@ pub(crate) async fn api_audit_tool_calls(
         "next_before_id": next_before_id,
     })))
 }
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct AlertsQueryParams {
+    pub chat_id: Option<i64>,
+    pub limit: Option<usize>,
+}
+
+/// `GET /api/v1/alerts` (1.4): watchdog alerts, most recent first.
+pub(crate) async fn api_alerts(
+    headers: HeaderMap,
+    State(state): State<WebState>,
+    Query(query): Query<AlertsQueryParams>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    metrics_http_inc(&state).await;
+    require_scope(&state, &headers, AuthScope::Admin).await?;
+    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    let chat_id = query.chat_id;
+    let rows = call_blocking(state.app_state.db.clone(), move |db| {
+        db.list_alerts(chat_id, limit)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let cfg = &state.app_state.config.alerts;
+    Ok(Json(json!({
+        "ok": true,
+        "enabled": cfg.enabled,
+        "thresholds": {
+            "tokens_per_minute": cfg.tokens_per_minute,
+            "daily_tokens": cfg.daily_tokens,
+            "daily_cost_usd": cfg.daily_cost_usd,
+            "stall_timeout_secs": state.app_state.config.subagents.stall_timeout_secs,
+            "cooldown_secs": cfg.cooldown_secs,
+        },
+        "alerts": rows,
+    })))
+}

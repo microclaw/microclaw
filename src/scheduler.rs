@@ -2226,20 +2226,15 @@ async fn reflect_for_chat(state: &Arc<AppState>, chat_id: i64) {
     }
 
     if state.memory_backend.should_pause_reflector_writes() {
-        let snapshot = state.memory_backend.provider_health_snapshot();
+        let snapshot = state.memory_backend.health();
         warn!(
-            "Reflector: pausing background memory writes for chat {} because external memory provider is unhealthy; consecutive_failures={} startup_probe_ok={:?}",
-            chat_id,
-            snapshot.consecutive_primary_failures,
-            snapshot.startup_probe_ok
+            "Reflector: pausing background memory writes for chat {} because the memory store ({}) is failing; consecutive_failures={}",
+            chat_id, snapshot.backend, snapshot.consecutive_failures
         );
         let finished_at = Utc::now().to_rfc3339();
         let pause_reason = format!(
-            "reflector paused: external memory provider unhealthy; last_fallback={}",
-            snapshot
-                .last_fallback_reason
-                .as_deref()
-                .unwrap_or("unknown")
+            "reflector paused: memory store unavailable; last_error={}",
+            snapshot.last_error.as_deref().unwrap_or("unknown")
         );
         let skipped_count = extracted.len() + kg_triples.len();
         let _ = call_blocking(state.db.clone(), move |db| {

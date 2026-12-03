@@ -1,15 +1,15 @@
 use super::*;
 
 pub(crate) fn default_subagent_max_concurrent() -> usize {
-    4
+    8
 }
 
 pub(crate) fn default_subagent_max_active_per_chat() -> usize {
-    5
+    8
 }
 
-pub(crate) fn default_subagent_run_timeout_secs() -> u64 {
-    900
+pub(crate) fn default_subagent_stall_timeout_secs() -> u64 {
+    600
 }
 
 pub(crate) fn default_subagent_announce() -> bool {
@@ -25,11 +25,7 @@ pub(crate) fn default_subagent_progress_min_interval_secs() -> u64 {
 }
 
 pub(crate) fn default_subagent_max_spawn_depth() -> usize {
-    1
-}
-
-pub(crate) fn default_subagent_max_children_per_run() -> usize {
-    5
+    2
 }
 
 pub(crate) fn default_subagent_thread_bound_routing_enabled() -> bool {
@@ -40,16 +36,8 @@ pub(crate) fn default_subagent_announce_relay_interval_secs() -> u64 {
     15
 }
 
-pub(crate) fn default_subagent_max_tokens_per_run() -> i64 {
-    400_000
-}
-
-pub(crate) fn default_subagent_orchestrate_max_workers() -> usize {
-    5
-}
-
 pub(crate) fn default_subagent_acp_auto_approve() -> bool {
-    true
+    false
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -64,6 +52,11 @@ pub struct SubagentAcpTargetConfig {
     pub env: HashMap<String, String>,
     #[serde(default = "default_subagent_acp_auto_approve")]
     pub auto_approve: bool,
+    /// Run the agent under the OS sandbox (`sandbox.*` policy, network
+    /// allowed). Off by default: coding agents bring their own sandbox and
+    /// nesting two often breaks them.
+    #[serde(default)]
+    pub sandbox: bool,
 }
 
 impl Default for SubagentAcpTargetConfig {
@@ -74,6 +67,7 @@ impl Default for SubagentAcpTargetConfig {
             args: Vec::new(),
             env: HashMap::new(),
             auto_approve: default_subagent_acp_auto_approve(),
+            sandbox: false,
         }
     }
 }
@@ -121,6 +115,7 @@ pub struct ResolvedSubagentAcpTargetConfig {
     pub args: Vec<String>,
     pub env: HashMap<String, String>,
     pub auto_approve: bool,
+    pub sandbox: bool,
 }
 
 impl ResolvedSubagentAcpTargetConfig {
@@ -134,6 +129,7 @@ impl ResolvedSubagentAcpTargetConfig {
                     args: self.args.clone(),
                     env: self.env.clone(),
                     auto_approve: self.auto_approve,
+                    sandbox: self.sandbox,
                 }
                 .command_label()
             )
@@ -144,6 +140,7 @@ impl ResolvedSubagentAcpTargetConfig {
                 args: self.args.clone(),
                 env: self.env.clone(),
                 auto_approve: self.auto_approve,
+                sandbox: self.sandbox,
             }
             .command_label()
         }
@@ -202,6 +199,7 @@ impl SubagentAcpConfig {
                 args: self.default_target.args.clone(),
                 env: self.default_target.env.clone(),
                 auto_approve: self.default_target.auto_approve,
+                sandbox: self.default_target.sandbox,
             });
         }
 
@@ -249,6 +247,7 @@ impl SubagentAcpConfig {
             args: target.args.clone(),
             env: target.env.clone(),
             auto_approve: target.auto_approve,
+            sandbox: target.sandbox,
         })
     }
 }
@@ -259,8 +258,12 @@ pub struct SubagentConfig {
     pub max_concurrent: usize,
     #[serde(default = "default_subagent_max_active_per_chat")]
     pub max_active_per_chat: usize,
-    #[serde(default = "default_subagent_run_timeout_secs")]
-    pub run_timeout_secs: u64,
+    /// A run with no model reply and no finished tool call for this long is
+    /// stalled: an alert goes out, and after twice this long the run is
+    /// cancelled. 0 disables the check. There is no limit on steps, tokens or
+    /// total time. Default: 600.
+    #[serde(default = "default_subagent_stall_timeout_secs")]
+    pub stall_timeout_secs: u64,
     #[serde(default = "default_subagent_announce")]
     pub announce_to_chat: bool,
     /// When a top-level run ends, hand its result to the chat's main agent
@@ -276,16 +279,10 @@ pub struct SubagentConfig {
     pub progress_min_interval_secs: u64,
     #[serde(default = "default_subagent_max_spawn_depth")]
     pub max_spawn_depth: usize,
-    #[serde(default = "default_subagent_max_children_per_run")]
-    pub max_children_per_run: usize,
     #[serde(default = "default_subagent_thread_bound_routing_enabled")]
     pub thread_bound_routing_enabled: bool,
     #[serde(default = "default_subagent_announce_relay_interval_secs")]
     pub announce_relay_interval_secs: u64,
-    #[serde(default = "default_subagent_max_tokens_per_run")]
-    pub max_tokens_per_run: i64,
-    #[serde(default = "default_subagent_orchestrate_max_workers")]
-    pub orchestrate_max_workers: usize,
     #[serde(default)]
     pub acp: SubagentAcpConfig,
     #[serde(default)]
@@ -297,18 +294,15 @@ impl Default for SubagentConfig {
         Self {
             max_concurrent: default_subagent_max_concurrent(),
             max_active_per_chat: default_subagent_max_active_per_chat(),
-            run_timeout_secs: default_subagent_run_timeout_secs(),
+            stall_timeout_secs: default_subagent_stall_timeout_secs(),
             announce_to_chat: default_subagent_announce(),
             report_to_parent: default_subagent_report_to_parent(),
             fan_in_summary: false,
             progress_reports: false,
             progress_min_interval_secs: default_subagent_progress_min_interval_secs(),
             max_spawn_depth: default_subagent_max_spawn_depth(),
-            max_children_per_run: default_subagent_max_children_per_run(),
             thread_bound_routing_enabled: default_subagent_thread_bound_routing_enabled(),
             announce_relay_interval_secs: default_subagent_announce_relay_interval_secs(),
-            max_tokens_per_run: default_subagent_max_tokens_per_run(),
-            orchestrate_max_workers: default_subagent_orchestrate_max_workers(),
             acp: SubagentAcpConfig::default(),
             standup: SubagentStandupConfig::default(),
         }
@@ -355,6 +349,7 @@ mod tests {
                 args: vec!["--dangerously-skip-permissions".into()],
                 env: HashMap::new(),
                 auto_approve: false,
+                sandbox: false,
             },
         );
         acp.normalize();

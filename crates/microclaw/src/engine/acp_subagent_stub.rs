@@ -21,6 +21,8 @@ pub struct AcpSubagentTaskParams {
     pub context: String,
     pub local_cancel: Arc<AtomicBool>,
     pub target: ResolvedSubagentAcpTargetConfig,
+    /// Touched on every notification from the agent (the stall watch).
+    pub progress: crate::engine::alerts::ProgressStamp,
 }
 
 pub async fn run_acp_subagent_task(

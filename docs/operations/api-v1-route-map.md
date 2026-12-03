@@ -150,6 +150,7 @@ document must be updated together with it.
 | GET | `/api/usage` | `/api/v1/usage` | |
 | GET | — | `/api/v1/usage/summary` | 1.1: today's usage, busiest chats, budgets with what is left. |
 | GET | — | `/api/v1/audit/tool-calls` | 1.1: per-tool-call audit trail; filters `sender`, `tool`, `outcome`, `channel`, `chat_id`, `since`, `until`, `before_id`, `limit`. Admin scope. |
+| GET | — | `/api/v1/alerts` | 1.4: watchdog alerts (burn rate, daily totals, stalled and looping runs, runtime health), most recent first, with the thresholds; filters `chat_id`, `limit`. Admin scope. |
 | GET | `/api/governance` | `/api/v1/governance` | |
 | GET | `/api/metrics` | `/api/v1/metrics` | |
 | GET | `/api/metrics/summary` | `/api/v1/metrics/summary` | |
@@ -214,6 +215,8 @@ The dream log is for people; it is never a memory source.
 | GET | `/api/v1/agenda` | Agenda items (`open_loop`, `intent`, `watch`), open first. Query: `chat_id`, `include_closed`, `limit` (≤ 500). |
 | PATCH | `/api/v1/agenda/:id` | Body `{status?, content?, due_at?}`; `status` is `open`, `done` or `dropped`; `due_at` is RFC 3339, `""` clears it. |
 | GET | `/api/v1/proactive/logs` | Proactive decisions, newest first, silent ones included. Query: `chat_id`, `limit` (≤ 500). Each: `trigger` (`agenda_due`, `watch`, `group`, `idle`), `decision` (`spoke`, `silent`, `skipped_budget`, `skipped_rate`, `failed`), `motive`, `reason`, `agenda_item_id`, `tokens`. |
+| GET | `/api/v1/roles` | 1.4: every role (built-in and `<data_dir>/roles/`): `name`, `title`, `title_en`, `description`, `built_in`, `proactive`, `dreaming`; `current` is the role of `chat_id` (query) or null. Read scope. |
+| PUT | `/api/v1/chats/:chat_id/role` | 1.4: body `{role}` (name or title; null / `""` = default persona), as `/role use`; also applies the role's proactive / dreaming switches (`switches`). `400` for an unknown role. Write scope, audited `role.set`. |
 
 ## WebSocket gateway
 

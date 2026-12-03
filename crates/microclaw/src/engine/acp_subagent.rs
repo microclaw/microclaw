@@ -34,6 +34,8 @@ pub struct AcpSubagentTaskParams {
     pub context: String,
     pub local_cancel: Arc<AtomicBool>,
     pub target: ResolvedSubagentAcpTargetConfig,
+    /// Touched on every notification from the agent (the stall watch).
+    pub progress: crate::engine::alerts::ProgressStamp,
 }
 
 #[derive(Default)]
@@ -50,6 +52,8 @@ struct TranscriptState {
 
 struct TerminalSession {
     child: Mutex<tokio::process::Child>,
+    /// The terminal command and whatever it started; killed with it.
+    tree: std::sync::Mutex<crate::engine::process_tree::ProcessTree>,
     output: Arc<Mutex<RetainedText>>,
     exit_status: Mutex<Option<acp::TerminalExitStatus>>,
 }
@@ -101,6 +105,7 @@ impl TerminalSession {
         let status = {
             let mut child = self.child.lock().await;
             let _ = child.start_kill();
+            self.tree.lock().unwrap_or_else(|e| e.into_inner()).kill();
             child.wait().await.map_err(internal_error)?
         };
         *self.exit_status.lock().await = Some(map_exit_status(status));
@@ -116,6 +121,17 @@ struct AcpSessionClient {
     run_id: String,
     transcript: Arc<Mutex<TranscriptState>>,
     terminals: Arc<Mutex<HashMap<String, Arc<TerminalSession>>>>,
+    progress: crate::engine::alerts::ProgressStamp,
+    /// Where permission requests go when `auto_approve` is off.
+    ask: Option<AskChat>,
+}
+
+/// The chat that answers an ACP agent's permission requests.
+#[derive(Clone)]
+struct AskChat {
+    chat_id: i64,
+    caller_channel: String,
+    agent: String,
 }
 
 impl AcpSessionClient {
@@ -127,7 +143,23 @@ impl AcpSessionClient {
             run_id,
             transcript: Arc::new(Mutex::new(TranscriptState::default())),
             terminals: Arc::new(Mutex::new(HashMap::new())),
+            progress: crate::engine::alerts::ProgressStamp::new(),
+            ask: None,
         }
+    }
+
+    fn with_ask(mut self, chat_id: i64, caller_channel: &str, agent: &str) -> Self {
+        self.ask = Some(AskChat {
+            chat_id,
+            caller_channel: caller_channel.to_string(),
+            agent: agent.to_string(),
+        });
+        self
+    }
+
+    fn with_progress(mut self, progress: crate::engine::alerts::ProgressStamp) -> Self {
+        self.progress = progress;
+        self
     }
 
     async fn final_text(&self) -> String {
@@ -190,6 +222,12 @@ impl Client for AcpSessionClient {
         self.log_event("acp_permission_requested", Some(format!("title={title}")))
             .await;
 
+        let reject = args.options.iter().find(|opt| {
+            matches!(
+                opt.kind,
+                acp::PermissionOptionKind::RejectOnce | acp::PermissionOptionKind::RejectAlways
+            )
+        });
         let preferred = if self.auto_approve {
             args.options
                 .iter()
@@ -201,13 +239,44 @@ impl Client for AcpSessionClient {
                     )
                 })
                 .or_else(|| args.options.first())
+        } else if let Some(ask) = self.ask.clone() {
+            // Ask the chat; the stall watch waits with us.
+            let _hold = self.progress.hold();
+            let options = args
+                .options
+                .iter()
+                .map(|opt| crate::engine::external_approvals::ApprovalOption {
+                    id: opt.option_id.0.to_string(),
+                    label: opt.name.clone(),
+                    allows: matches!(
+                        opt.kind,
+                        acp::PermissionOptionKind::AllowOnce
+                            | acp::PermissionOptionKind::AllowAlways
+                    ),
+                })
+                .collect();
+            let chosen = crate::engine::external_approvals::request(
+                self.db.clone(),
+                ask.chat_id,
+                &ask.caller_channel,
+                Some(&self.run_id),
+                &ask.agent,
+                &title,
+                options,
+                crate::engine::external_approvals::DEFAULT_TTL,
+            )
+            .await;
+            self.log_event(
+                "acp_permission_answered",
+                Some(format!("choice={}", chosen.as_deref().unwrap_or("denied"))),
+            )
+            .await;
+            match chosen {
+                Some(id) => args.options.iter().find(|opt| *opt.option_id.0 == *id),
+                None => reject,
+            }
         } else {
-            args.options.iter().find(|opt| {
-                matches!(
-                    opt.kind,
-                    acp::PermissionOptionKind::RejectOnce | acp::PermissionOptionKind::RejectAlways
-                )
-            })
+            reject
         };
 
         let Some(selected) = preferred else {
@@ -229,6 +298,7 @@ impl Client for AcpSessionClient {
     }
 
     async fn session_notification(&self, args: acp::SessionNotification) -> Result<(), acp::Error> {
+        self.progress.touch();
         match args.update {
             acp::SessionUpdate::AgentMessageChunk(chunk) => {
                 if let acp::ContentBlock::Text(text) = chunk.content {
@@ -342,11 +412,14 @@ impl Client for AcpSessionClient {
         for env in args.env {
             cmd.env(env.name, env.value);
         }
+        crate::engine::process_tree::prepare(&mut cmd);
         let mut child = cmd.spawn().map_err(internal_error)?;
+        let tree = crate::engine::process_tree::ProcessTree::attach(&child);
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let session = Arc::new(TerminalSession {
             child: Mutex::new(child),
+            tree: std::sync::Mutex::new(tree),
             output: Arc::new(Mutex::new(RetainedText::default())),
             exit_status: Mutex::new(None),
         });
@@ -468,6 +541,43 @@ pub async fn run_acp_subagent_task(
     .map_err(|e| format!("ACP runtime join failed: {e}"))?
 }
 
+/// The agent's command under the OS sandbox (`targets.<name>.sandbox`):
+/// the `sandbox.*` policy with network allowed (the agent calls its own
+/// model API). Variables set in the target's `env` are passed; inherited
+/// credential-like ones are withheld as for shell commands.
+fn sandboxed_agent_command(
+    config: &Config,
+    command: &str,
+    args: &[String],
+    working_dir: &std::path::Path,
+) -> Result<tokio::process::Command, String> {
+    use crate::engine::internal::tool_runtime::command_runner::{build_command, CommandSpec};
+    use crate::engine::internal::tool_runtime::local_sandbox::{detect, wrap, LocalPolicy};
+    let kind = detect().ok_or_else(|| {
+        "ACP target has `sandbox: true` but this machine has no OS sandbox \
+         (Seatbelt, bubblewrap or Landlock); refusing to run it unsandboxed"
+            .to_string()
+    })?;
+    let extra: Vec<PathBuf> = config
+        .sandbox
+        .writable_roots
+        .iter()
+        .map(|p| PathBuf::from(shellexpand::tilde(p).into_owned()))
+        .collect();
+    let policy = LocalPolicy::for_workspace(working_dir, &extra, true)
+        .with_env_allowlist(&config.sandbox.credential_env_allowlist);
+    let spec = CommandSpec {
+        program: command.to_string(),
+        args: args.to_vec(),
+        landlock: None,
+        env_filter: None,
+    };
+    Ok(build_command(
+        &wrap(kind, &policy, &spec, working_dir),
+        Some(working_dir),
+    ))
+}
+
 async fn run_acp_subagent_task_inner(
     params: AcpSubagentTaskParams,
 ) -> Result<(String, String, i64, i64), String> {
@@ -482,9 +592,14 @@ async fn run_acp_subagent_task_inner(
         return Err("ACP runtime target command is empty".into());
     }
 
-    let mut child = tokio::process::Command::new(&command);
+    let mut child = if params.target.sandbox {
+        sandboxed_agent_command(&params.config, &command, &params.target.args, &working_dir)?
+    } else {
+        let mut cmd = tokio::process::Command::new(&command);
+        cmd.args(&params.target.args);
+        cmd
+    };
     child
-        .args(&params.target.args)
         .current_dir(&working_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -506,9 +621,13 @@ async fn run_acp_subagent_task_inner(
         child.env(key, value);
     }
 
+    crate::engine::process_tree::prepare(&mut child);
     let mut child = child
         .spawn()
         .map_err(|e| format!("Failed spawning ACP agent command '{command}': {e}"))?;
+    // Kills the agent's own children (shells, test runners, language
+    // servers) on every way out of this function.
+    let _process_tree = crate::engine::process_tree::ProcessTree::attach(&child);
     let stdin = child
         .stdin
         .take()
@@ -527,12 +646,20 @@ async fn run_acp_subagent_task_inner(
         ));
     }
 
-    let client = Arc::new(AcpSessionClient::new(
-        working_dir.clone(),
-        params.target.auto_approve,
-        params.db.clone(),
-        params.run_id.clone(),
-    ));
+    let client = Arc::new(
+        AcpSessionClient::new(
+            working_dir.clone(),
+            params.target.auto_approve,
+            params.db.clone(),
+            params.run_id.clone(),
+        )
+        .with_progress(params.progress.clone())
+        .with_ask(
+            params.auth_context.caller_chat_id,
+            &params.auth_context.caller_channel,
+            params.target.name.as_deref().unwrap_or("external agent"),
+        ),
+    );
     let prompt_text = if params.context.is_empty() {
         params.task.clone()
     } else {
@@ -898,6 +1025,30 @@ mod tests {
             panic!("expected selected permission outcome");
         };
         assert_eq!(selected.option_id.0.as_ref(), "allow");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sandboxed_agent_writes_its_workspace_only() {
+        if crate::engine::internal::tool_runtime::local_sandbox::detect().is_none() {
+            return;
+        }
+        let ws = tempfile::tempdir().unwrap();
+        let outside = std::env::var("HOME").unwrap() + "/.microclaw-acp-sandbox-probe";
+        let _ = std::fs::remove_file(&outside);
+        let script = format!("echo ok > inside.txt; echo no > {outside}");
+        let mut cmd = sandboxed_agent_command(
+            &Config::test_defaults(),
+            "/bin/sh",
+            &["-c".to_string(), script],
+            ws.path(),
+        )
+        .unwrap();
+        let _ = cmd.current_dir(ws.path()).status().await.unwrap();
+        assert!(ws.path().join("inside.txt").exists());
+        let escaped = std::path::Path::new(&outside).exists();
+        let _ = std::fs::remove_file(&outside);
+        assert!(!escaped, "the sandboxed agent wrote outside its workspace");
     }
 
     #[test]

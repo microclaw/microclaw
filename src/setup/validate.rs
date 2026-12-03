@@ -675,12 +675,9 @@ impl SetupApp {
         for key in [
             subagents_max_concurrent_key(),
             subagents_max_active_per_chat_key(),
-            subagents_run_timeout_secs_key(),
+            subagents_stall_timeout_secs_key(),
             subagents_max_spawn_depth_key(),
-            subagents_max_children_per_run_key(),
             subagents_announce_relay_interval_secs_key(),
-            subagents_max_tokens_per_run_key(),
-            subagents_orchestrate_max_workers_key(),
         ] {
             let raw = self.field_value(key);
             if raw.is_empty() {

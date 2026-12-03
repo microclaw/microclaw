@@ -65,6 +65,32 @@ pub(crate) fn memory_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Memor
     })
 }
 
+/// [`memory_from_row`] for a memory-store row ([`SqlRow`]), same column order
+/// ([`MEMORY_COLUMNS`]).
+pub(crate) fn memory_from_sql_row(row: &SqlRow) -> Result<Memory, MicroClawError> {
+    Ok(Memory {
+        id: row.get(0)?,
+        chat_id: row.get(1)?,
+        content: row.get(2)?,
+        category: row.get(3)?,
+        created_at: row.get(4)?,
+        updated_at: row.get(5)?,
+        embedding_model: row.get(6)?,
+        confidence: row.get(7)?,
+        source: row.get(8)?,
+        last_seen_at: row.get(9)?,
+        is_archived: row.get(10)?,
+        archived_at: row.get(11)?,
+        expires_at: row.get(12)?,
+        sender: row.get(13)?,
+        origin_message_id: row.get(14)?,
+        origin_detail: row.get(15)?,
+        last_recalled_at: row.get(16)?,
+        recall_count: row.get::<Option<i64>>(17)?.unwrap_or(0),
+        sender_name: row.get(18)?,
+    })
+}
+
 /// A single triple in the temporal knowledge graph.
 #[derive(Debug, Clone)]
 pub struct KgTriple {
@@ -128,49 +154,40 @@ impl Database {
     /// Clear memory state for a chat without deleting chat/session/message history.
     /// This removes structured memories and reflector bookkeeping for the chat.
     pub fn clear_chat_memory(&self, chat_id: i64) -> Result<bool, MicroClawError> {
-        let conn = self.lock_conn();
-        let tx = conn.unchecked_transaction()?;
-        let mut affected = 0usize;
-        affected += erase_chat_learning(&tx, chat_id)?;
-        affected += tx.execute(
-            "DELETE FROM memory_reflector_state WHERE chat_id = ?1",
-            params![chat_id],
-        )?;
-        affected += tx.execute(
-            "DELETE FROM memory_reflector_runs WHERE chat_id = ?1",
-            params![chat_id],
-        )?;
-        affected += tx.execute(
-            "DELETE FROM memory_injection_logs WHERE chat_id = ?1",
-            params![chat_id],
-        )?;
-        affected += tx.execute(
-            "DELETE FROM memory_supersede_edges
-             WHERE from_memory_id IN (SELECT id FROM memories WHERE chat_id = ?1)
-                OR to_memory_id IN (SELECT id FROM memories WHERE chat_id = ?1)",
-            params![chat_id],
-        )?;
-        affected += tx.execute("DELETE FROM memories WHERE chat_id = ?1", params![chat_id])?;
-        affected += tx.execute(
-            "DELETE FROM compaction_records WHERE chat_id = ?1",
-            params![chat_id],
-        )?;
-        tx.commit()?;
+        let mut affected = {
+            let conn = self.lock_conn();
+            let tx = conn.unchecked_transaction()?;
+            let n = erase_chat_learning(&tx, chat_id)?;
+            tx.commit()?;
+            n
+        };
+        affected += self.memory(|tx| {
+            let mut n = 0usize;
+            for sql in [
+                "DELETE FROM memory_reflector_state WHERE chat_id = ?1",
+                "DELETE FROM memory_reflector_runs WHERE chat_id = ?1",
+                "DELETE FROM memory_injection_logs WHERE chat_id = ?1",
+                "DELETE FROM memory_supersede_edges
+                 WHERE from_memory_id IN (SELECT id FROM memories WHERE chat_id = ?1)
+                    OR to_memory_id IN (SELECT id FROM memories WHERE chat_id = ?1)",
+                "DELETE FROM memories WHERE chat_id = ?1",
+                "DELETE FROM compaction_records WHERE chat_id = ?1",
+            ] {
+                n += tx.execute(sql, sqlp![chat_id])?;
+            }
+            Ok(n)
+        })?;
         Ok(affected > 0)
     }
 
     pub fn get_reflector_cursor(&self, chat_id: i64) -> Result<Option<String>, MicroClawError> {
-        let conn = self.lock_conn();
-        let result = conn.query_row(
-            "SELECT last_reflected_ts FROM memory_reflector_state WHERE chat_id = ?1",
-            params![chat_id],
-            |row| row.get::<_, String>(0),
-        );
-        match result {
-            Ok(ts) => Ok(Some(ts)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        self.memory(|tx| {
+            query_value(
+                tx,
+                "SELECT last_reflected_ts FROM memory_reflector_state WHERE chat_id = ?1",
+                sqlp![chat_id],
+            )
+        })
     }
 
     pub fn set_reflector_cursor(
@@ -178,17 +195,18 @@ impl Database {
         chat_id: i64,
         last_reflected_ts: &str,
     ) -> Result<(), MicroClawError> {
-        let conn = self.lock_conn();
         let now = chrono::Utc::now().to_rfc3339();
-        conn.execute(
-            "INSERT INTO memory_reflector_state (chat_id, last_reflected_ts, updated_at)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(chat_id) DO UPDATE SET
-                last_reflected_ts = excluded.last_reflected_ts,
-                updated_at = excluded.updated_at",
-            params![chat_id, last_reflected_ts, now],
-        )?;
-        Ok(())
+        self.memory(|tx| {
+            tx.execute(
+                "INSERT INTO memory_reflector_state (chat_id, last_reflected_ts, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(chat_id) DO UPDATE SET
+                    last_reflected_ts = excluded.last_reflected_ts,
+                    updated_at = excluded.updated_at",
+                sqlp![chat_id, last_reflected_ts, now],
+            )
+            .map(|_| ())
+        })
     }
 
     pub fn insert_memory(
@@ -200,18 +218,18 @@ impl Database {
         self.insert_memory_with_metadata(chat_id, content, category, "tool", 0.80)
     }
 
-    pub fn insert_memory_with_metadata(
+    /// The channel and external id of a local chat (recorded on memories so
+    /// a store shared by several installs can tell chats apart).
+    fn chat_origin(
         &self,
         chat_id: Option<i64>,
-        content: &str,
-        category: &str,
-        source: &str,
-        confidence: f64,
-    ) -> Result<i64, MicroClawError> {
+    ) -> Result<(Option<String>, Option<String>), MicroClawError> {
+        let Some(cid) = chat_id else {
+            return Ok((None, None));
+        };
         let conn = self.lock_conn();
-        let now = chrono::Utc::now().to_rfc3339();
-        let (chat_channel, external_chat_id) = if let Some(cid) = chat_id {
-            conn.query_row(
+        Ok(conn
+            .query_row(
                 "SELECT channel, external_chat_id FROM chats WHERE chat_id = ?1",
                 params![cid],
                 |row| {
@@ -222,28 +240,52 @@ impl Database {
                 },
             )
             .optional()?
-            .unwrap_or((None, None))
-        } else {
-            (None, None)
-        };
-        conn.execute(
-            "INSERT INTO memories (
-                chat_id, content, category, created_at, updated_at, embedding_model,
-                confidence, source, last_seen_at, is_archived, archived_at,
-                chat_channel, external_chat_id
-            ) VALUES (?1, ?2, ?3, ?4, ?4, NULL, ?5, ?6, ?4, 0, NULL, ?7, ?8)",
-            params![
-                chat_id,
-                content,
-                category,
-                now,
-                confidence.clamp(0.0, 1.0),
-                source,
-                chat_channel,
-                external_chat_id
-            ],
-        )?;
-        Ok(conn.last_insert_rowid())
+            .unwrap_or((None, None)))
+    }
+
+    pub fn insert_memory_with_metadata(
+        &self,
+        chat_id: Option<i64>,
+        content: &str,
+        category: &str,
+        source: &str,
+        confidence: f64,
+    ) -> Result<i64, MicroClawError> {
+        let (chat_channel, external_chat_id) = self.chat_origin(chat_id)?;
+        let now = chrono::Utc::now().to_rfc3339();
+        self.memory(|tx| {
+            tx.insert_id(
+                "INSERT INTO memories (
+                    chat_id, content, category, created_at, updated_at, embedding_model,
+                    confidence, source, last_seen_at, is_archived, archived_at,
+                    chat_channel, external_chat_id
+                ) VALUES (?1, ?2, ?3, ?4, ?4, NULL, ?5, ?6, ?4, 0, NULL, ?7, ?8)
+                RETURNING id",
+                sqlp![
+                    chat_id,
+                    content,
+                    category,
+                    now.as_str(),
+                    confidence.clamp(0.0, 1.0),
+                    source,
+                    chat_channel,
+                    external_chat_id
+                ],
+            )
+        })
+    }
+
+    fn query_memories(
+        &self,
+        sql: &str,
+        params: &[SqlValue],
+    ) -> Result<Vec<Memory>, MicroClawError> {
+        self.memory(|tx| {
+            tx.query(sql, params)?
+                .iter()
+                .map(memory_from_sql_row)
+                .collect()
+        })
     }
 
     pub fn get_memories_for_context(
@@ -251,42 +293,36 @@ impl Database {
         chat_id: i64,
         limit: usize,
     ) -> Result<Vec<Memory>, MicroClawError> {
-        let conn = self.lock_conn();
         let now = chrono::Utc::now().to_rfc3339();
-        let mut stmt = conn.prepare(
-            "SELECT id, chat_id, content, category, created_at, updated_at, embedding_model,
-                    confidence, source, last_seen_at, is_archived, archived_at, expires_at,
-                    sender, origin_message_id, origin_detail, last_recalled_at, recall_count, sender_name
-             FROM memories
-             WHERE (chat_id = ?1 OR chat_id IS NULL)
-               AND is_archived = 0
-               AND confidence >= 0.45
-               AND (expires_at IS NULL OR expires_at > ?3)
-             ORDER BY updated_at DESC
-             LIMIT ?2",
-        )?;
-        let memories = stmt
-            .query_map(params![chat_id, limit as i64, now], memory_from_row)?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(memories)
+        self.query_memories(
+            &format!(
+                "SELECT {MEMORY_COLUMNS}
+                 FROM memories
+                 WHERE (chat_id = ?1 OR chat_id IS NULL)
+                   AND is_archived = 0
+                   AND confidence >= 0.45
+                   AND (expires_at IS NULL OR expires_at > ?3)
+                 ORDER BY updated_at DESC
+                 LIMIT ?2"
+            ),
+            sqlp![chat_id, limit, now],
+        )
     }
 
     pub fn get_all_memories_for_chat(
         &self,
         chat_id: Option<i64>,
     ) -> Result<Vec<Memory>, MicroClawError> {
-        let conn = self.lock_conn();
-        let mut stmt = conn.prepare(
-            "SELECT id, chat_id, content, category, created_at, updated_at, embedding_model,
-                    confidence, source, last_seen_at, is_archived, archived_at, expires_at,
-                    sender, origin_message_id, origin_detail, last_recalled_at, recall_count, sender_name
-             FROM memories
-             WHERE (chat_id = ?1 OR (?1 IS NULL AND chat_id IS NULL))",
-        )?;
-        let memories = stmt
-            .query_map(params![chat_id], memory_from_row)?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(memories)
+        match chat_id {
+            Some(cid) => self.query_memories(
+                &format!("SELECT {MEMORY_COLUMNS} FROM memories WHERE chat_id = ?1"),
+                sqlp![cid],
+            ),
+            None => self.query_memories(
+                &format!("SELECT {MEMORY_COLUMNS} FROM memories WHERE chat_id IS NULL"),
+                &[],
+            ),
+        }
     }
 
     /// Keyword search in memories visible to chat_id (own + global).
@@ -307,17 +343,14 @@ impl Database {
         include_archived: bool,
         broad_recall: bool,
     ) -> Result<Vec<Memory>, MicroClawError> {
-        let conn = self.lock_conn();
         let pattern = format!("%{}%", query.to_lowercase());
         let now = chrono::Utc::now().to_rfc3339();
-        let mut sql = String::from(
-            "SELECT id, chat_id, content, category, created_at, updated_at, embedding_model,
-                    confidence, source, last_seen_at, is_archived, archived_at, expires_at,
-                    sender, origin_message_id, origin_detail, last_recalled_at, recall_count, sender_name
+        let mut sql = format!(
+            "SELECT {MEMORY_COLUMNS}
              FROM memories
              WHERE (chat_id = ?1 OR chat_id IS NULL)
                AND LOWER(content) LIKE ?2
-               AND (expires_at IS NULL OR expires_at > ?4)",
+               AND (expires_at IS NULL OR expires_at > ?4)"
         );
         if !include_archived {
             sql.push_str(" AND is_archived = 0");
@@ -326,21 +359,19 @@ impl Database {
             sql.push_str(" AND confidence >= 0.45");
         }
         sql.push_str(" ORDER BY confidence DESC, updated_at DESC LIMIT ?3");
-        let mut stmt = conn.prepare(&sql)?;
-        let memories = stmt
-            .query_map(
-                params![chat_id, pattern, limit as i64, now],
-                memory_from_row,
-            )?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(memories)
+        self.query_memories(&sql, sqlp![chat_id, pattern, limit, now])
     }
 
-    /// Delete a memory row by id. Returns true if a row was deleted.
+    /// Delete a memory row by id (the user's explicit forget). Returns true
+    /// if a row was deleted.
     pub fn delete_memory(&self, id: i64) -> Result<bool, MicroClawError> {
-        let conn = self.lock_conn();
-        let rows = conn.execute("DELETE FROM memories WHERE id = ?1", params![id])?;
-        Ok(rows > 0)
+        self.memory(|tx| {
+            tx.execute(
+                "DELETE FROM memory_supersede_edges WHERE from_memory_id = ?1 OR to_memory_id = ?1",
+                sqlp![id],
+            )?;
+            Ok(tx.execute("DELETE FROM memories WHERE id = ?1", sqlp![id])? > 0)
+        })
     }
 
     /// Set or clear the `expires_at` of a memory. Pass `None` to clear.
@@ -349,24 +380,26 @@ impl Database {
         id: i64,
         expires_at: Option<&str>,
     ) -> Result<bool, MicroClawError> {
-        let conn = self.lock_conn();
-        let rows = conn.execute(
-            "UPDATE memories SET expires_at = ?1 WHERE id = ?2",
-            params![expires_at, id],
-        )?;
-        Ok(rows > 0)
+        self.memory(|tx| {
+            Ok(tx.execute(
+                "UPDATE memories SET expires_at = ?1 WHERE id = ?2",
+                sqlp![expires_at, id],
+            )? > 0)
+        })
     }
 
-    /// Hard-delete memories whose `expires_at` is at or before `now`.
-    /// Returns the number of rows deleted. Called from the reflector on its
+    /// Archive memories whose `expires_at` is at or before `now` (they stay
+    /// findable with `include_archived`; nothing is deleted automatically).
+    /// Returns the number of rows archived. Called from the reflector on its
     /// scheduled tick.
     pub fn prune_expired_memories(&self, now: &str) -> Result<usize, MicroClawError> {
-        let conn = self.lock_conn();
-        let n = conn.execute(
-            "DELETE FROM memories WHERE expires_at IS NOT NULL AND expires_at <= ?1",
-            params![now],
-        )?;
-        Ok(n)
+        self.memory(|tx| {
+            tx.execute(
+                "UPDATE memories SET is_archived = 1, archived_at = ?1, updated_at = ?1
+                 WHERE is_archived = 0 AND expires_at IS NOT NULL AND expires_at <= ?1",
+                sqlp![now],
+            )
+        })
     }
 
     /// Update content and category of an existing memory. Returns true if found.
@@ -376,21 +409,21 @@ impl Database {
         content: &str,
         category: &str,
     ) -> Result<bool, MicroClawError> {
-        let conn = self.lock_conn();
         let now = chrono::Utc::now().to_rfc3339();
-        let rows = conn.execute(
-            "UPDATE memories
-             SET content = ?1,
-                 category = ?2,
-                 updated_at = ?3,
-                 embedding_model = NULL,
-                 last_seen_at = ?3,
-                 is_archived = 0,
-                 archived_at = NULL
-             WHERE id = ?4",
-            params![content, category, now, id],
-        )?;
-        Ok(rows > 0)
+        self.memory(|tx| {
+            Ok(tx.execute(
+                "UPDATE memories
+                 SET content = ?1,
+                     category = ?2,
+                     updated_at = ?3,
+                     embedding_model = NULL,
+                     last_seen_at = ?3,
+                     is_archived = 0,
+                     archived_at = NULL
+                 WHERE id = ?4",
+                sqlp![content, category, now, id],
+            )? > 0)
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -402,30 +435,30 @@ impl Database {
         confidence: f64,
         source: &str,
     ) -> Result<bool, MicroClawError> {
-        let conn = self.lock_conn();
         let now = chrono::Utc::now().to_rfc3339();
-        let rows = conn.execute(
-            "UPDATE memories
-             SET content = ?1,
-                 category = ?2,
-                 updated_at = ?3,
-                 embedding_model = NULL,
-                 confidence = ?4,
-                 source = ?5,
-                 last_seen_at = ?3,
-                 is_archived = 0,
-                 archived_at = NULL
-             WHERE id = ?6",
-            params![
-                content,
-                category,
-                now,
-                confidence.clamp(0.0, 1.0),
-                source,
-                id
-            ],
-        )?;
-        Ok(rows > 0)
+        self.memory(|tx| {
+            Ok(tx.execute(
+                "UPDATE memories
+                 SET content = ?1,
+                     category = ?2,
+                     updated_at = ?3,
+                     embedding_model = NULL,
+                     confidence = ?4,
+                     source = ?5,
+                     last_seen_at = ?3,
+                     is_archived = 0,
+                     archived_at = NULL
+                 WHERE id = ?6",
+                sqlp![
+                    content,
+                    category,
+                    now,
+                    confidence.clamp(0.0, 1.0),
+                    source,
+                    id
+                ],
+            )? > 0)
+        })
     }
 
     pub fn update_memory_embedding_model(
@@ -433,12 +466,12 @@ impl Database {
         id: i64,
         model: &str,
     ) -> Result<bool, MicroClawError> {
-        let conn = self.lock_conn();
-        let rows = conn.execute(
-            "UPDATE memories SET embedding_model = ?1 WHERE id = ?2",
-            params![model, id],
-        )?;
-        Ok(rows > 0)
+        self.memory(|tx| {
+            Ok(tx.execute(
+                "UPDATE memories SET embedding_model = ?1 WHERE id = ?2",
+                sqlp![model, id],
+            )? > 0)
+        })
     }
 
     pub fn get_memories_without_embedding(
@@ -446,36 +479,49 @@ impl Database {
         chat_id: Option<i64>,
         limit: usize,
     ) -> Result<Vec<Memory>, MicroClawError> {
-        let conn = self.lock_conn();
-        let mut query = String::from(
-            "SELECT id, chat_id, content, category, created_at, updated_at, embedding_model
-             , confidence, source, last_seen_at, is_archived, archived_at, expires_at,
-                    sender, origin_message_id, origin_detail, last_recalled_at, recall_count, sender_name
+        let mut query = format!(
+            "SELECT {MEMORY_COLUMNS}
              FROM memories
              WHERE embedding_model IS NULL
-               AND is_archived = 0",
+               AND is_archived = 0"
         );
         if chat_id.is_some() {
             query.push_str(" AND chat_id = ?1");
         }
         query.push_str(" ORDER BY updated_at DESC LIMIT ");
         query.push_str(&limit.to_string());
-
-        let mut stmt = conn.prepare(&query)?;
-        let mapper = |row: &rusqlite::Row<'_>| memory_from_row(row);
-
-        let rows = if let Some(cid) = chat_id {
-            stmt.query_map(params![cid], mapper)?
-        } else {
-            stmt.query_map([], mapper)?
-        };
-        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        match chat_id {
+            Some(cid) => self.query_memories(&query, sqlp![cid]),
+            None => self.query_memories(&query, &[]),
+        }
     }
 
+    /// Get the vector index ready for `dimension`-sized embeddings. A
+    /// dimension change drops the old vectors and marks every memory for
+    /// re-embedding.
     #[cfg(feature = "sqlite-vec")]
     pub fn prepare_vector_index(&self, dimension: usize) -> Result<(), MicroClawError> {
-        let conn = self.lock_conn();
         let dimension = dimension.max(1);
+        if self.memory_is_postgres() {
+            return self.memory(|tx| {
+                let current: Option<String> = query_value(
+                    tx,
+                    "SELECT value FROM memory_store_meta WHERE key = 'embedding_dim'",
+                    &[],
+                )?;
+                if current.is_some_and(|d| d != dimension.to_string()) {
+                    tx.execute("DELETE FROM memory_embeddings", &[])?;
+                    tx.execute("UPDATE memories SET embedding_model = NULL", &[])?;
+                }
+                tx.execute(
+                    "INSERT INTO memory_store_meta (key, value) VALUES ('embedding_dim', ?1)
+                     ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                    sqlp![dimension.to_string()],
+                )?;
+                Ok(())
+            });
+        }
+        let conn = self.lock_conn();
         conn.execute(
             "CREATE TABLE IF NOT EXISTS db_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
             [],
@@ -517,8 +563,19 @@ impl Database {
         memory_id: i64,
         embedding: &[f32],
     ) -> Result<(), MicroClawError> {
-        let conn = self.lock_conn();
         let vector_json = serde_json::to_string(embedding)?;
+        if self.memory_is_postgres() {
+            return self.memory(|tx| {
+                tx.execute(
+                    "INSERT INTO memory_embeddings (memory_id, embedding)
+                     VALUES (?1, CAST(CAST(?2 AS TEXT) AS vector))
+                     ON CONFLICT (memory_id) DO UPDATE SET embedding = excluded.embedding",
+                    sqlp![memory_id, vector_json],
+                )
+                .map(|_| ())
+            });
+        }
+        let conn = self.lock_conn();
         conn.execute(
             "INSERT OR REPLACE INTO memories_vec(rowid, embedding) VALUES(?1, vec_f32(?2))",
             params![memory_id, vector_json],
@@ -527,13 +584,15 @@ impl Database {
     }
 
     pub fn get_all_active_memories(&self) -> Result<Vec<(i64, String)>, MicroClawError> {
-        let conn = self.lock_conn();
-        let mut stmt =
-            conn.prepare("SELECT id, content FROM memories WHERE is_archived = 0 ORDER BY id")?;
-        let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-        })?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        self.memory(|tx| {
+            tx.query(
+                "SELECT id, content FROM memories WHERE is_archived = 0 ORDER BY id",
+                &[],
+            )?
+            .iter()
+            .map(|row| Ok((row.get(0)?, row.get(1)?)))
+            .collect()
+        })
     }
 
     #[cfg(feature = "sqlite-vec")]
@@ -543,8 +602,24 @@ impl Database {
         query_vec: &[f32],
         k: usize,
     ) -> Result<Vec<(i64, f32)>, MicroClawError> {
-        let conn = self.lock_conn();
         let vector_json = serde_json::to_string(query_vec)?;
+        if self.memory_is_postgres() {
+            return self.memory(|tx| {
+                tx.query(
+                    "SELECT m.id, e.embedding <=> CAST(CAST(?1 AS TEXT) AS vector) AS distance
+                     FROM memory_embeddings e
+                     JOIN memories m ON m.id = e.memory_id
+                     WHERE (m.chat_id = ?3 OR m.chat_id IS NULL)
+                     ORDER BY distance ASC
+                     LIMIT ?2",
+                    sqlp![vector_json, k, chat_id],
+                )?
+                .iter()
+                .map(|row| Ok((row.get(0)?, row.get::<f64>(1)? as f32)))
+                .collect()
+            });
+        }
+        let conn = self.lock_conn();
         let mut stmt = conn.prepare(
             "SELECT m.id, v.distance
              FROM (
@@ -564,20 +639,13 @@ impl Database {
 
     /// Get a single memory by id.
     pub fn get_memory_by_id(&self, id: i64) -> Result<Option<Memory>, MicroClawError> {
-        let conn = self.lock_conn();
-        let result = conn.query_row(
-            "SELECT id, chat_id, content, category, created_at, updated_at, embedding_model,
-                    confidence, source, last_seen_at, is_archived, archived_at, expires_at,
-                    sender, origin_message_id, origin_detail, last_recalled_at, recall_count, sender_name
-             FROM memories WHERE id = ?1",
-            params![id],
-            memory_from_row,
-        );
-        match result {
-            Ok(m) => Ok(Some(m)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        Ok(self
+            .query_memories(
+                &format!("SELECT {MEMORY_COLUMNS} FROM memories WHERE id = ?1"),
+                sqlp![id],
+            )?
+            .into_iter()
+            .next())
     }
 
     pub fn touch_memory_last_seen(
@@ -585,50 +653,51 @@ impl Database {
         id: i64,
         confidence_floor: Option<f64>,
     ) -> Result<bool, MicroClawError> {
-        let conn = self.lock_conn();
         let now = chrono::Utc::now().to_rfc3339();
-        let rows = if let Some(floor) = confidence_floor {
-            conn.execute(
-                "UPDATE memories
-                 SET last_seen_at = ?1,
-                     confidence = MAX(confidence, ?2)
-                 WHERE id = ?3",
-                params![now, floor.clamp(0.0, 1.0), id],
-            )?
-        } else {
-            conn.execute(
-                "UPDATE memories SET last_seen_at = ?1 WHERE id = ?2",
-                params![now, id],
-            )?
-        };
-        Ok(rows > 0)
+        self.memory(|tx| {
+            let rows = if let Some(floor) = confidence_floor {
+                tx.execute(
+                    "UPDATE memories
+                     SET last_seen_at = ?1,
+                         confidence = CASE WHEN confidence < ?2 THEN ?2 ELSE confidence END
+                     WHERE id = ?3",
+                    sqlp![now, floor.clamp(0.0, 1.0), id],
+                )?
+            } else {
+                tx.execute(
+                    "UPDATE memories SET last_seen_at = ?1 WHERE id = ?2",
+                    sqlp![now, id],
+                )?
+            };
+            Ok(rows > 0)
+        })
     }
 
     pub fn archive_memory(&self, id: i64) -> Result<bool, MicroClawError> {
-        let conn = self.lock_conn();
         let now = chrono::Utc::now().to_rfc3339();
-        let rows = conn.execute(
-            "UPDATE memories
-             SET is_archived = 1, archived_at = ?1, updated_at = ?1
-             WHERE id = ?2",
-            params![now, id],
-        )?;
-        Ok(rows > 0)
+        self.memory(|tx| {
+            Ok(tx.execute(
+                "UPDATE memories
+                 SET is_archived = 1, archived_at = ?1, updated_at = ?1
+                 WHERE id = ?2",
+                sqlp![now, id],
+            )? > 0)
+        })
     }
 
     pub fn archive_stale_memories(&self, stale_days: i64) -> Result<usize, MicroClawError> {
-        let conn = self.lock_conn();
         let cutoff = (chrono::Utc::now() - chrono::Duration::days(stale_days.max(1))).to_rfc3339();
         let now = chrono::Utc::now().to_rfc3339();
-        let rows = conn.execute(
-            "UPDATE memories
-             SET is_archived = 1, archived_at = ?1, updated_at = ?1
-             WHERE is_archived = 0
-               AND confidence < 0.35
-               AND COALESCE(last_seen_at, updated_at, created_at) < ?2",
-            params![now, cutoff],
-        )?;
-        Ok(rows)
+        self.memory(|tx| {
+            tx.execute(
+                "UPDATE memories
+                 SET is_archived = 1, archived_at = ?1, updated_at = ?1
+                 WHERE is_archived = 0
+                   AND confidence < 0.35
+                   AND COALESCE(last_seen_at, updated_at, created_at) < ?2",
+                sqlp![now, cutoff],
+            )
+        })
     }
 
     /// Archive the lowest-confidence, least-recently-seen memories for a chat
@@ -639,51 +708,40 @@ impl Database {
         chat_id: Option<i64>,
         max_entries: usize,
     ) -> Result<usize, MicroClawError> {
-        let conn = self.lock_conn();
-        let count: usize = if let Some(cid) = chat_id {
-            conn.query_row(
-                "SELECT COUNT(*) FROM memories WHERE is_archived = 0 AND chat_id = ?1",
-                params![cid],
-                |row| row.get(0),
-            )?
-        } else {
-            conn.query_row(
-                "SELECT COUNT(*) FROM memories WHERE is_archived = 0 AND chat_id IS NULL",
-                [],
-                |row| row.get(0),
-            )?
-        };
-        if count <= max_entries {
-            return Ok(0);
-        }
-        let excess = count - max_entries;
         let now = chrono::Utc::now().to_rfc3339();
-        let rows = if let Some(cid) = chat_id {
-            conn.execute(
-                "UPDATE memories SET is_archived = 1, archived_at = ?1, updated_at = ?1
-                 WHERE is_archived = 0 AND chat_id = ?2
-                   AND id IN (
-                     SELECT id FROM memories
-                     WHERE is_archived = 0 AND chat_id = ?2
-                     ORDER BY confidence ASC, COALESCE(last_seen_at, updated_at, created_at) ASC
-                     LIMIT ?3
-                   )",
-                params![now, cid, excess],
+        self.memory(|tx| {
+            let chat_filter = if chat_id.is_some() {
+                "chat_id = ?2"
+            } else {
+                "chat_id IS NULL AND CAST(?2 AS BIGINT) IS NULL"
+            };
+            let count: usize = query_value(
+                tx,
+                &format!(
+                    "SELECT COUNT(*) FROM memories WHERE is_archived = 0 AND {}",
+                    chat_filter.replace("?2", "?1")
+                ),
+                sqlp![chat_id],
             )?
-        } else {
-            conn.execute(
-                "UPDATE memories SET is_archived = 1, archived_at = ?1, updated_at = ?1
-                 WHERE is_archived = 0 AND chat_id IS NULL
-                   AND id IN (
-                     SELECT id FROM memories
-                     WHERE is_archived = 0 AND chat_id IS NULL
-                     ORDER BY confidence ASC, COALESCE(last_seen_at, updated_at, created_at) ASC
-                     LIMIT ?2
-                   )",
-                params![now, excess],
-            )?
-        };
-        Ok(rows)
+            .unwrap_or(0);
+            if count <= max_entries {
+                return Ok(0);
+            }
+            let excess = count - max_entries;
+            tx.execute(
+                &format!(
+                    "UPDATE memories SET is_archived = 1, archived_at = ?1, updated_at = ?1
+                     WHERE is_archived = 0 AND {chat_filter}
+                       AND id IN (
+                         SELECT id FROM memories
+                         WHERE is_archived = 0 AND {chat_filter}
+                         ORDER BY confidence ASC, COALESCE(last_seen_at, updated_at, created_at) ASC
+                         LIMIT ?3
+                       )"
+                ),
+                sqlp![now, chat_id, excess],
+            )
+        })
     }
 
     pub fn supersede_memory(
@@ -695,67 +753,52 @@ impl Database {
         confidence: f64,
         reason: Option<&str>,
     ) -> Result<i64, MicroClawError> {
-        let conn = self.lock_conn();
-        let tx = conn.unchecked_transaction()?;
-        // The replacement keeps the chat and the owner of the memory it
-        // replaces: a correction never moves a fact to another member.
-        type Origin = (
-            Option<i64>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        );
-        let (chat_id, chat_channel, external_chat_id, sender, sender_name): Origin = tx.query_row(
-            "SELECT chat_id, chat_channel, external_chat_id, sender, sender_name
-             FROM memories WHERE id = ?1",
-            params![from_memory_id],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                ))
-            },
-        )?;
-
         let now = chrono::Utc::now().to_rfc3339();
-        tx.execute(
-            "INSERT INTO memories (
-                chat_id, content, category, created_at, updated_at, embedding_model,
-                confidence, source, last_seen_at, is_archived, archived_at, chat_channel, external_chat_id,
-                sender, sender_name
-            ) VALUES (?1, ?2, ?3, ?4, ?4, NULL, ?5, ?6, ?4, 0, NULL, ?7, ?8, ?9, ?10)",
-            params![
-                chat_id,
-                new_content,
-                category,
-                now,
-                confidence.clamp(0.0, 1.0),
-                source,
-                chat_channel,
-                external_chat_id,
-                sender,
-                sender_name
-            ],
-        )?;
-        let to_memory_id = tx.last_insert_rowid();
-
-        tx.execute(
-            "UPDATE memories
-             SET is_archived = 1, archived_at = ?1, updated_at = ?1
-             WHERE id = ?2",
-            params![now, from_memory_id],
-        )?;
-        tx.execute(
-            "INSERT INTO memory_supersede_edges(from_memory_id, to_memory_id, reason, created_at)
-             VALUES(?1, ?2, ?3, ?4)",
-            params![from_memory_id, to_memory_id, reason, now],
-        )?;
-        tx.commit()?;
-        Ok(to_memory_id)
+        self.memory(|tx| {
+            // The replacement keeps the chat and the owner of the memory it
+            // replaces: a correction never moves a fact to another member.
+            let origin = tx
+                .query_opt(
+                    "SELECT chat_id, chat_channel, external_chat_id, sender, sender_name
+                     FROM memories WHERE id = ?1",
+                    sqlp![from_memory_id],
+                )?
+                .ok_or_else(|| {
+                    MicroClawError::ToolExecution(format!("memory #{from_memory_id} not found"))
+                })?;
+            let to_memory_id = tx.insert_id(
+                "INSERT INTO memories (
+                    chat_id, content, category, created_at, updated_at, embedding_model,
+                    confidence, source, last_seen_at, is_archived, archived_at, chat_channel, external_chat_id,
+                    sender, sender_name
+                ) VALUES (?1, ?2, ?3, ?4, ?4, NULL, ?5, ?6, ?4, 0, NULL, ?7, ?8, ?9, ?10)
+                RETURNING id",
+                &[
+                    origin.0[0].clone(),
+                    new_content.into(),
+                    category.into(),
+                    now.as_str().into(),
+                    confidence.clamp(0.0, 1.0).into(),
+                    source.into(),
+                    origin.0[1].clone(),
+                    origin.0[2].clone(),
+                    origin.0[3].clone(),
+                    origin.0[4].clone(),
+                ],
+            )?;
+            tx.execute(
+                "UPDATE memories
+                 SET is_archived = 1, archived_at = ?1, updated_at = ?1
+                 WHERE id = ?2",
+                sqlp![now.as_str(), from_memory_id],
+            )?;
+            tx.execute(
+                "INSERT INTO memory_supersede_edges(from_memory_id, to_memory_id, reason, created_at)
+                 VALUES(?1, ?2, ?3, ?4)",
+                sqlp![from_memory_id, to_memory_id, reason, now.as_str()],
+            )?;
+            Ok(to_memory_id)
+        })
     }
 
     // ── Knowledge Graph operations ──
@@ -773,34 +816,44 @@ impl Database {
         source: &str,
         source_memory_id: Option<i64>,
     ) -> Result<i64, MicroClawError> {
-        let conn = self.lock_conn();
         let now = chrono::Utc::now().to_rfc3339();
-        conn.execute(
-            "INSERT INTO knowledge_graph (subject, predicate, object, chat_id, valid_from, valid_to, confidence, source, source_memory_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, ?9)",
-            params![
-                subject,
-                predicate,
-                object,
-                chat_id,
-                valid_from,
-                confidence.clamp(0.0, 1.0),
-                source,
-                source_memory_id,
-                now
-            ],
-        )?;
-        Ok(conn.last_insert_rowid())
+        self.memory(|tx| {
+            tx.insert_id(
+                "INSERT INTO knowledge_graph (subject, predicate, object, chat_id, valid_from, valid_to, confidence, source, source_memory_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, ?9)
+                 RETURNING id",
+                sqlp![
+                    subject,
+                    predicate,
+                    object,
+                    chat_id,
+                    valid_from,
+                    confidence.clamp(0.0, 1.0),
+                    source,
+                    source_memory_id,
+                    now
+                ],
+            )
+        })
     }
 
     /// Invalidate a triple by setting its valid_to timestamp.
     pub fn kg_invalidate_triple(&self, id: i64, valid_to: &str) -> Result<bool, MicroClawError> {
-        let conn = self.lock_conn();
-        let rows = conn.execute(
-            "UPDATE knowledge_graph SET valid_to = ?1 WHERE id = ?2 AND valid_to IS NULL",
-            params![valid_to, id],
-        )?;
-        Ok(rows > 0)
+        self.memory(|tx| {
+            Ok(tx.execute(
+                "UPDATE knowledge_graph SET valid_to = ?1 WHERE id = ?2 AND valid_to IS NULL",
+                sqlp![valid_to, id],
+            )? > 0)
+        })
+    }
+
+    fn kg_query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<KgTriple>, MicroClawError> {
+        self.memory(|tx| {
+            tx.query(sql, params)?
+                .iter()
+                .map(kg_triple_from_row)
+                .collect()
+        })
     }
 
     /// Query triples by subject, optionally filtered by a point-in-time (as_of).
@@ -810,49 +863,31 @@ impl Database {
         chat_id: Option<i64>,
         as_of: Option<&str>,
     ) -> Result<Vec<KgTriple>, MicroClawError> {
-        let conn = self.lock_conn();
-        let map_row = |row: &rusqlite::Row| -> rusqlite::Result<KgTriple> {
-            Ok(KgTriple {
-                id: row.get(0)?,
-                subject: row.get(1)?,
-                predicate: row.get(2)?,
-                object: row.get(3)?,
-                chat_id: row.get(4)?,
-                valid_from: row.get(5)?,
-                valid_to: row.get(6)?,
-                confidence: row.get(7)?,
-                source: row.get(8)?,
-                source_memory_id: row.get(9)?,
-                created_at: row.get(10)?,
-            })
-        };
         if let Some(ts) = as_of {
-            let mut stmt = conn.prepare(
-                "SELECT id, subject, predicate, object, chat_id, valid_from, valid_to, confidence, source, source_memory_id, created_at
-                 FROM knowledge_graph
-                 WHERE LOWER(subject) = LOWER(?1)
-                   AND (?2 IS NULL OR chat_id = ?2 OR chat_id IS NULL)
-                   AND valid_from <= ?3
-                   AND (valid_to IS NULL OR valid_to > ?3)
-                 ORDER BY valid_from DESC",
-            )?;
-            let rows = stmt
-                .query_map(params![subject, chat_id, ts], map_row)?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
+            self.kg_query(
+                &format!(
+                    "SELECT {KG_COLUMNS}
+                     FROM knowledge_graph
+                     WHERE LOWER(subject) = LOWER(?1)
+                       AND (CAST(?2 AS BIGINT) IS NULL OR chat_id = ?2 OR chat_id IS NULL)
+                       AND valid_from <= ?3
+                       AND (valid_to IS NULL OR valid_to > ?3)
+                     ORDER BY valid_from DESC"
+                ),
+                sqlp![subject, chat_id, ts],
+            )
         } else {
-            let mut stmt = conn.prepare(
-                "SELECT id, subject, predicate, object, chat_id, valid_from, valid_to, confidence, source, source_memory_id, created_at
-                 FROM knowledge_graph
-                 WHERE LOWER(subject) = LOWER(?1)
-                   AND (?2 IS NULL OR chat_id = ?2 OR chat_id IS NULL)
-                   AND valid_to IS NULL
-                 ORDER BY valid_from DESC",
-            )?;
-            let rows = stmt
-                .query_map(params![subject, chat_id], map_row)?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
+            self.kg_query(
+                &format!(
+                    "SELECT {KG_COLUMNS}
+                     FROM knowledge_graph
+                     WHERE LOWER(subject) = LOWER(?1)
+                       AND (CAST(?2 AS BIGINT) IS NULL OR chat_id = ?2 OR chat_id IS NULL)
+                       AND valid_to IS NULL
+                     ORDER BY valid_from DESC"
+                ),
+                sqlp![subject, chat_id],
+            )
         }
     }
 
@@ -862,33 +897,17 @@ impl Database {
         object: &str,
         chat_id: Option<i64>,
     ) -> Result<Vec<KgTriple>, MicroClawError> {
-        let conn = self.lock_conn();
-        let mut stmt = conn.prepare(
-            "SELECT id, subject, predicate, object, chat_id, valid_from, valid_to, confidence, source, source_memory_id, created_at
-             FROM knowledge_graph
-             WHERE LOWER(object) = LOWER(?1)
-               AND (?2 IS NULL OR chat_id = ?2 OR chat_id IS NULL)
-               AND valid_to IS NULL
-             ORDER BY valid_from DESC",
-        )?;
-        let rows = stmt
-            .query_map(params![object, chat_id], |row| {
-                Ok(KgTriple {
-                    id: row.get(0)?,
-                    subject: row.get(1)?,
-                    predicate: row.get(2)?,
-                    object: row.get(3)?,
-                    chat_id: row.get(4)?,
-                    valid_from: row.get(5)?,
-                    valid_to: row.get(6)?,
-                    confidence: row.get(7)?,
-                    source: row.get(8)?,
-                    source_memory_id: row.get(9)?,
-                    created_at: row.get(10)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
+        self.kg_query(
+            &format!(
+                "SELECT {KG_COLUMNS}
+                 FROM knowledge_graph
+                 WHERE LOWER(object) = LOWER(?1)
+                   AND (CAST(?2 AS BIGINT) IS NULL OR chat_id = ?2 OR chat_id IS NULL)
+                   AND valid_to IS NULL
+                 ORDER BY valid_from DESC"
+            ),
+            sqlp![object, chat_id],
+        )
     }
 
     /// Distinct active entities (subjects and objects) for a chat, used to find
@@ -898,24 +917,23 @@ impl Database {
         chat_id: Option<i64>,
         limit: usize,
     ) -> Result<Vec<String>, MicroClawError> {
-        let conn = self.lock_conn();
-        let mut stmt = conn.prepare(
-            "SELECT entity FROM (
-                 SELECT subject AS entity FROM knowledge_graph
-                 WHERE (?1 IS NULL OR chat_id = ?1 OR chat_id IS NULL) AND valid_to IS NULL
-                 UNION
-                 SELECT object AS entity FROM knowledge_graph
-                 WHERE (?1 IS NULL OR chat_id = ?1 OR chat_id IS NULL) AND valid_to IS NULL
-             )
-             ORDER BY LENGTH(entity) DESC
-             LIMIT ?2",
-        )?;
-        let rows = stmt
-            .query_map(params![chat_id, limit as i64], |row| {
-                row.get::<_, String>(0)
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
+        self.memory(|tx| {
+            tx.query(
+                "SELECT entity FROM (
+                     SELECT subject AS entity FROM knowledge_graph
+                     WHERE (CAST(?1 AS BIGINT) IS NULL OR chat_id = ?1 OR chat_id IS NULL) AND valid_to IS NULL
+                     UNION
+                     SELECT object AS entity FROM knowledge_graph
+                     WHERE (CAST(?1 AS BIGINT) IS NULL OR chat_id = ?1 OR chat_id IS NULL) AND valid_to IS NULL
+                 ) entities
+                 ORDER BY LENGTH(entity) DESC
+                 LIMIT ?2",
+                sqlp![chat_id, limit],
+            )?
+            .iter()
+            .map(|row| row.get(0))
+            .collect()
+        })
     }
 
     /// Bounded breadth-first expansion of the knowledge graph from `seed`
@@ -937,83 +955,70 @@ impl Database {
         }
         const FRONTIER_CAP: usize = 32;
         const PER_NODE_LIMIT: i64 = 8;
-        let conn = self.lock_conn();
-        let mut stmt = conn.prepare(
-            "SELECT id, subject, predicate, object, chat_id, valid_from, valid_to, confidence, source, source_memory_id, created_at
+        let sql = format!(
+            "SELECT {KG_COLUMNS}
              FROM knowledge_graph
              WHERE (LOWER(subject) = LOWER(?1) OR LOWER(object) = LOWER(?1))
-               AND (?2 IS NULL OR chat_id = ?2 OR chat_id IS NULL)
+               AND (CAST(?2 AS BIGINT) IS NULL OR chat_id = ?2 OR chat_id IS NULL)
                AND valid_to IS NULL
              ORDER BY confidence DESC
-             LIMIT ?3",
-        )?;
-        let map_row = |row: &rusqlite::Row| -> rusqlite::Result<KgTriple> {
-            Ok(KgTriple {
-                id: row.get(0)?,
-                subject: row.get(1)?,
-                predicate: row.get(2)?,
-                object: row.get(3)?,
-                chat_id: row.get(4)?,
-                valid_from: row.get(5)?,
-                valid_to: row.get(6)?,
-                confidence: row.get(7)?,
-                source: row.get(8)?,
-                source_memory_id: row.get(9)?,
-                created_at: row.get(10)?,
-            })
-        };
-
-        let mut visited_entities: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
-        let mut seen_triples: std::collections::HashSet<i64> = std::collections::HashSet::new();
-        let mut frontier: Vec<String> = Vec::new();
-        for s in seeds {
-            let lc = s.to_lowercase();
-            if visited_entities.insert(lc) {
-                frontier.push(s.clone());
+             LIMIT ?3"
+        );
+        self.memory(|tx| {
+            let mut visited_entities: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            let mut seen_triples: std::collections::HashSet<i64> = std::collections::HashSet::new();
+            let mut frontier: Vec<String> = Vec::new();
+            for s in seeds {
+                let lc = s.to_lowercase();
+                if visited_entities.insert(lc) {
+                    frontier.push(s.clone());
+                }
             }
-        }
-        let mut out: Vec<KgTriple> = Vec::new();
+            let mut out: Vec<KgTriple> = Vec::new();
 
-        for _hop in 0..max_hops {
-            if out.len() >= total_limit || frontier.is_empty() {
-                break;
-            }
-            frontier.truncate(FRONTIER_CAP);
-            let mut next: Vec<String> = Vec::new();
-            for entity in &frontier {
-                let rows = stmt
-                    .query_map(params![entity, chat_id, PER_NODE_LIMIT], map_row)?
-                    .collect::<Result<Vec<_>, _>>()?;
-                for t in rows {
-                    if !seen_triples.insert(t.id) {
-                        continue;
-                    }
-                    for endpoint in [&t.subject, &t.object] {
-                        let lc = endpoint.to_lowercase();
-                        if visited_entities.insert(lc) {
-                            next.push(endpoint.clone());
+            for _hop in 0..max_hops {
+                if out.len() >= total_limit || frontier.is_empty() {
+                    break;
+                }
+                frontier.truncate(FRONTIER_CAP);
+                let mut next: Vec<String> = Vec::new();
+                for entity in &frontier {
+                    let rows = tx
+                        .query(&sql, sqlp![entity, chat_id, PER_NODE_LIMIT])?
+                        .iter()
+                        .map(kg_triple_from_row)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    for t in rows {
+                        if !seen_triples.insert(t.id) {
+                            continue;
+                        }
+                        for endpoint in [&t.subject, &t.object] {
+                            let lc = endpoint.to_lowercase();
+                            if visited_entities.insert(lc) {
+                                next.push(endpoint.clone());
+                            }
+                        }
+                        out.push(t);
+                        if out.len() >= total_limit {
+                            break;
                         }
                     }
-                    out.push(t);
                     if out.len() >= total_limit {
                         break;
                     }
                 }
-                if out.len() >= total_limit {
-                    break;
-                }
+                frontier = next;
             }
-            frontier = next;
-        }
 
-        out.sort_by(|a, b| {
-            b.confidence
-                .partial_cmp(&a.confidence)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        out.truncate(total_limit);
-        Ok(out)
+            out.sort_by(|a, b| {
+                b.confidence
+                    .partial_cmp(&a.confidence)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            out.truncate(total_limit);
+            Ok(out)
+        })
     }
 
     /// Get a timeline of all triples for a subject, including invalidated ones.
@@ -1022,92 +1027,84 @@ impl Database {
         subject: &str,
         chat_id: Option<i64>,
     ) -> Result<Vec<KgTriple>, MicroClawError> {
-        let conn = self.lock_conn();
-        let mut stmt = conn.prepare(
-            "SELECT id, subject, predicate, object, chat_id, valid_from, valid_to, confidence, source, source_memory_id, created_at
-             FROM knowledge_graph
-             WHERE LOWER(subject) = LOWER(?1)
-               AND (?2 IS NULL OR chat_id = ?2 OR chat_id IS NULL)
-             ORDER BY valid_from ASC",
-        )?;
-        let rows = stmt
-            .query_map(params![subject, chat_id], |row| {
-                Ok(KgTriple {
-                    id: row.get(0)?,
-                    subject: row.get(1)?,
-                    predicate: row.get(2)?,
-                    object: row.get(3)?,
-                    chat_id: row.get(4)?,
-                    valid_from: row.get(5)?,
-                    valid_to: row.get(6)?,
-                    confidence: row.get(7)?,
-                    source: row.get(8)?,
-                    source_memory_id: row.get(9)?,
-                    created_at: row.get(10)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
+        self.kg_query(
+            &format!(
+                "SELECT {KG_COLUMNS}
+                 FROM knowledge_graph
+                 WHERE LOWER(subject) = LOWER(?1)
+                   AND (CAST(?2 AS BIGINT) IS NULL OR chat_id = ?2 OR chat_id IS NULL)
+                 ORDER BY valid_from ASC"
+            ),
+            sqlp![subject, chat_id],
+        )
     }
 
     /// Get knowledge graph stats (total triples, active, invalidated).
     pub fn kg_stats(&self, chat_id: Option<i64>) -> Result<(usize, usize, usize), MicroClawError> {
-        let conn = self.lock_conn();
-        let total: usize = conn.query_row(
-            "SELECT COUNT(*) FROM knowledge_graph WHERE (?1 IS NULL OR chat_id = ?1 OR chat_id IS NULL)",
-            params![chat_id],
-            |row| row.get(0),
-        )?;
-        let active: usize = conn.query_row(
-            "SELECT COUNT(*) FROM knowledge_graph WHERE valid_to IS NULL AND (?1 IS NULL OR chat_id = ?1 OR chat_id IS NULL)",
-            params![chat_id],
-            |row| row.get(0),
-        )?;
-        Ok((total, active, total.saturating_sub(active)))
+        self.memory(|tx| {
+            let total: usize = query_value(
+                tx,
+                "SELECT COUNT(*) FROM knowledge_graph
+                 WHERE (CAST(?1 AS BIGINT) IS NULL OR chat_id = ?1 OR chat_id IS NULL)",
+                sqlp![chat_id],
+            )?
+            .unwrap_or(0);
+            let active: usize = query_value(
+                tx,
+                "SELECT COUNT(*) FROM knowledge_graph
+                 WHERE valid_to IS NULL
+                   AND (CAST(?1 AS BIGINT) IS NULL OR chat_id = ?1 OR chat_id IS NULL)",
+                sqlp![chat_id],
+            )?
+            .unwrap_or(0);
+            Ok((total, active, total.saturating_sub(active)))
+        })
     }
 
-    /// Delete oldest invalidated triples when count exceeds max_triples for a chat.
-    /// If still over limit after pruning invalidated, also deletes oldest active triples by confidence.
+    /// Keep a chat's graph at `max_triples`: delete the oldest invalidated
+    /// triples first; if still over, invalidate (never delete) the
+    /// lowest-confidence active ones. Returns the number of triples touched.
     pub fn kg_prune_excess(
         &self,
         chat_id: i64,
         max_triples: usize,
     ) -> Result<usize, MicroClawError> {
-        let conn = self.lock_conn();
-        let count: usize = conn.query_row(
-            "SELECT COUNT(*) FROM knowledge_graph WHERE chat_id = ?1",
-            params![chat_id],
-            |row| row.get(0),
-        )?;
-        if count <= max_triples {
-            return Ok(0);
-        }
-        let excess = count - max_triples;
-        // First: delete invalidated triples (oldest first)
-        let deleted_invalidated = conn.execute(
-            "DELETE FROM knowledge_graph WHERE id IN (
-                SELECT id FROM knowledge_graph
-                WHERE chat_id = ?1 AND valid_to IS NOT NULL
-                ORDER BY created_at ASC
-                LIMIT ?2
-            )",
-            params![chat_id, excess],
-        )?;
-        let remaining_excess = excess.saturating_sub(deleted_invalidated);
-        if remaining_excess == 0 {
-            return Ok(deleted_invalidated);
-        }
-        // Still over: delete lowest-confidence active triples
-        let deleted_active = conn.execute(
-            "DELETE FROM knowledge_graph WHERE id IN (
-                SELECT id FROM knowledge_graph
-                WHERE chat_id = ?1 AND valid_to IS NULL
-                ORDER BY confidence ASC, created_at ASC
-                LIMIT ?2
-            )",
-            params![chat_id, remaining_excess],
-        )?;
-        Ok(deleted_invalidated + deleted_active)
+        let now = chrono::Utc::now().to_rfc3339();
+        self.memory(|tx| {
+            let count: usize = query_value(
+                tx,
+                "SELECT COUNT(*) FROM knowledge_graph WHERE chat_id = ?1",
+                sqlp![chat_id],
+            )?
+            .unwrap_or(0);
+            if count <= max_triples {
+                return Ok(0);
+            }
+            let excess = count - max_triples;
+            let deleted_invalidated = tx.execute(
+                "DELETE FROM knowledge_graph WHERE id IN (
+                    SELECT id FROM knowledge_graph
+                    WHERE chat_id = ?1 AND valid_to IS NOT NULL
+                    ORDER BY created_at ASC
+                    LIMIT ?2
+                )",
+                sqlp![chat_id, excess],
+            )?;
+            let remaining_excess = excess.saturating_sub(deleted_invalidated);
+            if remaining_excess == 0 {
+                return Ok(deleted_invalidated);
+            }
+            let invalidated = tx.execute(
+                "UPDATE knowledge_graph SET valid_to = ?3 WHERE id IN (
+                    SELECT id FROM knowledge_graph
+                    WHERE chat_id = ?1 AND valid_to IS NULL
+                    ORDER BY confidence ASC, created_at ASC
+                    LIMIT ?2
+                )",
+                sqlp![chat_id, remaining_excess, now],
+            )?;
+            Ok(deleted_invalidated + invalidated)
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1124,25 +1121,26 @@ impl Database {
         parse_ok: bool,
         error_text: Option<&str>,
     ) -> Result<i64, MicroClawError> {
-        let conn = self.lock_conn();
-        conn.execute(
-            "INSERT INTO memory_reflector_runs (
-                chat_id, started_at, finished_at, extracted_count, inserted_count, updated_count, skipped_count, dedup_method, parse_ok, error_text
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![
-                chat_id,
-                started_at,
-                finished_at,
-                extracted_count as i64,
-                inserted_count as i64,
-                updated_count as i64,
-                skipped_count as i64,
-                dedup_method,
-                if parse_ok { 1 } else { 0 },
-                error_text
-            ],
-        )?;
-        Ok(conn.last_insert_rowid())
+        self.memory(|tx| {
+            tx.insert_id(
+                "INSERT INTO memory_reflector_runs (
+                    chat_id, started_at, finished_at, extracted_count, inserted_count, updated_count, skipped_count, dedup_method, parse_ok, error_text
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 RETURNING id",
+                sqlp![
+                    chat_id,
+                    started_at,
+                    finished_at,
+                    extracted_count,
+                    inserted_count,
+                    updated_count,
+                    skipped_count,
+                    dedup_method,
+                    parse_ok,
+                    error_text
+                ],
+            )
+        })
     }
 
     pub fn log_memory_injection(
@@ -1154,170 +1152,82 @@ impl Database {
         omitted_count: usize,
         tokens_est: usize,
     ) -> Result<i64, MicroClawError> {
-        let conn = self.lock_conn();
         let now = chrono::Utc::now().to_rfc3339();
-        conn.execute(
-            "INSERT INTO memory_injection_logs (
-                chat_id, created_at, retrieval_method, candidate_count, selected_count, omitted_count, tokens_est
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                chat_id,
-                now,
-                retrieval_method,
-                candidate_count as i64,
-                selected_count as i64,
-                omitted_count as i64,
-                tokens_est as i64
-            ],
-        )?;
-        Ok(conn.last_insert_rowid())
+        self.memory(|tx| {
+            tx.insert_id(
+                "INSERT INTO memory_injection_logs (
+                    chat_id, created_at, retrieval_method, candidate_count, selected_count, omitted_count, tokens_est
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 RETURNING id",
+                sqlp![
+                    chat_id,
+                    now,
+                    retrieval_method,
+                    candidate_count,
+                    selected_count,
+                    omitted_count,
+                    tokens_est
+                ],
+            )
+        })
     }
 
     pub fn get_memory_observability_summary(
         &self,
         chat_id: Option<i64>,
     ) -> Result<MemoryObservabilitySummary, MicroClawError> {
-        let conn = self.lock_conn();
         let since_24h = (chrono::Utc::now() - chrono::Duration::hours(24)).to_rfc3339();
-
-        let (total, active, archived, low_confidence, avg_confidence) = if let Some(cid) = chat_id {
-            conn.query_row(
-                "SELECT
-                    COUNT(*),
-                    COALESCE(SUM(CASE WHEN is_archived = 0 THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN is_archived != 0 THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN confidence < 0.45 THEN 1 ELSE 0 END), 0),
-                    COALESCE(AVG(confidence), 0.0)
-                 FROM memories
-                 WHERE chat_id = ?1 OR chat_id IS NULL",
-                params![cid],
-                |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, i64>(2)?,
-                        row.get::<_, i64>(3)?,
-                        row.get::<_, f64>(4)?,
-                    ))
-                },
-            )?
-        } else {
-            conn.query_row(
-                "SELECT
-                    COUNT(*),
-                    COALESCE(SUM(CASE WHEN is_archived = 0 THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN is_archived != 0 THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN confidence < 0.45 THEN 1 ELSE 0 END), 0),
-                    COALESCE(AVG(confidence), 0.0)
-                 FROM memories",
-                [],
-                |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, i64>(2)?,
-                        row.get::<_, i64>(3)?,
-                        row.get::<_, f64>(4)?,
-                    ))
-                },
-            )?
-        };
-
-        let (
-            reflector_runs_24h,
-            reflector_inserted_24h,
-            reflector_updated_24h,
-            reflector_skipped_24h,
-        ) = if let Some(cid) = chat_id {
-            conn.query_row(
-                "SELECT
+        self.memory(|tx| {
+            let memories = tx
+                .query_opt(
+                    "SELECT
+                        COUNT(*),
+                        COALESCE(SUM(CASE WHEN is_archived = 0 THEN 1 ELSE 0 END), 0),
+                        COALESCE(SUM(CASE WHEN is_archived != 0 THEN 1 ELSE 0 END), 0),
+                        COALESCE(SUM(CASE WHEN confidence < 0.45 THEN 1 ELSE 0 END), 0),
+                        COALESCE(AVG(confidence), 0.0)
+                     FROM memories
+                     WHERE CAST(?1 AS BIGINT) IS NULL OR chat_id = ?1 OR chat_id IS NULL",
+                    sqlp![chat_id],
+                )?
+                .unwrap_or_default();
+            let reflector = tx
+                .query_opt(
+                    "SELECT
                         COUNT(*),
                         COALESCE(SUM(inserted_count), 0),
                         COALESCE(SUM(updated_count), 0),
                         COALESCE(SUM(skipped_count), 0)
                      FROM memory_reflector_runs
-                     WHERE chat_id = ?1 AND unixepoch(started_at) >= unixepoch(?2)",
-                params![cid, &since_24h],
-                |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, i64>(2)?,
-                        row.get::<_, i64>(3)?,
-                    ))
-                },
-            )?
-        } else {
-            conn.query_row(
-                "SELECT
-                        COUNT(*),
-                        COALESCE(SUM(inserted_count), 0),
-                        COALESCE(SUM(updated_count), 0),
-                        COALESCE(SUM(skipped_count), 0)
-                     FROM memory_reflector_runs
-                     WHERE unixepoch(started_at) >= unixepoch(?1)",
-                params![&since_24h],
-                |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, i64>(2)?,
-                        row.get::<_, i64>(3)?,
-                    ))
-                },
-            )?
-        };
-
-        let (injection_events_24h, injection_selected_24h, injection_candidates_24h) =
-            if let Some(cid) = chat_id {
-                conn.query_row(
+                     WHERE (CAST(?1 AS BIGINT) IS NULL OR chat_id = ?1) AND started_at >= ?2",
+                    sqlp![chat_id, since_24h.as_str()],
+                )?
+                .unwrap_or_default();
+            let injection = tx
+                .query_opt(
                     "SELECT
                         COUNT(*),
                         COALESCE(SUM(selected_count), 0),
                         COALESCE(SUM(candidate_count), 0)
                      FROM memory_injection_logs
-                     WHERE chat_id = ?1 AND unixepoch(created_at) >= unixepoch(?2)",
-                    params![cid, &since_24h],
-                    |row| {
-                        Ok((
-                            row.get::<_, i64>(0)?,
-                            row.get::<_, i64>(1)?,
-                            row.get::<_, i64>(2)?,
-                        ))
-                    },
+                     WHERE (CAST(?1 AS BIGINT) IS NULL OR chat_id = ?1) AND created_at >= ?2",
+                    sqlp![chat_id, since_24h.as_str()],
                 )?
-            } else {
-                conn.query_row(
-                    "SELECT
-                        COUNT(*),
-                        COALESCE(SUM(selected_count), 0),
-                        COALESCE(SUM(candidate_count), 0)
-                     FROM memory_injection_logs
-                     WHERE unixepoch(created_at) >= unixepoch(?1)",
-                    params![&since_24h],
-                    |row| {
-                        Ok((
-                            row.get::<_, i64>(0)?,
-                            row.get::<_, i64>(1)?,
-                            row.get::<_, i64>(2)?,
-                        ))
-                    },
-                )?
-            };
-
-        Ok(MemoryObservabilitySummary {
-            total,
-            active,
-            archived,
-            low_confidence,
-            avg_confidence,
-            reflector_runs_24h,
-            reflector_inserted_24h,
-            reflector_updated_24h,
-            reflector_skipped_24h,
-            injection_events_24h,
-            injection_selected_24h,
-            injection_candidates_24h,
+                .unwrap_or_default();
+            Ok(MemoryObservabilitySummary {
+                total: memories.get::<Option<i64>>(0)?.unwrap_or(0),
+                active: memories.get::<Option<i64>>(1)?.unwrap_or(0),
+                archived: memories.get::<Option<i64>>(2)?.unwrap_or(0),
+                low_confidence: memories.get::<Option<i64>>(3)?.unwrap_or(0),
+                avg_confidence: memories.get::<Option<f64>>(4)?.unwrap_or(0.0),
+                reflector_runs_24h: reflector.get::<Option<i64>>(0)?.unwrap_or(0),
+                reflector_inserted_24h: reflector.get::<Option<i64>>(1)?.unwrap_or(0),
+                reflector_updated_24h: reflector.get::<Option<i64>>(2)?.unwrap_or(0),
+                reflector_skipped_24h: reflector.get::<Option<i64>>(3)?.unwrap_or(0),
+                injection_events_24h: injection.get::<Option<i64>>(0)?.unwrap_or(0),
+                injection_selected_24h: injection.get::<Option<i64>>(1)?.unwrap_or(0),
+                injection_candidates_24h: injection.get::<Option<i64>>(2)?.unwrap_or(0),
+            })
         })
     }
 
@@ -1328,54 +1238,36 @@ impl Database {
         limit: usize,
         offset: usize,
     ) -> Result<Vec<MemoryReflectorRun>, MicroClawError> {
-        let conn = self.lock_conn();
-        let mut query = String::from(
+        let since = since.map(normalize_timestamp);
+        let query = format!(
             "SELECT id, chat_id, started_at, finished_at, extracted_count, inserted_count, updated_count, skipped_count, dedup_method, parse_ok, error_text
-             FROM memory_reflector_runs",
+             FROM memory_reflector_runs
+             WHERE (CAST(?1 AS BIGINT) IS NULL OR chat_id = ?1)
+               AND (CAST(?2 AS TEXT) IS NULL OR started_at >= ?2)
+             ORDER BY started_at ASC LIMIT {} OFFSET {}",
+            limit.max(1),
+            offset
         );
-        let mut where_parts: Vec<&str> = Vec::new();
-        if chat_id.is_some() {
-            where_parts.push("chat_id = ?1");
-        }
-        if since.is_some() {
-            where_parts.push(if chat_id.is_some() {
-                "unixepoch(started_at) >= unixepoch(?2)"
-            } else {
-                "unixepoch(started_at) >= unixepoch(?1)"
-            });
-        }
-        if !where_parts.is_empty() {
-            query.push_str(" WHERE ");
-            query.push_str(&where_parts.join(" AND "));
-        }
-        query.push_str(" ORDER BY unixepoch(started_at) ASC LIMIT ");
-        query.push_str(&limit.max(1).to_string());
-        query.push_str(" OFFSET ");
-        query.push_str(&offset.to_string());
-
-        let mut stmt = conn.prepare(&query)?;
-        let mapper = |row: &rusqlite::Row<'_>| {
-            Ok(MemoryReflectorRun {
-                id: row.get(0)?,
-                chat_id: row.get(1)?,
-                started_at: row.get(2)?,
-                finished_at: row.get(3)?,
-                extracted_count: row.get(4)?,
-                inserted_count: row.get(5)?,
-                updated_count: row.get(6)?,
-                skipped_count: row.get(7)?,
-                dedup_method: row.get(8)?,
-                parse_ok: row.get::<_, i64>(9)? != 0,
-                error_text: row.get(10)?,
-            })
-        };
-        let rows = match (chat_id, since) {
-            (Some(cid), Some(ts)) => stmt.query_map(params![cid, ts], mapper)?,
-            (Some(cid), None) => stmt.query_map(params![cid], mapper)?,
-            (None, Some(ts)) => stmt.query_map(params![ts], mapper)?,
-            (None, None) => stmt.query_map([], mapper)?,
-        };
-        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        self.memory(|tx| {
+            tx.query(&query, sqlp![chat_id, since])?
+                .iter()
+                .map(|row| {
+                    Ok(MemoryReflectorRun {
+                        id: row.get(0)?,
+                        chat_id: row.get(1)?,
+                        started_at: row.get(2)?,
+                        finished_at: row.get(3)?,
+                        extracted_count: row.get(4)?,
+                        inserted_count: row.get(5)?,
+                        updated_count: row.get(6)?,
+                        skipped_count: row.get(7)?,
+                        dedup_method: row.get(8)?,
+                        parse_ok: row.get(9)?,
+                        error_text: row.get(10)?,
+                    })
+                })
+                .collect()
+        })
     }
 
     pub fn get_memory_injection_logs(
@@ -1385,52 +1277,62 @@ impl Database {
         limit: usize,
         offset: usize,
     ) -> Result<Vec<MemoryInjectionLog>, MicroClawError> {
-        let conn = self.lock_conn();
-        let mut query = String::from(
+        let since = since.map(normalize_timestamp);
+        let query = format!(
             "SELECT id, chat_id, created_at, retrieval_method, candidate_count, selected_count, omitted_count, tokens_est
-             FROM memory_injection_logs",
+             FROM memory_injection_logs
+             WHERE (CAST(?1 AS BIGINT) IS NULL OR chat_id = ?1)
+               AND (CAST(?2 AS TEXT) IS NULL OR created_at >= ?2)
+             ORDER BY created_at ASC LIMIT {} OFFSET {}",
+            limit.max(1),
+            offset
         );
-        let mut where_parts: Vec<&str> = Vec::new();
-        if chat_id.is_some() {
-            where_parts.push("chat_id = ?1");
-        }
-        if since.is_some() {
-            where_parts.push(if chat_id.is_some() {
-                "unixepoch(created_at) >= unixepoch(?2)"
-            } else {
-                "unixepoch(created_at) >= unixepoch(?1)"
-            });
-        }
-        if !where_parts.is_empty() {
-            query.push_str(" WHERE ");
-            query.push_str(&where_parts.join(" AND "));
-        }
-        query.push_str(" ORDER BY unixepoch(created_at) ASC LIMIT ");
-        query.push_str(&limit.max(1).to_string());
-        query.push_str(" OFFSET ");
-        query.push_str(&offset.to_string());
-
-        let mut stmt = conn.prepare(&query)?;
-        let mapper = |row: &rusqlite::Row<'_>| {
-            Ok(MemoryInjectionLog {
-                id: row.get(0)?,
-                chat_id: row.get(1)?,
-                created_at: row.get(2)?,
-                retrieval_method: row.get(3)?,
-                candidate_count: row.get(4)?,
-                selected_count: row.get(5)?,
-                omitted_count: row.get(6)?,
-                tokens_est: row.get(7)?,
-            })
-        };
-        let rows = match (chat_id, since) {
-            (Some(cid), Some(ts)) => stmt.query_map(params![cid, ts], mapper)?,
-            (Some(cid), None) => stmt.query_map(params![cid], mapper)?,
-            (None, Some(ts)) => stmt.query_map(params![ts], mapper)?,
-            (None, None) => stmt.query_map([], mapper)?,
-        };
-        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        self.memory(|tx| {
+            tx.query(&query, sqlp![chat_id, since])?
+                .iter()
+                .map(|row| {
+                    Ok(MemoryInjectionLog {
+                        id: row.get(0)?,
+                        chat_id: row.get(1)?,
+                        created_at: row.get(2)?,
+                        retrieval_method: row.get(3)?,
+                        candidate_count: row.get(4)?,
+                        selected_count: row.get(5)?,
+                        omitted_count: row.get(6)?,
+                        tokens_est: row.get(7)?,
+                    })
+                })
+                .collect()
+        })
     }
+}
+
+/// Columns read by [`kg_triple_from_row`], in order.
+const KG_COLUMNS: &str = "id, subject, predicate, object, chat_id, valid_from, valid_to, \
+     confidence, source, source_memory_id, created_at";
+
+fn kg_triple_from_row(row: &SqlRow) -> Result<KgTriple, MicroClawError> {
+    Ok(KgTriple {
+        id: row.get(0)?,
+        subject: row.get(1)?,
+        predicate: row.get(2)?,
+        object: row.get(3)?,
+        chat_id: row.get(4)?,
+        valid_from: row.get(5)?,
+        valid_to: row.get(6)?,
+        confidence: row.get(7)?,
+        source: row.get(8)?,
+        source_memory_id: row.get(9)?,
+        created_at: row.get(10)?,
+    })
+}
+
+/// An RFC 3339 timestamp in the stored form (UTC, `to_rfc3339`), so text
+/// comparison orders it correctly; anything unparsable is kept as given.
+pub(crate) fn normalize_timestamp(ts: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(ts)
+        .map(|t| t.with_timezone(&chrono::Utc).to_rfc3339())
+        .unwrap_or_else(|_| ts.to_string())
 }
 
 #[cfg(test)]
@@ -1805,12 +1707,13 @@ mod tests {
         let hits = db.search_memories(7, "fact", 50).unwrap();
         assert!(hits.iter().all(|m| m.id != expiring));
 
-        // Prune deletes the row.
+        // Prune archives the row; nothing is deleted automatically.
         let now = chrono::Utc::now().to_rfc3339();
         let pruned = db.prune_expired_memories(&now).unwrap();
         assert_eq!(pruned, 1);
-        assert!(db.get_memory_by_id(expiring).unwrap().is_none());
-        assert!(db.get_memory_by_id(durable).unwrap().is_some());
+        assert!(db.get_memory_by_id(expiring).unwrap().unwrap().is_archived);
+        assert!(!db.get_memory_by_id(durable).unwrap().unwrap().is_archived);
+        assert_eq!(db.prune_expired_memories(&now).unwrap(), 0);
         cleanup(&dir);
     }
 
@@ -1834,5 +1737,108 @@ mod tests {
         assert!(nearest[0].1 >= 0.0);
 
         cleanup(&dir);
+    }
+
+    #[cfg(all(feature = "memory-postgres", feature = "sqlite-vec"))]
+    #[test]
+    fn postgres_store_memories_kg_and_vectors() {
+        let Some((_dir, db)) =
+            crate::engine::internal::storage::db::memstore::tests::postgres_test_db()
+        else {
+            return;
+        };
+        let a = db
+            .insert_memory_with_metadata(Some(100), "User likes Green Tea", "PROFILE", "tool", 0.9)
+            .unwrap();
+        let b = db
+            .insert_memory(Some(100), "vector two", "KNOWLEDGE")
+            .unwrap();
+        let global = db.insert_memory(None, "global fact", "KNOWLEDGE").unwrap();
+        assert_eq!(db.get_all_memories_for_chat(None).unwrap()[0].id, global);
+        let hits = db.search_memories(100, "GREEN tea", 10).unwrap();
+        assert_eq!(hits.iter().map(|m| m.id).collect::<Vec<_>>(), vec![a]);
+        assert!(db.touch_memory_last_seen(b, Some(0.95)).unwrap());
+        assert!((db.get_memory_by_id(b).unwrap().unwrap().confidence - 0.95).abs() < 1e-9);
+        let c = db
+            .supersede_memory(
+                a,
+                "User likes oolong",
+                "PROFILE",
+                "tool",
+                0.9,
+                Some("changed"),
+            )
+            .unwrap();
+        assert!(db.get_memory_by_id(a).unwrap().unwrap().is_archived);
+        assert_eq!(db.get_memory_by_id(c).unwrap().unwrap().chat_id, Some(100));
+        assert_eq!(db.archive_excess_memories(Some(100), 1).unwrap(), 1);
+        assert_eq!(db.archive_excess_memories(None, 5).unwrap(), 0);
+
+        db.prepare_vector_index(3).unwrap();
+        db.upsert_memory_vec(c, &[1.0, 0.0, 0.0]).unwrap();
+        db.upsert_memory_vec(b, &[0.0, 1.0, 0.0]).unwrap();
+        let nearest = db.knn_memories(100, &[0.95, 0.05, 0.0], 1).unwrap();
+        assert_eq!(nearest[0].0, c);
+
+        let t = db
+            .kg_insert_triple(
+                "Alice",
+                "likes",
+                "tea",
+                Some(100),
+                "2026-01-01T00:00:00+00:00",
+                0.8,
+                "test",
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            db.kg_query_subject("alice", Some(100), None).unwrap()[0].id,
+            t
+        );
+        assert_eq!(db.kg_query_object("TEA", None).unwrap().len(), 1);
+        assert_eq!(db.kg_stats(None).unwrap(), (1, 1, 0));
+        assert_eq!(
+            db.kg_neighborhood(Some(100), &["tea".into()], 2, 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(db.kg_distinct_entities(Some(100), 10).unwrap().len(), 2);
+
+        db.log_memory_injection(100, "keyword", 3, 2, 1, 50)
+            .unwrap();
+        db.log_reflector_run(
+            100,
+            "2026-12-02T00:00:00+00:00",
+            "2026-12-02T00:00:01+00:00",
+            1,
+            1,
+            0,
+            0,
+            "jaccard",
+            true,
+            None,
+        )
+        .unwrap();
+        let summary = db.get_memory_observability_summary(Some(100)).unwrap();
+        assert_eq!(summary.total, 4);
+        assert_eq!(summary.injection_events_24h, 1);
+        assert_eq!(
+            db.get_memory_injection_logs(Some(100), Some("2000-01-01T00:00:00Z"), 10, 0)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            db.get_memory_reflector_runs(None, None, 10, 0)
+                .unwrap()
+                .len(),
+            1
+        );
+        db.set_reflector_cursor(100, "x").unwrap();
+        assert_eq!(db.get_reflector_cursor(100).unwrap().as_deref(), Some("x"));
+        assert!(db.clear_chat_memory(100).unwrap());
+        assert!(db.get_memory_by_id(b).unwrap().is_none());
     }
 }

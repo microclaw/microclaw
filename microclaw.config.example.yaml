@@ -33,8 +33,9 @@ model: ""
 
 # Max tokens per response
 max_tokens: 8192
-# Max tool loop iterations per message
-max_tool_iterations: 100
+# Most model calls in one turn. 0 (default) = no limit: the watchdog
+# (alerts:) reports runaway loops and token burn, and /stop ends a run.
+max_tool_iterations: 0
 # Optional per-task auxiliary models. Each slot names a (typically cheaper) model
 # used for a specific ancillary task instead of the main conversation model. The
 # auxiliary model runs on the SAME provider/credentials as the main model — only
@@ -83,7 +84,15 @@ memory_token_budget: 1500
 memory_graph_recall_enabled: true
 memory_graph_max_hops: 2      # clamped to 1-3
 memory_graph_max_triples: 10  # 0 disables
-# Optional embedding runtime config (requires binary built with --features sqlite-vec)
+# Where long-term memory lives (memories, memory documents, knowledge graph,
+# dreams, agenda, linked accounts). sqlite = the local database (default);
+# postgres = a Postgres database, with pgvector for semantic recall when the
+# extension is installed. Move data with `microclaw memory migrate --to postgres`.
+# memory:
+#   backend: sqlite                # sqlite | postgres
+#   postgres:
+#     url: "env:MICROCLAW_MEMORY_PG_URL"   # or postgres://user:pass@host:5432/microclaw
+# Optional embedding runtime config (vector search: sqlite-vec, on in release builds, or pgvector)
 # embedding_provider: "openai"   # openai | ollama
 # embedding_api_key: ""
 # embedding_base_url: ""
@@ -450,6 +459,16 @@ web_session_idle_ttl_seconds: 300
 #   enabled: true
 #   dir: "~/microclaw.data/plugins"
 
+# Shell commands run in the sandbox by default (mode: auto): the local OS
+# sandbox (Seatbelt on macOS, bubblewrap or Landlock on Linux) when there is
+# one, else on the host with a warning. The model may ask to run one command
+# outside it (bash `sandbox: false`); unsandboxed_requests decides:
+# approval (a person approves, default) | allow | deny. `/sandbox off|on`
+# switches one chat (operators).
+# sandbox:
+#   mode: "auto"                   # auto | all | off
+#   unsandboxed_requests: "approval"
+#
 # Recommended production sandbox baseline:
 # sandbox:
 #   mode: "all"
@@ -484,10 +503,13 @@ web_session_idle_ttl_seconds: 300
 
 # Concurrent sub-agents (the "specialist team" that runs tasks in the background).
 # All fields are optional and shown with their defaults.
+# There is no cap on steps, tokens or time per run: a run with no progress for
+# stall_timeout_secs raises an alert and is cancelled after twice that.
 # subagents:
-#   max_concurrent: 4              # global cap on simultaneously running sub-agents
-#   max_active_per_chat: 5         # cap on active runs per chat
-#   run_timeout_secs: 900          # per-run timeout
+#   max_concurrent: 8              # global cap on simultaneously running sub-agents
+#   max_active_per_chat: 8         # cap on active runs per chat
+#   max_spawn_depth: 2             # how deep sub-agents may spawn sub-agents
+#   stall_timeout_secs: 600        # 0 disables the stall check
 #   report_to_parent: true         # a finished run's result goes back to the main agent, which writes the reply
 #   announce_to_chat: false        # also post the raw status notice to the chat; opt in for debugging
 #   fan_in_summary: false          # when a batch of child tasks all finish, post one combined summary
@@ -499,6 +521,17 @@ web_session_idle_ttl_seconds: 300
 #   standup:
 #     enabled: false
 #     interval_secs: 1800          # min seconds between standups per chat
+#   # External coding agents over ACP (Claude Code, Codex, ...). Their
+#   # permission requests come to the chat as buttons (operators answer;
+#   # unanswered for 30 minutes = denied) unless auto_approve: true.
+#   acp:
+#     enabled: false
+#     default_target: "claude"
+#     targets:
+#       claude:
+#         enabled: true
+#         command: "claude-code-acp"
+#         auto_approve: false
 
 # Proactive heartbeat (OpenClaw-style): every interval, read each chat's
 # runtime/groups/<chat_id>/HEARTBEAT.md checklist and run an agent turn over it;
@@ -553,18 +586,20 @@ web_session_idle_ttl_seconds: 300
 #   enabled: true
 #   retention_days: 90
 
-# Operational webhook alerts: a supervised loop polls runtime health and POSTs
-# a JSON alert ({class, message, generated_at}) to webhook_url when a condition
-# trips: scheduler DLQ growth, provider down (circuit breaker open / repeated
-# failures), token-budget exhaustion, or a supervised-loop restart storm.
-# OFF by default. The webhook URL participates in the configured-endpoint
-# egress policy, and each delivery attempt is recorded in the audit chain.
+# Watchdog alerts (on by default): stalled sub-agent runs, token burn per
+# chat, daily token and cost totals, supervised-loop restart storms, and an
+# unreachable memory store. Alerts go to the chat concerned and the control
+# chat, with Stop / Mute today buttons; /alerts lists them. webhook_url also
+# receives each alert as JSON ({class, chat_id, run_id, message, generated_at}).
 # alerts:
-#   enabled: false
+#   enabled: true
 #   webhook_url: ""                # e.g. https://hooks.example.com/microclaw
-#   interval_secs: 60              # seconds between health polls (min 10)
-#   cooldown_secs: 900             # min seconds between same-class alerts
+#   interval_secs: 60              # seconds between polls (min 10)
+#   cooldown_secs: 3600            # same alert, same chat: at most once per this
 #   restart_storm_threshold: 5     # restarts within one poll that count as a storm
+#   tokens_per_minute: 300000      # one chat, main turn + sub-agents
+#   daily_tokens: 20000000         # all chats per calendar day
+#   daily_cost_usd: 20             # all chats per day, priced models only
 
 # Periodic trust report: a digest of what the agent actually did — task runs,
 # contract verdicts, token spend, guardrail interventions, delivery/recovery

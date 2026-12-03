@@ -1487,11 +1487,44 @@ pub struct ButtonTap {
     pub bot_username: String,
 }
 
-/// Handle a button tap: acknowledge it, store the choice as a synthetic
-/// `1`/`2`/`3` user reply and run a turn, so the pending-approval parsing
+/// Handle a button tap. Alert buttons (Stop / mute) go to
+/// `alert_notify`; an approval button is acknowledged, stored as a synthetic
+/// `1`/`2`/`3` user reply and answered by a turn, so the pending-approval parsing
 /// decides exactly as if the number had been typed. Returns `false` when the
 /// button is not one of ours.
 pub async fn process_button_tap(state: Arc<AppState>, tap: ButtonTap) -> bool {
+    if crate::alert_notify::process_alert_button(
+        &state,
+        &tap.channel,
+        &tap.button_id,
+        tap.clicker_id.as_deref(),
+        &tap.handle,
+    )
+    .await
+    {
+        return true;
+    }
+    if crate::approval_notify::parse_approval_button_id(&tap.button_id).is_some() {
+        let (channel, external) = (tap.channel.clone(), tap.handle.external_chat_id.clone());
+        let chat_id = call_blocking(state.db.clone(), move |db| {
+            db.find_chat_id(&channel, &external)
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some(chat_id) = chat_id else {
+            return false;
+        };
+        return crate::approval_notify::process_approval_button(
+            &state,
+            &tap.channel,
+            chat_id,
+            &tap.button_id,
+            tap.clicker_id.as_deref(),
+            &tap.handle,
+        )
+        .await;
+    }
     let Some((choice, chat_id, chat_kind)) = parse_approval_button_id(&tap.button_id) else {
         return false;
     };

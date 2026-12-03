@@ -33,27 +33,10 @@ Config sources are merged from:
 MCP tools are registered into the same runtime tool registry with namespaced identifiers.
 This keeps planner behavior consistent between built-in tools and MCP tools.
 
-Additionally, MicroClaw can use MCP as a structured-memory backend when a server exposes:
-
-- `memory_query`
-- `memory_upsert`
-
-In that mode, memory operations become MCP-first with automatic fallback to local SQLite on per-call failures.
-
-Minimal config sketch:
-
-```json
-{
-  "mcpServers": {
-    "memory": {
-      "transport": "streamable_http",
-      "endpoint": "http://127.0.0.1:8090/mcp"
-    }
-  }
-}
-```
-
-This server is considered memory-capable only when it exposes both `memory_query` and `memory_upsert`.
+MCP is not a memory backend. Long-term memory lives in the memory store
+(SQLite or Postgres, see [Memory](memory.md#memory-store)); an MCP server
+that exposes tools named `memory_query` / `memory_upsert` is treated like any
+other MCP server and its tools are offered to the model as plain tools.
 
 ## Operational guidance
 

@@ -20,8 +20,6 @@ use crate::protocol::llm_types::{
     ContentBlock, Message, MessageContent, ResponseContentBlock, ToolDefinition,
 };
 
-const MAX_SUB_AGENT_ITERATIONS: usize = 16;
-
 /// Internal `sessions_spawn` input key: the caller (`subagents_orchestrate
 /// wait=true`) collects the run's result itself, so it is not reported to the
 /// main agent unless the caller stops waiting first.
@@ -98,12 +96,14 @@ fn subagent_runtime_meta_from_input(input: &serde_json::Value) -> Option<Subagen
     })
 }
 
+/// A child run's token budget. There is no default cap: 0 = unlimited. A
+/// budget exists only when the caller asks for one (`token_budget`) or the
+/// parent run itself has one, in which case the child gets at most what the
+/// parent has left.
 fn compute_child_token_budget(
     requested_budget: Option<i64>,
     parent_budget_remaining: Option<i64>,
-    configured_max: i64,
 ) -> Result<i64, String> {
-    let configured_max = configured_max.clamp(2_000, 2_000_000);
     if let Some(parent_remaining) = parent_budget_remaining {
         if parent_remaining < 2_000 {
             return Err(format!(
@@ -111,11 +111,10 @@ fn compute_child_token_budget(
                 parent_remaining
             ));
         }
-        let desired = requested_budget.unwrap_or((parent_remaining / 2).max(2_000));
-        return Ok(desired.clamp(2_000, parent_remaining.min(configured_max)));
+        let desired = requested_budget.unwrap_or(parent_remaining);
+        return Ok(desired.clamp(2_000, parent_remaining));
     }
-    let desired = requested_budget.unwrap_or(configured_max);
-    Ok(desired.clamp(2_000, configured_max))
+    Ok(requested_budget.map(|b| b.max(2_000)).unwrap_or(0))
 }
 
 /// Name of the synthetic tool a sub-agent calls to return its final structured
@@ -434,6 +433,9 @@ struct RunSubAgentTaskParams {
     agent: Option<crate::engine::tools::explore::ProjectAgent>,
     exit_criteria: Vec<crate::engine::completion_contract::ExitCriterion>,
     local_cancel: Arc<AtomicBool>,
+    /// Touched on every model reply and finished tool call; the stall watch
+    /// reads it.
+    progress: crate::engine::alerts::ProgressStamp,
 }
 
 /// Bash-backed runner for `Command` exit criteria: routes through the
@@ -554,6 +556,7 @@ async fn run_sub_agent_task(
         agent,
         exit_criteria,
         local_cancel,
+        progress,
     } = params;
     if matches!(runtime, SubagentExecutionRuntime::Acp) {
         let Some(acp_target) = acp_target else {
@@ -578,6 +581,7 @@ async fn run_sub_agent_task(
                 context: context.clone(),
                 local_cancel: local_cancel.clone(),
                 target: acp_target.clone(),
+                progress: progress.clone(),
             },
         )
         .await?;
@@ -615,6 +619,7 @@ async fn run_sub_agent_task(
                     context: retry_context,
                     local_cancel,
                     target: acp_target,
+                    progress: progress.clone(),
                 },
             )
             .await?;
@@ -636,6 +641,7 @@ async fn run_sub_agent_task(
 
     let llm = crate::engine::llm::create_provider(&config);
     let allow_session_tools = depth < config.subagents.max_spawn_depth as i64;
+    let channel_registry_for_alerts = Some(channel_registry.clone());
     let tools = ToolRegistry::new_sub_agent(
         &config,
         db.clone(),
@@ -686,8 +692,14 @@ async fn run_sub_agent_task(
     // sub-agent exactly ONE chance to finish the unmet criteria before the
     // failed result is returned as-is.
     let mut contract_retry_attempted = false;
+    // Stuck-loop guard (same as the main loop): the same tool calls this
+    // many rounds in a row stop the run and raise a `looping` alert.
+    let mut last_tool_use_fingerprint: Option<String> = None;
+    let mut repeated_tool_use_streak = 0usize;
 
-    for _ in 0..MAX_SUB_AGENT_ITERATIONS {
+    // No step limit: the run goes on until it submits a result, is cancelled,
+    // loops, or the stall watch stops it.
+    loop {
         if is_cancelled(db.clone(), &run_id, &local_cancel).await? {
             return Err("cancelled".into());
         }
@@ -696,6 +708,7 @@ async fn run_sub_agent_task(
             .send_message(&system_prompt, messages.clone(), Some(tool_defs.clone()))
             .await
             .map_err(|e| format!("Sub-agent API error: {e}"))?;
+        progress.touch();
 
         if let Some(usage) = &response.usage {
             let input_tokens = i64::from(usage.input_tokens);
@@ -937,6 +950,39 @@ async fn run_sub_agent_task(
                 content: MessageContent::Blocks(assistant_content),
             });
 
+            let fingerprint = crate::engine::agent_engine::tool_use_fingerprint(&response.content);
+            if fingerprint.is_some() && fingerprint == last_tool_use_fingerprint {
+                repeated_tool_use_streak += 1;
+            } else {
+                repeated_tool_use_streak = usize::from(fingerprint.is_some());
+            }
+            last_tool_use_fingerprint = fingerprint;
+            if repeated_tool_use_streak
+                >= crate::engine::agent_engine::MAX_IDENTICAL_TOOL_USE_STREAK
+            {
+                let calls = crate::engine::agent_engine::summarize_tool_uses_for_log(
+                    &response.content,
+                    3,
+                    120,
+                    400,
+                );
+                crate::engine::alerts::raise(
+                    &config,
+                    db.clone(),
+                    channel_registry_for_alerts.as_deref(),
+                    crate::engine::alerts::Alert::looping(
+                        auth_context.caller_chat_id,
+                        Some(&run_id),
+                        repeated_tool_use_streak,
+                        &calls,
+                    ),
+                )
+                .await;
+                return Err(format!(
+                    "looping: repeated the same tool calls {repeated_tool_use_streak} times in a row ({calls})"
+                ));
+            }
+
             let mut tool_results = Vec::new();
             for block in &response.content {
                 if let ResponseContentBlock::ToolUse {
@@ -975,6 +1021,7 @@ async fn run_sub_agent_task(
                             .execute_with_auth(name, tool_input, &auth_context)
                             .await
                     };
+                    progress.touch();
                     tool_results.push(ContentBlock::ToolResult {
                         tool_use_id: id.clone(),
                         content: result.content,
@@ -1047,8 +1094,6 @@ async fn run_sub_agent_task(
             }
         }
     }
-
-    Err("Sub-agent reached maximum iterations without completing the task.".into())
 }
 
 /// When the last child of a parent finishes, post one consolidated summary of
@@ -1555,14 +1600,11 @@ impl Tool for SessionsSpawnTool {
             .get("token_budget")
             .and_then(|v| v.as_i64())
             .filter(|v| *v > 0);
-        let child_token_budget = match compute_child_token_budget(
-            requested_budget,
-            parent_budget_remaining,
-            self.config.subagents.max_tokens_per_run,
-        ) {
-            Ok(v) => v,
-            Err(e) => return ToolResult::error(e),
-        };
+        let child_token_budget =
+            match compute_child_token_budget(requested_budget, parent_budget_remaining) {
+                Ok(v) => v,
+                Err(e) => return ToolResult::error(e),
+            };
 
         let db_for_count = self.db.clone();
         let active_count = match call_blocking(db_for_count, move |db| {
@@ -1581,28 +1623,6 @@ impl Tool for SessionsSpawnTool {
                 self.config.subagents.max_active_per_chat
             ));
         }
-        if let Some(parent_id) = parent_run_id.as_ref() {
-            let parent_id_for_count = parent_id.clone();
-            let active_children = match call_blocking(self.db.clone(), move |db| {
-                db.count_active_subagent_children(&parent_id_for_count)
-            })
-            .await
-            {
-                Ok(v) => v,
-                Err(e) => {
-                    return ToolResult::error(format!(
-                        "Failed checking active subagent child runs: {e}"
-                    ));
-                }
-            };
-            if active_children as usize >= self.config.subagents.max_children_per_run {
-                return ToolResult::error(format!(
-                    "Too many active child runs for this parent (limit: {})",
-                    self.config.subagents.max_children_per_run
-                ));
-            }
-        }
-
         let agent = match input.get("agent").and_then(|v| v.as_str()).map(str::trim) {
             Some(name) if !name.is_empty() => match self.agents.iter().find(|a| a.name == name) {
                 Some(agent) => Some(agent.clone()),
@@ -1758,6 +1778,7 @@ impl Tool for SessionsSpawnTool {
         let channel_registry = self.channel_registry.clone();
         let subagent_channel_registry = self.channel_registry.clone();
         let fan_in_channel_registry = self.channel_registry.clone();
+        let alert_channel_registry = self.channel_registry.clone();
         let caller_channel_for_event = auth.caller_channel.clone();
         TASK_RUNTIME.spawn(async move {
             let run_id_for_finish = run_id_async.clone();
@@ -1795,7 +1816,8 @@ impl Tool for SessionsSpawnTool {
             .await;
             log_subagent_event(db.clone(), &run_id_async, "running", None).await;
 
-            let timeout_secs = cfg.subagents.run_timeout_secs;
+            let stall_secs = cfg.subagents.stall_timeout_secs;
+            let progress = crate::engine::alerts::ProgressStamp::new();
             let run_future = run_sub_agent_task(RunSubAgentTaskParams {
                 config: cfg.clone(),
                 db: db.clone(),
@@ -1812,14 +1834,47 @@ impl Tool for SessionsSpawnTool {
                 agent: agent_async,
                 exit_criteria: exit_criteria_async,
                 local_cancel,
+                progress: progress.clone(),
             });
 
-            let final_outcome = if timeout_secs > 0 {
-                match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), run_future)
-                    .await
-                {
-                    Ok(result) => result,
-                    Err(_) => Err("timed_out".to_string()),
+            // Stall watch instead of a wall-clock timeout: no progress for
+            // `stall_timeout_secs` raises an alert; twice that stops the run.
+            let final_outcome = if stall_secs > 0 {
+                tokio::pin!(run_future);
+                let mut alerted = false;
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(
+                    (stall_secs / 4).clamp(1, 30),
+                ));
+                loop {
+                    tokio::select! {
+                        result = &mut run_future => break result,
+                        _ = ticker.tick() => {
+                            let idle = progress.idle_secs();
+                            if idle >= stall_secs.saturating_mul(2) {
+                                break Err(format!(
+                                    "timed_out: no progress for {} min (subagents.stall_timeout_secs = {stall_secs})",
+                                    idle / 60
+                                ));
+                            }
+                            if idle >= stall_secs && !alerted {
+                                alerted = true;
+                                crate::engine::alerts::raise(
+                                    &cfg,
+                                    db.clone(),
+                                    Some(&alert_channel_registry),
+                                    crate::engine::alerts::Alert::stalled(
+                                        chat_id,
+                                        &run_id_async,
+                                        idle,
+                                        stall_secs.saturating_mul(2),
+                                    ),
+                                )
+                                .await;
+                            } else if idle < stall_secs {
+                                alerted = false;
+                            }
+                        }
+                    }
                 }
             } else {
                 run_future.await
@@ -1828,7 +1883,7 @@ impl Tool for SessionsSpawnTool {
             let finish_status = match &final_outcome {
                 Ok(_) => "completed",
                 Err(err) if err == "cancelled" => "cancelled",
-                Err(err) if err == "timed_out" => "timed_out",
+                Err(err) if err.starts_with("timed_out") => "timed_out",
                 Err(err) if err.contains("budget_exceeded:") => "budget_exceeded",
                 Err(_) => "failed",
             };
@@ -1876,13 +1931,17 @@ impl Tool for SessionsSpawnTool {
                     .await;
                     log_subagent_event(db.clone(), &run_id_for_finish, "cancelled", None).await;
                 }
-                Err(err) if err == "timed_out" => {
+                Err(err) if err.starts_with("timed_out") => {
                     let rid = run_id_for_finish.clone();
+                    let reason = err
+                        .strip_prefix("timed_out: ")
+                        .unwrap_or("no progress")
+                        .to_string();
                     let _ = call_blocking(db.clone(), move |db| {
                         db.mark_subagent_finished(FinishSubagentRunParams {
                             run_id: &rid,
                             status: "timed_out",
-                            error_text: Some("Sub-agent run exceeded configured timeout"),
+                            error_text: Some(&format!("Sub-agent run stopped: {reason}")),
                             result_text: None,
                             artifact_json: None,
                             input_tokens: 0,
@@ -2561,7 +2620,9 @@ impl Tool for SubagentsSendTool {
 
         let spawn_tool =
             SessionsSpawnTool::new(&self.config, self.db.clone(), self.channel_registry.clone());
-        let remaining_budget = (parent.token_budget - parent.total_tokens).max(0);
+        // A parent without a budget (0) gives its follow-up none either.
+        let remaining_budget =
+            (parent.token_budget > 0).then(|| (parent.token_budget - parent.total_tokens).max(0));
         let parent_runtime = if parent.provider.starts_with("acp") {
             "acp"
         } else {
@@ -2757,22 +2818,17 @@ impl Tool for SubagentsOrchestrateTool {
         if packages.is_empty() {
             return ToolResult::error("work_packages must include at least one item".into());
         }
-        let max_workers = self
-            .config
-            .subagents
-            .orchestrate_max_workers
-            .min(self.config.subagents.max_children_per_run);
+        let max_workers = self.config.subagents.max_active_per_chat.max(1);
         let wait = input.get("wait").and_then(|v| v.as_bool()).unwrap_or(false);
         let wait_timeout_secs = input
             .get("wait_timeout_secs")
             .and_then(|v| v.as_u64())
             .unwrap_or(120)
             .clamp(1, 1200);
-        let total_budget = input
+        let requested_total = input
             .get("token_budget_total")
             .and_then(|v| v.as_i64())
-            .filter(|v| *v > 0)
-            .unwrap_or(self.config.subagents.max_tokens_per_run);
+            .filter(|v| *v > 0);
         let parent_run_id = input
             .get("__subagent_runtime")
             .and_then(|v| v.get("run_id"))
@@ -2780,23 +2836,32 @@ impl Tool for SubagentsOrchestrateTool {
             .map(str::to_string);
         let parent_meta = subagent_runtime_meta_from_input(&input);
         let parent_remaining = parent_meta.as_ref().and_then(|m| m.token_budget_remaining);
-        let total_budget = if let Some(remaining) = parent_remaining {
-            total_budget.min(remaining.max(0))
-        } else {
-            total_budget
+        // No budget unless the caller asks for one or the parent run has one.
+        let total_budget = match (requested_total, parent_remaining) {
+            (Some(total), Some(remaining)) => Some(total.min(remaining.max(0))),
+            (Some(total), None) => Some(total),
+            (None, Some(remaining)) => Some(remaining.max(0)),
+            (None, None) => None,
         };
-        if total_budget < 2_000 {
-            return ToolResult::error(format!(
-                "subagent budget exhausted for orchestration: remaining {} < 2000",
-                total_budget
-            ));
+        if let Some(total) = total_budget {
+            if total < 2_000 {
+                return ToolResult::error(format!(
+                    "subagent budget exhausted for orchestration: remaining {total} < 2000"
+                ));
+            }
         }
-        let max_workers_by_budget = (total_budget / 2_000).max(1) as usize;
-        let allowed_workers = max_workers.min(max_workers_by_budget).max(1);
+        let allowed_workers = match total_budget {
+            Some(total) => max_workers.min((total / 2_000).max(1) as usize),
+            None => max_workers,
+        };
         if packages.len() > allowed_workers {
             packages.truncate(allowed_workers);
         }
-        let each_budget = (total_budget / packages.len() as i64).clamp(2_000, total_budget);
+        // 0 = unlimited per worker.
+        let each_budget = total_budget
+            .map(|total| (total / packages.len() as i64).clamp(2_000, total))
+            .unwrap_or(0);
+        let total_budget = total_budget.unwrap_or(0);
 
         let spawn_tool =
             SessionsSpawnTool::new(&self.config, self.db.clone(), self.channel_registry.clone());
@@ -2847,7 +2912,7 @@ impl Tool for SubagentsOrchestrateTool {
                         "depth": meta.depth,
                         "runtime": meta.runtime.as_deref().unwrap_or("native"),
                         "runtime_target": meta.runtime_target.clone(),
-                        "token_budget_remaining": each_budget,
+                        "token_budget_remaining": (each_budget > 0).then_some(each_budget),
                     }),
                 );
                 serde_json::Value::Object(obj)
@@ -2979,7 +3044,7 @@ impl Tool for SubagentsOrchestrateTool {
                                 "depth": meta.depth,
                                 "runtime": meta.runtime.as_deref().unwrap_or("native"),
                                 "runtime_target": meta.runtime_target.clone(),
-                                "token_budget_remaining": each_budget,
+                                "token_budget_remaining": (each_budget > 0).then_some(each_budget),
                             }),
                         );
                     }
@@ -3710,13 +3775,24 @@ mod tests {
 
     #[test]
     fn test_compute_child_token_budget_respects_parent_remaining() {
-        let budget = compute_child_token_budget(Some(5000), Some(3000), 120000).unwrap();
+        let budget = compute_child_token_budget(Some(5000), Some(3000)).unwrap();
         assert_eq!(budget, 3000);
+        assert_eq!(compute_child_token_budget(None, Some(3000)).unwrap(), 3000);
+    }
+
+    #[test]
+    fn test_compute_child_token_budget_is_unlimited_by_default() {
+        assert_eq!(compute_child_token_budget(None, None).unwrap(), 0);
+        assert_eq!(compute_child_token_budget(Some(500), None).unwrap(), 2_000);
+        assert_eq!(
+            compute_child_token_budget(Some(90_000), None).unwrap(),
+            90_000
+        );
     }
 
     #[test]
     fn test_compute_child_token_budget_rejects_exhausted_parent() {
-        let err = compute_child_token_budget(None, Some(1500), 120000).unwrap_err();
+        let err = compute_child_token_budget(None, Some(1500)).unwrap_err();
         assert!(err.contains("budget exhausted"));
     }
 

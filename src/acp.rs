@@ -5,7 +5,7 @@ use crate::embedding;
 use crate::hooks::HookManager;
 use crate::llm;
 use crate::memory::MemoryManager;
-use crate::memory_backend::{MemoryBackend, MemoryMcpClient};
+use crate::memory_backend::MemoryBackend;
 use crate::runtime::AppState;
 use crate::skills::SkillManager;
 use crate::tools::ToolRegistry;
@@ -49,11 +49,8 @@ pub async fn serve(
     registry.register(Arc::new(AcpAdapter));
     let channel_registry = Arc::new(registry);
 
-    let memory_backend = Arc::new(MemoryBackend::new(
-        db.clone(),
-        MemoryMcpClient::discover(&mcp_manager),
-        &config.data_dir,
-    ));
+    crate::memory_backend::attach_configured_store(&db, &config).map_err(|e| anyhow::anyhow!(e))?;
+    let memory_backend = Arc::new(MemoryBackend::new(db.clone(), &config.data_dir));
     let tools = ToolRegistry::new(
         &config,
         channel_registry.clone(),
@@ -72,7 +69,10 @@ pub async fn serve(
         config: config.clone(),
         channel_registry,
         db: db.clone(),
-        memory: Arc::new(memory),
+        memory: {
+            memory.attach_store(db.clone());
+            Arc::new(memory)
+        },
         skills: Arc::new(skills),
         hooks: Arc::new(HookManager::from_config(&config).with_db(db.clone())),
         llm: Arc::from(llm),

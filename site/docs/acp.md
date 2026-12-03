@@ -87,7 +87,32 @@ Current behavior:
 - ACP file read/write and terminal methods are exposed to the external agent inside that workspace
 - `subagents_send` inherits the runtime and `runtime_target` from the focused ACP run
 - `subagents_log` records ACP permission, plan, tool-call, file, and terminal events
-- ACP permission requests are target-configurable with `auto_approve`; treat enabled auto-approve as an explicit operator opt-in
+- ACP permission requests go to the chat unless the target sets `auto_approve: true` (default `false`, see below)
+- the external agent is not put in MicroClaw's shell sandbox by default: it brings its own, and nesting them often breaks it. Set `sandbox: true` on a target to run it under the OS sandbox anyway (the `sandbox.*` policy: write the working directory, temp and `sandbox.writable_roots`, credential directories hidden, network allowed so it can reach its model API). Inherited credential variables are withheld, so put the agent's API key in the target's `env` or `sandbox.credential_env_allowlist`, and add its own state directory (for example `~/.claude`) to `sandbox.writable_roots`. Without an OS sandbox on the machine such a target refuses to start
+- stopping a run (`/stop`, `subagents_kill`, a stall) kills the agent's whole process tree: a process group on Unix, a Job Object with kill-on-close on Windows, so shells, test runners and language servers it started go too
+
+### Permission requests in the chat
+
+When the external agent asks permission (write a file, run a command), the
+request goes to the chat that started the run:
+
+- On channels with buttons (Telegram, Discord, Slack, Feishu, Web) it arrives
+  as a message with one button per option the agent offered (for example
+  Allow / Allow always / Reject). Elsewhere (webhook) the options are
+  numbered and answered with `/answer <id> <n>`.
+- Only an operator may answer (`operators`; any member when the channel has no
+  operator list). An answer counts once; a second tap is told the request was
+  already answered.
+- A request not answered within 30 minutes is denied, and the agent gets its
+  reject option.
+- While the run waits for an answer, the stall watchdog does not count it as
+  stalled.
+- Requests are stored in `pending_approvals`. The agent that asked lives in
+  this process only, so after a restart unanswered requests are closed as
+  `interrupted`; a late tap answers that nothing was approved.
+- Set `auto_approve: true` on a target to approve its requests without
+  asking (the old behavior); the config self-check warns about it. Hosts
+  without a chat (SDK, `microclaw run`) deny the requests.
 
 ## Quick verification
 

@@ -46,27 +46,28 @@ pub struct MemoryTurn {
     pub sender_name: Option<String>,
     /// The user message being answered.
     pub message_id: Option<String>,
+    /// The person's other sender keys (linked with `/link`).
+    #[serde(default)]
+    pub linked: Vec<String>,
 }
 
 impl MemoryTurn {
     /// The recall scope for this turn.
     pub fn scope(&self) -> MemoryScope {
-        if self.shared {
+        let scope = if self.shared {
             MemoryScope::shared_for(self.sender.as_deref())
         } else {
-            MemoryScope::unscoped()
-        }
+            MemoryScope::private_for(self.sender.as_deref())
+        };
+        scope.with_linked(self.linked.clone())
     }
 
-    /// Provenance for a memory written during this turn. Only a shared
-    /// chat gives a memory an owner; `chat_wide` writes never do.
+    /// Provenance for a memory written during this turn: owned by the
+    /// person answered (so it follows them to their other chats and stays
+    /// theirs if the chat becomes shared); `chat_wide` writes never are.
     pub fn provenance(&self, detail: impl Into<String>, chat_wide: bool) -> MemoryProvenance {
         MemoryProvenance {
-            sender: if chat_wide || !self.shared {
-                None
-            } else {
-                self.sender.clone()
-            },
+            sender: if chat_wide { None } else { self.sender.clone() },
             sender_name: self.sender_name.clone(),
             origin_message_id: self.message_id.clone(),
             origin_detail: Some(detail.into()),
@@ -112,6 +113,9 @@ pub(crate) async fn begin_memory_turn(
         if user_turn && scope_sender.is_some() {
             turn.sender = scope_sender;
         }
+        if let Some(sender) = turn.sender.clone() {
+            turn.linked = db.person_keys_for(&sender)?.into_iter().skip(1).collect();
+        }
         if let Ok(json) = serde_json::to_string(&turn) {
             db.set_runtime_meta(&memory_turn_key(chat_id), &json)?;
         }
@@ -153,6 +157,10 @@ fn turn_from_latest_message(
             .remove(&m.id),
         None => None,
     };
+    let linked = match key.as_deref() {
+        Some(k) => db.person_keys_for(k)?.into_iter().skip(1).collect(),
+        None => Vec::new(),
+    };
     Ok(MemoryTurn {
         shared,
         sender: key,
@@ -161,6 +169,7 @@ fn turn_from_latest_message(
             .map(|m| m.sender_name.trim().to_string())
             .filter(|s| !s.is_empty()),
         message_id: latest.map(|m| m.id),
+        linked,
     })
 }
 
@@ -646,6 +655,15 @@ impl ShortcutLang {
         }
     }
 
+    fn saved_later(self, content: &str) -> String {
+        match self {
+            Self::Zh => format!("记住了：{content}（记忆库暂时连不上，恢复后自动保存）"),
+            Self::En => format!(
+                "Noted: {content} (the memory store is unreachable; it is saved as soon as it is back)"
+            ),
+        }
+    }
+
     fn updated(self, id: i64, content: &str) -> String {
         match self {
             Self::Zh => format!("记住了，已更新（#{id}）：{content}"),
@@ -783,6 +801,7 @@ async fn explicit_memory_reply(
         sender: sender_key,
         sender_name: Some(last_user.sender_name.trim().to_string()).filter(|s| !s.is_empty()),
         message_id: Some(last_user.id.clone()),
+        linked: Vec::new(),
     };
     let existing: Vec<Memory> = state
         .memory_backend
@@ -858,24 +877,20 @@ async fn explicit_memory_reply(
     }
 
     let content_for_insert = explicit_content.clone();
-    let inserted_id = state
+    let remembered = state
         .memory_backend
-        .insert_memory_with_metadata(
+        .remember(
             Some(chat_id),
             &content_for_insert,
             "KNOWLEDGE",
             "explicit",
             0.95,
+            &turn.provenance("\"remember that …\" in chat (no model call)", false),
         )
         .await?;
-    let _ = state
-        .memory_backend
-        .annotate_memory(
-            inserted_id,
-            &turn.provenance("\"remember that …\" in chat (no model call)", false),
-            true,
-        )
-        .await;
+    let Some(inserted_id) = remembered.id() else {
+        return Ok(Some(lang.saved_later(&explicit_content)));
+    };
 
     #[cfg(feature = "sqlite-vec")]
     {
@@ -1203,7 +1218,12 @@ pub(crate) async fn build_db_memory_context_for_turn(
         .await
     {
         Ok(m) => m,
-        Err(_) => return String::new(),
+        Err(e) => {
+            // No silent fallback: the turn goes on without recalled memories
+            // and the watchdog raises a `memory_store` alert.
+            tracing::warn!("memory recall skipped for chat {chat_id}: {e}");
+            return String::new();
+        }
     };
     // Running jokes are recalled separately, only on turns where humour fits
     // (`build_rapport_context_for_turn`).

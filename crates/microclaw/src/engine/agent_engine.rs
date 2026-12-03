@@ -816,7 +816,7 @@ fn truncate_for_log(text: &str, max_chars: usize) -> String {
     }
 }
 
-fn summarize_tool_uses_for_log(
+pub(crate) fn summarize_tool_uses_for_log(
     blocks: &[ResponseContentBlock],
     max_calls: usize,
     max_input_chars: usize,
@@ -845,7 +845,11 @@ fn summarize_tool_uses_for_log(
     truncate_for_log(&parts.join("; "), max_total_chars)
 }
 
-fn tool_use_fingerprint(blocks: &[ResponseContentBlock]) -> Option<String> {
+/// Identical tool-call rounds in a row that count as a stuck loop: the run
+/// stops and the watchdog raises a `looping` alert (main loop and sub-agents).
+pub(crate) const MAX_IDENTICAL_TOOL_USE_STREAK: usize = 6;
+
+pub(crate) fn tool_use_fingerprint(blocks: &[ResponseContentBlock]) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     for block in blocks {
         if let ResponseContentBlock::ToolUse { name, input, .. } = block {
@@ -2202,6 +2206,9 @@ async fn process_with_agent_logic(
     if let Some(voice) = crate::engine::persona::render_static_guidance(&persona) {
         system_prompt.push_str(&voice);
     }
+    if let Some(role) = crate::engine::roles::active_role(&state.config, chat_id) {
+        system_prompt.push_str(&role.prompt_section());
+    }
     // Chat surfaces never get a bot that claims to be human; stable text, so
     // it stays in the cached prefix.
     let safety_chat = crate::engine::config::is_chat_channel(
@@ -2748,7 +2755,6 @@ async fn process_with_agent_logic(
     let mut consecutive_send_message_calls: usize = 0;
     let mut last_tool_use_fingerprint: Option<String> = None;
     let mut repeated_tool_use_streak: usize = 0;
-    const MAX_IDENTICAL_TOOL_USE_STREAK: usize = 6;
     // Sliding history of the last N (tool_name, args_hash) keys, used by
     // the duplicate-call circuit breaker to short-circuit calls that have
     // already been issued too many times.
@@ -2818,7 +2824,12 @@ async fn process_with_agent_logic(
     let mut file_modifying_tool_used = false;
     let mut tools_used_this_turn: Vec<String> = Vec::new();
     let mut self_recheck_done = false;
-    for iteration in 0..state.config.max_tool_iterations {
+    // 0 = no step limit: the turn runs until the work is done.
+    let iteration_limit = match state.config.max_tool_iterations {
+        0 => usize::MAX,
+        limit => limit,
+    };
+    for iteration in 0..iteration_limit {
         // Budgets: stop at this iteration boundary once a limit is crossed
         // (every earlier tool call already has its result).
         if iteration > 0 {
@@ -3190,6 +3201,18 @@ async fn process_with_agent_logic(
                     tool_calls = %repeated_calls,
                     "Detected repeated identical tool_use turns; aborting loop"
                 );
+                crate::engine::alerts::raise(
+                    &state.config,
+                    state.db.clone(),
+                    Some(&state.channel_registry),
+                    crate::engine::alerts::Alert::looping(
+                        chat_id,
+                        None,
+                        repeated_tool_use_streak,
+                        &summarize_tool_uses_for_log(&response.content, 3, 120, 400),
+                    ),
+                )
+                .await;
                 let text = format!(
                     "I stopped because the model repeated the same tool calls {repeated_tool_use_streak} times in a row. Please rephrase your request or ask me to continue with a specific next step."
                 );
@@ -3872,6 +3895,7 @@ async fn process_with_agent_logic(
 
             // Inject iteration budget warning if approaching the limit
             let max_iter = state.config.max_tool_iterations;
+            // `checked_div` below yields no warning when there is no limit (0).
             let current_iter = iteration + 1; // 1-based
             let budget_warning = (current_iter * 100).checked_div(max_iter).and_then(|pct| {
                 let remaining = max_iter.saturating_sub(current_iter);
@@ -4330,6 +4354,10 @@ pub(crate) fn load_soul_content(
     caller_channel: &str,
     chat_id: i64,
 ) -> Option<String> {
+    // A role chosen for this chat (`/role use`) is the persona.
+    if let Some(role) = crate::engine::roles::active_role(config, chat_id) {
+        return Some(role.persona);
+    }
     let data_root_dir = effective_data_root_dir(config);
     let runtime_data_dir = effective_runtime_data_dir(config);
     let souls_dir = config.souls_data_dir();

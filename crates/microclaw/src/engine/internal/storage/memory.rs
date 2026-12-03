@@ -1,15 +1,116 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
+use crate::engine::internal::storage::db::Database;
 use crate::protocol::redact;
 
+/// The memory documents: the global, per-bot and per-chat AGENTS.md and the
+/// per-chat USER.md. Once the runtime attaches its database
+/// ([`MemoryManager::attach_store`]) they live in the memory store
+/// (`memory_documents`, keyed by [`MemoryManager::scope_for`]); a document
+/// still on disk from an earlier version is imported on first read and the
+/// file renamed to `*.imported`. Without a store (unit tests) they are files
+/// under `<data_dir>/groups/`.
 pub struct MemoryManager {
     data_dir: PathBuf,
+    store: OnceLock<Arc<Database>>,
+}
+
+/// Which memory document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryDocument<'a> {
+    Global,
+    Bot(&'a str),
+    Chat(&'a str, i64),
+    UserModel(&'a str, i64),
 }
 
 impl MemoryManager {
     pub fn new(data_dir: &str) -> Self {
         MemoryManager {
             data_dir: PathBuf::from(data_dir).join("groups"),
+            store: OnceLock::new(),
+        }
+    }
+
+    /// Keep the documents in `db`'s memory store from now on.
+    pub fn attach_store(&self, db: Arc<Database>) {
+        let _ = self.store.set(db);
+    }
+
+    /// Store key of a document.
+    pub fn scope_for(doc: MemoryDocument<'_>) -> String {
+        match doc {
+            MemoryDocument::Global => "global".into(),
+            MemoryDocument::Bot(channel) => format!("bot:{}", channel.trim()),
+            MemoryDocument::Chat(channel, chat_id) => format!("chat:{}:{chat_id}", channel.trim()),
+            MemoryDocument::UserModel(channel, chat_id) => {
+                format!("user:{}:{chat_id}", channel.trim())
+            }
+        }
+    }
+
+    fn path_for(&self, doc: MemoryDocument<'_>) -> PathBuf {
+        match doc {
+            MemoryDocument::Global => self.global_memory_path(),
+            MemoryDocument::Bot(channel) => self.bot_memory_path(channel),
+            MemoryDocument::Chat(channel, chat_id) => self.chat_memory_path(channel, chat_id),
+            MemoryDocument::UserModel(channel, chat_id) => {
+                self.chat_user_model_path(channel, chat_id)
+            }
+        }
+    }
+
+    /// Read a document (`None` when there is none or the store failed).
+    pub fn read_document(&self, doc: MemoryDocument<'_>) -> Option<String> {
+        let path = self.path_for(doc);
+        let Some(db) = self.store.get() else {
+            return std::fs::read_to_string(path).ok();
+        };
+        let scope = Self::scope_for(doc);
+        match db.get_memory_document(&scope) {
+            Ok(Some(content)) => Some(content),
+            Ok(None) => import_document_file(db, &scope, &path),
+            Err(e) => {
+                tracing::warn!("memory document {scope}: {e}");
+                None
+            }
+        }
+    }
+
+    /// Write a document (credentials and PII are redacted first).
+    pub fn write_document(&self, doc: MemoryDocument<'_>, content: &str) -> std::io::Result<()> {
+        let content = redact::redact(content);
+        let path = self.path_for(doc);
+        let Some(db) = self.store.get() else {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            return std::fs::write(path, content);
+        };
+        db.put_memory_document(&Self::scope_for(doc), &content)
+            .map_err(std::io::Error::other)
+    }
+
+    /// Remove a document. `Ok(true)` when there was one.
+    pub fn clear_document(&self, doc: MemoryDocument<'_>) -> std::io::Result<bool> {
+        let path = self.path_for(doc);
+        if let Some(db) = self.store.get() {
+            let removed = db
+                .delete_memory_document(&Self::scope_for(doc))
+                .map_err(std::io::Error::other)?;
+            // A not-yet-imported file would come back on the next read.
+            let file_removed = match std::fs::remove_file(&path) {
+                Ok(()) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(e) => return Err(e),
+            };
+            return Ok(removed || file_removed);
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
         }
     }
 
@@ -28,10 +129,9 @@ impl MemoryManager {
         self.data_dir.join(channel.trim()).join("AGENTS.md")
     }
 
-    /// Per-chat user-model file. Mirrors Hermes' USER.md split from
-    /// MEMORY.md: a single curated narrative about who the user is, kept
-    /// separate from atomic memories so it can be loaded as one coherent
-    /// block at the top of the system prompt.
+    /// Per-chat user-model document: a single curated narrative about who
+    /// the user is, kept separate from atomic memories so it can be loaded
+    /// as one coherent block at the top of the system prompt.
     fn chat_user_model_path(&self, channel: &str, chat_id: i64) -> PathBuf {
         self.data_dir
             .join(channel.trim())
@@ -40,60 +140,42 @@ impl MemoryManager {
     }
 
     pub fn read_global_memory(&self) -> Option<String> {
-        let path = self.global_memory_path();
-        std::fs::read_to_string(path).ok()
+        self.read_document(MemoryDocument::Global)
     }
 
     pub fn read_chat_user_model(&self, channel: &str, chat_id: i64) -> Option<String> {
-        let path = self.chat_user_model_path(channel, chat_id);
-        std::fs::read_to_string(path).ok()
+        self.read_document(MemoryDocument::UserModel(channel, chat_id))
     }
 
-    /// Remove the per-chat USER.md file. Returns Ok(true) when a file was
-    /// removed, Ok(false) when there was nothing to remove. Used by the
-    /// `/user clear` slash command so the curator can rebuild from scratch.
+    /// Remove the per-chat USER.md. Returns Ok(true) when one was removed,
+    /// Ok(false) when there was nothing to remove. Used by the `/user clear`
+    /// slash command so the curator can rebuild from scratch.
     pub fn clear_chat_user_model(&self, channel: &str, chat_id: i64) -> std::io::Result<bool> {
-        let path = self.chat_user_model_path(channel, chat_id);
-        match std::fs::remove_file(&path) {
-            Ok(()) => Ok(true),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(e),
-        }
+        self.clear_document(MemoryDocument::UserModel(channel, chat_id))
     }
 
+    /// Redacts PII / credentials first: the reflector LLM was asked to never
+    /// invent facts, but raw conversation excerpts include things like API
+    /// keys and emails the model might have quoted into the narrative.
     pub fn write_chat_user_model(
         &self,
         channel: &str,
         chat_id: i64,
         content: &str,
     ) -> std::io::Result<()> {
-        let path = self.chat_user_model_path(channel, chat_id);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        // Redact PII / credentials before USER.md hits disk. The reflector
-        // LLM was asked to never invent facts, but raw conversation excerpts
-        // include things like API keys and emails the model might have
-        // verbatim-quoted into the narrative.
-        std::fs::write(path, redact::redact(content))
+        self.write_document(MemoryDocument::UserModel(channel, chat_id), content)
     }
 
     pub fn read_chat_memory(&self, channel: &str, chat_id: i64) -> Option<String> {
-        let path = self.chat_memory_path(channel, chat_id);
-        std::fs::read_to_string(path).ok()
+        self.read_document(MemoryDocument::Chat(channel, chat_id))
     }
 
     pub fn read_bot_memory(&self, channel: &str) -> Option<String> {
-        let path = self.bot_memory_path(channel);
-        std::fs::read_to_string(path).ok()
+        self.read_document(MemoryDocument::Bot(channel))
     }
 
     pub fn write_global_memory(&self, content: &str) -> std::io::Result<()> {
-        let path = self.global_memory_path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, redact::redact(content))
+        self.write_document(MemoryDocument::Global, content)
     }
 
     pub fn write_chat_memory(
@@ -102,19 +184,11 @@ impl MemoryManager {
         chat_id: i64,
         content: &str,
     ) -> std::io::Result<()> {
-        let path = self.chat_memory_path(channel, chat_id);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, redact::redact(content))
+        self.write_document(MemoryDocument::Chat(channel, chat_id), content)
     }
 
     pub fn write_bot_memory(&self, channel: &str, content: &str) -> std::io::Result<()> {
-        let path = self.bot_memory_path(channel);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, redact::redact(content))
+        self.write_document(MemoryDocument::Bot(channel), content)
     }
 
     pub fn build_memory_context(&self, channel: &str, chat_id: i64) -> String {
@@ -163,6 +237,25 @@ impl MemoryManager {
 
         context
     }
+}
+
+/// Move a document file from an earlier version into the store.
+fn import_document_file(db: &Database, scope: &str, path: &Path) -> Option<String> {
+    let content = std::fs::read_to_string(path).ok()?;
+    match db.put_memory_document(scope, &content) {
+        Ok(()) => {
+            let mut done = path.as_os_str().to_owned();
+            done.push(".imported");
+            if let Err(e) = std::fs::rename(path, &done) {
+                tracing::warn!(
+                    "memory document {scope}: imported, but {}: {e}",
+                    path.display()
+                );
+            }
+        }
+        Err(e) => tracing::warn!("memory document {scope}: import failed: {e}"),
+    }
+    Some(content)
 }
 
 /// Keep the general part of a chat AGENTS.md and only the
@@ -401,6 +494,43 @@ mod tests {
         let ctx = mm.build_memory_context("telegram", 100);
         // Whitespace-only content should be ignored
         assert!(ctx.is_empty());
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn documents_live_in_the_store_once_attached() {
+        let (mm, dir) = test_memory_manager();
+        // A file from an earlier version.
+        mm.write_chat_memory("telegram", 7, "old notes").unwrap();
+        let db_dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::new(db_dir.path().to_str().unwrap()).unwrap());
+        mm.attach_store(db.clone());
+        assert_eq!(
+            mm.read_chat_memory("telegram", 7).as_deref(),
+            Some("old notes")
+        );
+        assert!(
+            !mm.chat_memory_path("telegram", 7).exists(),
+            "file imported"
+        );
+        assert_eq!(
+            db.get_memory_document("chat:telegram:7")
+                .unwrap()
+                .as_deref(),
+            Some("old notes")
+        );
+        mm.write_global_memory("token sk-proj-ABCDEFGHIJKLMNOP1234567890")
+            .unwrap();
+        assert!(!mm.global_memory_path().exists());
+        assert!(!db
+            .get_memory_document("global")
+            .unwrap()
+            .unwrap()
+            .contains("ABCDEFGHIJ"));
+        mm.write_chat_user_model("telegram", 7, "narrative")
+            .unwrap();
+        assert!(mm.clear_chat_user_model("telegram", 7).unwrap());
+        assert!(mm.read_chat_user_model("telegram", 7).is_none());
         cleanup(&dir);
     }
 }

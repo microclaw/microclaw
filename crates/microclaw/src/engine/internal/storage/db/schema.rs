@@ -7,7 +7,7 @@
 
 use super::*;
 
-pub(crate) const SCHEMA_VERSION_CURRENT: i64 = 48;
+pub(crate) const SCHEMA_VERSION_CURRENT: i64 = 49;
 
 /// Oldest schema this binary upgrades from: the one MicroClaw 0.31.0 shipped.
 /// An older data directory must be opened by 0.31.0 first (see
@@ -38,6 +38,12 @@ pub(crate) const MIGRATION_NOTES: &[(i64, &str)] = &[
         48,
         "inner life (1.2): dream runs with snapshots, agenda items (open loops, the \
          bot's own intents, watches) and the proactive decision log",
+    ),
+    (
+        49,
+        "watchdog and long-term memory (1.4): alerts, people linked across channels, \
+         memory documents (chat AGENTS.md) in the database, the memory write queue and \
+         pending external-agent approvals",
     ),
 ];
 
@@ -2064,6 +2070,74 @@ pub(crate) fn apply_schema_migrations(conn: &Connection) -> Result<(), MicroClaw
         )?;
         set_schema_version(conn, 48)?;
         version = 48;
+    }
+    if version < 49 {
+        // Watchdog and long-term memory (1.4). `alerts` is one row per alert
+        // kind and chat, counted while it repeats within the quiet window.
+        // `persons` / `person_links` tie sender keys from several channels to
+        // one person, so memory follows them. `memory_documents` replaces the
+        // per-chat AGENTS.md files. `memory_write_queue` holds memory writes
+        // a remote memory backend did not take, replayed in order.
+        // `pending_approvals` keeps external-agent permission requests across
+        // restarts.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS alerts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                chat_id INTEGER NOT NULL,
+                run_id TEXT,
+                detail TEXT NOT NULL,
+                count INTEGER NOT NULL DEFAULT 1,
+                first_at TEXT NOT NULL,
+                last_at TEXT NOT NULL,
+                notified_at TEXT
+             );
+             CREATE INDEX IF NOT EXISTS idx_alerts_kind_chat_last
+                ON alerts(kind, chat_id, last_at);
+             CREATE INDEX IF NOT EXISTS idx_alerts_last ON alerts(last_at);
+             CREATE TABLE IF NOT EXISTS persons (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                display_name TEXT,
+                created_at TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS person_links (
+                sender_key TEXT PRIMARY KEY,
+                person_id INTEGER NOT NULL,
+                linked_at TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS idx_person_links_person ON person_links(person_id);
+             CREATE TABLE IF NOT EXISTS memory_documents (
+                scope TEXT PRIMARY KEY,
+                content TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS memory_write_queue (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                op TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'pending',
+                last_error TEXT,
+                created_at TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS pending_approvals (
+                id TEXT PRIMARY KEY,
+                chat_id INTEGER NOT NULL,
+                caller_channel TEXT NOT NULL,
+                run_id TEXT,
+                title TEXT NOT NULL,
+                options_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                choice TEXT,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                resolved_at TEXT
+             );
+             CREATE INDEX IF NOT EXISTS idx_pending_approvals_chat_status
+                ON pending_approvals(chat_id, status);",
+        )?;
+        set_schema_version(conn, 49)?;
+        version = 49;
     }
     if version != SCHEMA_VERSION_CURRENT {
         set_schema_version(conn, SCHEMA_VERSION_CURRENT)?;

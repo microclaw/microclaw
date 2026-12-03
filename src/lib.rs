@@ -1,4 +1,6 @@
 pub mod acp;
+pub mod alert_notify;
+pub mod approval_notify;
 pub mod canary;
 pub mod channels;
 pub mod doctor;

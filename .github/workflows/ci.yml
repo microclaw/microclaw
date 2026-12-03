@@ -108,6 +108,36 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  # The long-term memory store against a real Postgres with pgvector: every
+  # store test that looks for MICROCLAW_TEST_POSTGRES_URL runs here (each in
+  # its own schema); locally they are skipped when the variable is unset.
+  memory-postgres:
+    name: Memory store (Postgres + pgvector)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: microclaw
+          POSTGRES_PASSWORD: microclaw
+          POSTGRES_DB: microclaw_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U microclaw"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      MICROCLAW_TEST_POSTGRES_URL: postgres://microclaw:microclaw@localhost:5432/microclaw_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.96.1
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p microclaw --lib --features memory-postgres,sqlite-vec
+
   # GitHub's macOS arm64 runners are rarely available ("job was not acquired
   # by Runner"), which failed CI and blocked releases. Since 1.2.5 the macOS
   # checks run locally (scripts/release_macos_local.sh); this job only runs

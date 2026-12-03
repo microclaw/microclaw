@@ -260,7 +260,7 @@ pub fn validate_execution_policy(
     match policy {
         ToolExecutionPolicy::HostOnly => Ok(()),
         ToolExecutionPolicy::SandboxOnly => {
-            if sandbox_mode == SandboxMode::All && sandbox_runtime_available {
+            if sandbox_mode != SandboxMode::Off && sandbox_runtime_available {
                 Ok(())
             } else {
                 Err(format!(

@@ -6,6 +6,7 @@ GET /api/v1/a2a/agent-card
 POST /api/v1/a2a/message
 GET /api/v1/agenda
 PATCH /api/v1/agenda/:id
+GET /api/v1/alerts
 GET /api/v1/approvals
 POST /api/v1/approvals/:id
 GET /api/v1/audit
@@ -20,6 +21,7 @@ POST /api/v1/auth/password
 GET /api/v1/auth/status
 POST /api/v1/chat
 POST /api/v1/chat/stream
+PUT /api/v1/chats/:chat_id/role
 GET /api/v1/config
 PUT /api/v1/config
 GET /api/v1/config/self_check
@@ -59,6 +61,7 @@ GET /api/v1/pairing/devices
 DELETE /api/v1/pairing/devices/:id
 GET /api/v1/pairing/whoami
 GET /api/v1/proactive/logs
+GET /api/v1/roles
 GET /api/v1/runs/:run_id
 POST /api/v1/runs/:run_id/cancel
 GET /api/v1/runs/:run_id/events

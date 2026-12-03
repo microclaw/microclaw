@@ -47,7 +47,7 @@ impl PluginExecutionPolicy {
             PluginExecutionPolicy::HostOnly => true,
             PluginExecutionPolicy::Dual => true,
             PluginExecutionPolicy::SandboxOnly => {
-                sandbox_mode == SandboxMode::All && sandbox_runtime_available
+                sandbox_mode != SandboxMode::Off && sandbox_runtime_available
             }
         }
     }
@@ -926,7 +926,7 @@ async fn execute_command_with_policy(
         }
         PluginExecutionPolicy::SandboxOnly => router.exec(&session_key, command, &opts).await,
         PluginExecutionPolicy::Dual => {
-            if router.mode() == SandboxMode::All {
+            if router.is_active() {
                 router.exec(&session_key, command, &opts).await
             } else {
                 crate::engine::internal::tool_runtime::sandbox::exec_host_command(command, &opts)
@@ -1512,7 +1512,9 @@ tools:
         )
         .unwrap();
 
-        let cfg = config_with_plugins_dir(&root);
+        let mut cfg = config_with_plugins_dir(&root);
+        // No sandbox: a sandbox-only plugin tool is refused.
+        cfg.sandbox.mode = crate::engine::config::SandboxMode::Off;
         let auth_input = json!({
             "__microclaw_auth": {
                 "caller_channel": "web",

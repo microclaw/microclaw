@@ -311,12 +311,13 @@ You: Show details for the latest subagent run
 
 **Expected**: The run appears with a durable ID, progress can be inspected, and the run can be continued or cancelled.
 
-If you hit `budget_exceeded`, raise:
+Sub-agent runs have no step, token or time cap. A run that makes no progress
+for `subagents.stall_timeout_secs` (default 600) raises a `stalled` alert and is
+cancelled after twice that; raise it for slow workers:
 
 ```yaml
 subagents:
-  max_tokens_per_run: 400000
-  run_timeout_secs: 1800
+  stall_timeout_secs: 1800
 ```
 
 ---

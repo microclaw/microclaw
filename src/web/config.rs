@@ -303,6 +303,7 @@ pub(super) async fn api_config_self_check(
     let sandbox_mode = match state.app_state.config.sandbox.mode {
         crate::config::SandboxMode::All => "all",
         crate::config::SandboxMode::Off => "off",
+        crate::config::SandboxMode::Auto => "auto",
     };
     let execution_policy_items = [
         "bash",
@@ -344,7 +345,7 @@ pub(super) async fn api_config_self_check(
             "has_entries": has_entries
         })
     });
-    let memory_backend_health = state.app_state.memory_backend.provider_health_snapshot();
+    let memory_backend_health = state.app_state.memory_backend.health();
 
     let open_channels = state.app_state.config.channels_without_operators();
     if !open_channels.is_empty() {
@@ -388,16 +389,21 @@ pub(super) async fn api_config_self_check(
             message: "Sandbox is disabled; bash tool executes on host by default.".to_string(),
         });
     } else if !sandbox_runtime_available {
+        let auto = state.app_state.config.sandbox.mode == crate::config::SandboxMode::Auto;
         warnings.push(ConfigWarning {
             code: "sandbox_runtime_unavailable",
-            severity: if state.app_state.config.sandbox.require_runtime {
+            severity: if !auto && state.app_state.config.sandbox.require_runtime {
                 "high"
             } else {
                 "medium"
             },
-            message:
-                "Sandbox is enabled but container runtime is unavailable; execution may fall back to host."
-                    .to_string(),
+            message: if auto {
+                "Sandbox mode is auto but no sandbox backend (bubblewrap, Seatbelt, Docker) is available here; shell commands run on the host."
+                    .to_string()
+            } else {
+                "Sandbox is enabled but no sandbox backend is available; execution may fall back to host."
+                    .to_string()
+            },
         });
     }
     if !state
@@ -663,43 +669,20 @@ pub(super) async fn api_config_self_check(
             message: "Reflector is enabled but recorded 0 runs in the last 24h.".to_string(),
         });
     }
-    if memory_backend_health.external_provider_enabled
-        && memory_backend_health.startup_probe_ok == Some(false)
-    {
+    if !memory_backend_health.ok {
         warnings.push(ConfigWarning {
-            code: "memory_provider_startup_probe_failed",
+            code: "memory_store_unavailable",
             severity: "high",
             message: format!(
-                "External memory provider startup probe failed{}",
+                "Memory store ({}) is failing ({} in a row){}; new memories are queued and \
+                 recall is skipped until it is back.",
+                memory_backend_health.backend,
+                memory_backend_health.consecutive_failures,
                 memory_backend_health
-                    .startup_probe_message
+                    .last_error
                     .as_deref()
                     .map(|m| format!(": {m}"))
                     .unwrap_or_default()
-            ),
-        });
-    }
-    if memory_backend_health.consecutive_primary_failures >= 3 {
-        warnings.push(ConfigWarning {
-            code: "memory_provider_primary_failures_high",
-            severity: "high",
-            message: format!(
-                "External memory provider has {} consecutive primary failures; SQLite fallback is active.",
-                memory_backend_health.consecutive_primary_failures
-            ),
-        });
-    }
-    if memory_backend_health.total_fallbacks >= 5 {
-        warnings.push(ConfigWarning {
-            code: "memory_provider_fallbacks_detected",
-            severity: "medium",
-            message: format!(
-                "External memory provider has fallen back to SQLite {} times. Last reason: {}",
-                memory_backend_health.total_fallbacks,
-                memory_backend_health
-                    .last_fallback_reason
-                    .as_deref()
-                    .unwrap_or("unknown")
             ),
         });
     }

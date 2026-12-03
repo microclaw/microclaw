@@ -90,6 +90,8 @@ export const paths = {
   agenda: (includeClosed = false) => `${API_PREFIX}/agenda${q({ include_closed: includeClosed ? 'true' : undefined })}`,
   agendaItem: (id: number) => `${API_PREFIX}/agenda/${seg(id)}`,
   proactiveLogs: (limit = 20) => `${API_PREFIX}/proactive/logs${q({ limit })}`,
+  roles: (chatId?: number) => `${API_PREFIX}/roles${q({ chat_id: chatId })}`,
+  chatRole: (chatId: number) => `${API_PREFIX}/chats/${seg(chatId)}/role`,
 } as const
 
 // Static assets served next to the bundle (not part of the versioned API).

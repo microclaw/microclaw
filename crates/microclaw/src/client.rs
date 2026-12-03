@@ -219,8 +219,10 @@ impl MicroClaw {
         let (mode, local, runtime_available) = engine.sandbox_state();
         Ok(match (mode, local) {
             (SandboxMode::Off, _) => SandboxBackend::None,
-            (SandboxMode::All, Some(name)) => SandboxBackend::from_local_name(name),
-            (SandboxMode::All, None) => {
+            (SandboxMode::All | SandboxMode::Auto, Some(name)) => {
+                SandboxBackend::from_local_name(name)
+            }
+            (SandboxMode::All | SandboxMode::Auto, None) => {
                 if runtime_available && engine.sandbox_backend_config() != Configured::Local {
                     SandboxBackend::Container
                 } else {

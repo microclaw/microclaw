@@ -94,7 +94,12 @@ fn state_with(base: &std::path::Path, llm: RecordingLlm) -> Arc<AppState> {
     cfg.working_dir_isolation = WorkingDirIsolation::Shared;
     cfg.web_port = 3900;
     let db = Arc::new(Database::new(runtime_dir.to_str().unwrap()).unwrap());
+    // With MICROCLAW_TEST_POSTGRES_URL set (CI job `memory-postgres`) every
+    // scoping test runs against the Postgres store.
+    crate::engine::internal::storage::db::memstore::tests::attach_test_postgres(&db);
     let memory_backend = Arc::new(MemoryBackend::local_only(db.clone()));
+    let memory = MemoryManager::new(runtime_dir.to_str().unwrap());
+    memory.attach_store(db.clone());
     let mut registry = ChannelRegistry::new();
     registry.register(Arc::new(GroupAdapter));
     let channel_registry = Arc::new(registry);
@@ -102,7 +107,7 @@ fn state_with(base: &std::path::Path, llm: RecordingLlm) -> Arc<AppState> {
         config: cfg.clone(),
         channel_registry: channel_registry.clone(),
         db: db.clone(),
-        memory: Arc::new(MemoryManager::new(runtime_dir.to_str().unwrap())),
+        memory: Arc::new(memory),
         skills: Arc::new(SkillManager::from_skills_dir(&cfg.skills_data_dir())),
         hooks: Arc::new(crate::engine::hooks::HookManager::from_config(&cfg)),
         llm: Arc::new(llm),
@@ -728,11 +733,10 @@ async fn a_memory_whose_owner_cannot_be_recorded_is_archived_not_shared() {
     let dir = std::env::temp_dir().join(format!("mc_p3_{}", uuid::Uuid::new_v4()));
     let state = state_with(&dir, RecordingLlm::default());
     let id = remember(&state.db, CHAT, None, ALICE_SECRET, "PROFILE");
-    // Simulate a failing owner write.
+    // Simulate a failing owner write (in whichever store is attached).
     state
         .db
-        .lock_conn()
-        .execute_batch("ALTER TABLE memories DROP COLUMN sender_name")
+        .memory(|tx| tx.execute("ALTER TABLE memories DROP COLUMN sender_name", &[]))
         .unwrap();
     let provenance = MemoryProvenance {
         sender: Some("webhook:alice".into()),
@@ -745,8 +749,7 @@ async fn a_memory_whose_owner_cannot_be_recorded_is_archived_not_shared() {
         .is_err());
     state
         .db
-        .lock_conn()
-        .execute_batch("ALTER TABLE memories ADD COLUMN sender_name TEXT")
+        .memory(|tx| tx.execute("ALTER TABLE memories ADD COLUMN sender_name TEXT", &[]))
         .unwrap();
     let row = state.db.get_memory_by_id(id).unwrap().unwrap();
     assert!(
@@ -754,4 +757,97 @@ async fn a_memory_whose_owner_cannot_be_recorded_is_archived_not_shared() {
         "an unowned private memory must not stay live"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+async fn turn_as(state: &AppState, chat_id: i64, chat_type: &str, who: &str, platform_id: &str) {
+    say_as(
+        &state.db,
+        chat_id,
+        &format!("m-{}", uuid::Uuid::new_v4()),
+        who,
+        platform_id,
+        "hi",
+    );
+    process_with_agent(
+        state,
+        AgentRequestContext {
+            caller_channel: "webhook",
+            chat_id,
+            chat_type,
+        },
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+}
+
+/// `/link`: a person's own memories follow them to their other private
+/// chats once their accounts are linked, and never into a group.
+#[tokio::test]
+async fn linked_accounts_share_their_own_memories_in_private_only() {
+    let dir = std::env::temp_dir().join(format!("mc_p3_{}", uuid::Uuid::new_v4()));
+    let llm = RecordingLlm::default();
+    let state = state_with(&dir, llm.clone());
+    let (dm_a, dm_b, group) = (501, 502, 503);
+    state.db.upsert_chat(dm_a, Some("dm a"), "private").unwrap();
+    state.db.upsert_chat(dm_b, Some("dm b"), "private").unwrap();
+    state.db.upsert_chat(group, Some("team"), "group").unwrap();
+    // Alice is `alice-a` in one DM and `alice-b` in the other.
+    remember_as(
+        &state.db,
+        dm_a,
+        Some(("alice", "alice-a".into())),
+        ALICE_SECRET,
+        "PROFILE",
+    );
+    remember_as(
+        &state.db,
+        dm_a,
+        None,
+        "Chat-only note for dm a",
+        "KNOWLEDGE",
+    );
+    let seen = |_state: &AppState| llm.seen.lock().unwrap().last().unwrap().clone();
+
+    turn_as(&state, dm_b, "private", "alice", "alice-b").await;
+    assert!(!seen(&state).contains(ALICE_SECRET), "not linked yet");
+
+    state
+        .db
+        .link_sender_keys(&key_of("alice-a"), &key_of("alice-b"))
+        .unwrap();
+    turn_as(&state, dm_b, "private", "alice", "alice-b").await;
+    let request = seen(&state);
+    assert!(request.contains(ALICE_SECRET), "her own memory follows her");
+    assert!(
+        !request.contains("Chat-only note for dm a"),
+        "chat-wide notes of another chat stay there"
+    );
+
+    // In a group, even answering Alice, her private memories stay out.
+    say_as(&state.db, group, "g-1", "alice", "alice-b", "hi all");
+    group_turn_in(&state, group).await;
+    assert!(!seen(&state).contains(ALICE_SECRET));
+
+    // Unlinked again: gone from the other DM.
+    state.db.unlink_sender_key(&key_of("alice-b")).unwrap();
+    turn_as(&state, dm_b, "private", "alice", "alice-b").await;
+    assert!(!seen(&state).contains(ALICE_SECRET));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+async fn group_turn_in(state: &AppState, chat_id: i64) {
+    process_with_agent(
+        state,
+        AgentRequestContext {
+            caller_channel: "webhook",
+            chat_id,
+            chat_type: "group",
+        },
+        None,
+        None,
+    )
+    .await
+    .unwrap();
 }

@@ -285,12 +285,13 @@ Behavior notes:
 - `subagents_send` keeps the same runtime and target when you continue a focused ACP run
 - `subagents_log` includes ACP permission, plan, tool-call, file, and terminal events for external runs
 
-If long-running subagent tasks fail with `budget_exceeded`, increase:
+Sub-agent runs have no step, token or time cap. If a slow external worker is
+stopped as stalled (no progress for `subagents.stall_timeout_secs`, default
+600; the run is cancelled after twice that), raise it:
 
 ```yaml
 subagents:
-  max_tokens_per_run: 240000
-  run_timeout_secs: 1800
+  stall_timeout_secs: 1800
 ```
 
 Use the generated tools reference or [Tools Reference](./tools) for the exact tool names.

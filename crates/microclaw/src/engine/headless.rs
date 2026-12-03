@@ -19,7 +19,7 @@ use crate::engine::hooks::HookManager;
 use crate::engine::internal::channels::channel_adapter::ChannelRegistry;
 use crate::engine::internal::storage::db::{call_blocking, Database, StoredMessage};
 use crate::engine::memory::MemoryManager;
-use crate::engine::memory_backend::{MemoryBackend, MemoryMcpClient};
+use crate::engine::memory_backend::MemoryBackend;
 use crate::engine::runtime::AppState;
 use crate::engine::skill_management::{archive_skill, install_skill, SkillInstallOutcome};
 use crate::engine::skills::{SkillAvailability, SkillManager};
@@ -1254,11 +1254,10 @@ impl HeadlessRuntime {
         let embedding = embedding::create_provider(&config);
         let channel_registry = Arc::new(ChannelRegistry::new());
 
-        let memory_backend = Arc::new(MemoryBackend::new(
-            db.clone(),
-            MemoryMcpClient::discover(&mcp_manager),
-            &config.data_dir,
-        ));
+        if let Err(e) = crate::engine::memory_backend::attach_configured_store(&db, &config) {
+            tracing::error!("memory store: {e}");
+        }
+        let memory_backend = Arc::new(MemoryBackend::new(db.clone(), &config.data_dir));
         let mut tools = ToolRegistry::new(
             &config,
             channel_registry.clone(),
@@ -1276,7 +1275,10 @@ impl HeadlessRuntime {
             config: config.clone(),
             channel_registry,
             db: db.clone(),
-            memory: Arc::new(memory),
+            memory: {
+                memory.attach_store(db.clone());
+                Arc::new(memory)
+            },
             skills: Arc::new(skills),
             hooks: Arc::new(HookManager::from_config(&config).with_db(db.clone())),
             llm,

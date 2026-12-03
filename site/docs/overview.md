@@ -19,7 +19,7 @@ Both share the Agent Engine, provider abstraction, tool registry,
 policy and approval path, memory, skills, MCP integration, checkpoints, and
 runtime event protocol.
 
-The latest release is **v1.3.0**. Coming from 0.31, read the [upgrade guide](./upgrade-1.0). Use the `stable` branch for conservative
+The latest release is **v1.4.0**. Coming from 0.31, read the [upgrade guide](./upgrade-1.0). Use the `stable` branch for conservative
 production deployments; `main` is the active development branch.
 
 ## What makes it different
@@ -57,7 +57,7 @@ chat message
                         to LLM (loop)
 ```
 
-MicroClaw enters an agentic loop for every message. LLM can call tools, inspect results, call more tools, and reason through multi-step tasks before responding. The same loop also powers resumed sessions, background subagents, and ACP-connected clients. The loop is capped by `max_tool_iterations` for safety.
+MicroClaw enters an agentic loop for every message. LLM can call tools, inspect results, call more tools, and reason through multi-step tasks before responding. The same loop also powers resumed sessions, background subagents, and ACP-connected clients. The loop has no fixed step cap by default (`max_tool_iterations: 0`); the watchdog alerts on runaway loops and token burn, and `/stop` ends a run.
 
 ## Core capabilities
 

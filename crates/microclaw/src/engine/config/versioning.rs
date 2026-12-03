@@ -124,6 +124,35 @@ pub const REMOVED_KEYS: &[RemovedKey] = &[
               `proactive.enabled: true` and `proactive.idle_checkin_hours: <hours>` instead",
         auto_fixable: false,
     },
+    RemovedKey {
+        path: "subagents.run_timeout_secs",
+        replacement: None,
+        fix: "removed in 1.4: sub-agent runs have no wall-clock limit; delete the line \
+              (`subagents.stall_timeout_secs`, default 600, alerts on and stops runs that make \
+              no progress)",
+        auto_fixable: true,
+    },
+    RemovedKey {
+        path: "subagents.max_tokens_per_run",
+        replacement: None,
+        fix: "removed in 1.4: sub-agent runs have no default token cap; delete the line (the \
+              watchdog `alerts.*` reports fast token burn; `budgets.*` set hard limits)",
+        auto_fixable: true,
+    },
+    RemovedKey {
+        path: "subagents.max_children_per_run",
+        replacement: None,
+        fix: "removed in 1.4: delete the line; `subagents.max_active_per_chat` bounds active \
+              runs per chat",
+        auto_fixable: true,
+    },
+    RemovedKey {
+        path: "subagents.orchestrate_max_workers",
+        replacement: None,
+        fix: "removed in 1.4: delete the line; `subagents.max_active_per_chat` bounds the \
+              workers of one `subagents_orchestrate` call",
+        auto_fixable: true,
+    },
 ];
 
 /// A 0.31 top-level key whose value moved into a nested section.
@@ -539,6 +568,19 @@ mod tests {
                 "{}",
                 issue.fix
             );
+        }
+    }
+
+    #[test]
+    fn removed_subagent_caps_are_load_errors() {
+        let found = issues(
+            "subagents:\n  run_timeout_secs: 900\n  max_tokens_per_run: 1\n  max_children_per_run: 2\n  orchestrate_max_workers: 3\n",
+        );
+        assert_eq!(found.len(), 4, "{found:?}");
+        for issue in &found {
+            assert_eq!(issue.kind, ConfigKeyIssueKind::Removed);
+            assert!(issue.auto_fixable);
+            assert!(issue.fix.contains("removed in 1.4"), "{}", issue.fix);
         }
     }
 

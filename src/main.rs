@@ -107,6 +107,8 @@ enum MainCommand {
     Audit(AuditCommand),
     /// Re-embed active memories (requires `sqlite-vec` feature)
     Reembed,
+    /// Long-term memory store tools (copy between SQLite and Postgres)
+    Memory(MemoryCommand),
     /// Upgrade MicroClaw: install the latest release, or check / migrate /
     /// roll back this installation's config and data
     Upgrade(UpgradeCommand),
@@ -130,6 +132,41 @@ struct RunCommand {
     /// consecutive runs share conversation context
     #[arg(long, value_name = "NAME")]
     session: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct MemoryCommand {
+    #[command(subcommand)]
+    action: MemoryAction,
+}
+
+#[derive(Debug, Subcommand)]
+enum MemoryAction {
+    /// Copy every memory store table to another store. Rows are matched by
+    /// id, so the copy can be repeated; nothing is deleted from the source.
+    #[command(after_help = "\x1b[1mExamples:\x1b[22m\n  \
+        microclaw memory migrate --to postgres --dry-run\n  \
+        microclaw memory migrate --to postgres --url postgres://user@host/db\n  \
+        microclaw memory migrate --to sqlite")]
+    Migrate(MemoryMigrateArgs),
+}
+
+#[derive(Debug, Args)]
+struct MemoryMigrateArgs {
+    /// Target store: `postgres` (copy local SQLite into Postgres) or
+    /// `sqlite` (copy Postgres back into the local SQLite database)
+    #[arg(long, value_parser = ["postgres", "sqlite"])]
+    to: String,
+    /// Postgres URL (`postgres://…` or `env:NAME`); defaults to
+    /// `memory.postgres.url` from the config
+    #[arg(long, value_name = "URL")]
+    url: Option<String>,
+    /// Only count the rows on both sides
+    #[arg(long)]
+    dry_run: bool,
+    /// Print the report as JSON
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Debug, Args)]
@@ -639,6 +676,67 @@ fn handle_audit_cli(cmd: AuditCommand) -> anyhow::Result<i32> {
     }
 }
 
+fn memory_migrate_cli(args: &MemoryMigrateArgs) -> anyhow::Result<i32> {
+    use microclaw_server::config::MemoryPostgresConfig;
+    use microclaw_server::db::{copy_memory_store, open_postgres_store, StoreEnd};
+
+    let config = Config::load()?;
+    let url = match &args.url {
+        Some(url) => MemoryPostgresConfig { url: url.clone() }.resolved_url(),
+        None => config.memory.postgres.resolved_url(),
+    }
+    .map_err(|e| anyhow::anyhow!("{e} (pass --url or set memory.postgres.url)"))?;
+    let local = db::Database::new(&config.runtime_data_dir())?;
+    let pool = open_postgres_store(&url)?;
+    let (from, to) = if args.to == "postgres" {
+        (StoreEnd::Sqlite(&local), StoreEnd::Postgres(&pool))
+    } else {
+        (StoreEnd::Postgres(&pool), StoreEnd::Sqlite(&local))
+    };
+    let report = copy_memory_store(&from, &to, &local, args.dry_run)?;
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!(
+            "Memory store {} {} -> {}",
+            if report.dry_run { "dry run" } else { "copy" },
+            report.from,
+            report.to
+        );
+        println!(
+            "  {:<26} {:>8} {:>8} {:>8}",
+            "table", "source", "before", "after"
+        );
+        for t in &report.tables {
+            println!(
+                "  {:<26} {:>8} {:>8} {:>8}",
+                t.table, t.source_rows, t.target_rows_before, t.target_rows_after
+            );
+        }
+        if !report.dry_run {
+            println!("  checked {} memories field by field", report.sampled);
+        }
+        for m in &report.mismatches {
+            println!("  MISMATCH: {m}");
+        }
+        if !report.dry_run && report.mismatches.is_empty() {
+            let backend = if args.to == "postgres" {
+                "postgres"
+            } else {
+                "sqlite"
+            };
+            println!("\nDone. Next steps:");
+            println!("  1. set `memory.backend: {backend}` in the config and restart microclaw");
+            println!(
+                "  2. run `microclaw reembed` to rebuild the vector index (vectors are not copied)"
+            );
+            println!("  Writes made to the old store after this copy are not included: stop");
+            println!("  microclaw before the copy, or run it again before switching.");
+        }
+    }
+    Ok(if report.mismatches.is_empty() { 0 } else { 1 })
+}
+
 async fn reembed_memories() -> anyhow::Result<()> {
     let config = Config::load()?;
 
@@ -655,6 +753,7 @@ async fn reembed_memories() -> anyhow::Result<()> {
         use microclaw_server::embedding;
         let runtime_data_dir = config.runtime_data_dir();
         let db = db::Database::new(&runtime_data_dir)?;
+        microclaw_server::memory_backend::attach_configured_store(&db, &config)?;
 
         let provider = embedding::create_provider(&config);
         let provider = match provider {
@@ -845,6 +944,11 @@ async fn main() -> anyhow::Result<()> {
         Some(MainCommand::Reembed) => {
             return reembed_memories().await;
         }
+        Some(MainCommand::Memory(cmd)) => match cmd.action {
+            MemoryAction::Migrate(args) => {
+                std::process::exit(memory_migrate_cli(&args)?);
+            }
+        },
         Some(MainCommand::Upgrade(cmd)) => {
             if cmd.dry_run || cmd.migrate || cmd.rollback.is_some() || cmd.list_backups {
                 std::process::exit(handle_upgrade_data_cli(&cmd));

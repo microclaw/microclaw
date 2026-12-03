@@ -208,3 +208,83 @@ pub async fn api_list_proactive_logs(
     .map_err(internal)?;
     Ok(Json(json!({ "ok": true, "logs": logs })))
 }
+
+#[derive(Debug, Default, Deserialize)]
+pub struct RoleQuery {
+    pub chat_id: Option<i64>,
+}
+
+/// `GET /api/v1/roles?chat_id=`: every role, and the chat's current one.
+pub async fn api_list_roles(
+    headers: HeaderMap,
+    State(state): State<WebState>,
+    Query(q): Query<RoleQuery>,
+) -> ApiResult {
+    require_scope(&state, &headers, AuthScope::Read).await?;
+    let config = &state.app_state.config;
+    let roles: Vec<Value> = microclaw::engine::roles::list_roles(config)
+        .iter()
+        .map(|r| {
+            json!({
+                "name": r.name,
+                "title": r.title,
+                "title_en": r.title_en,
+                "description": r.description,
+                "built_in": r.built_in,
+                "proactive": r.proactive,
+                "dreaming": r.dreaming,
+            })
+        })
+        .collect();
+    let current = q
+        .chat_id
+        .and_then(|chat_id| microclaw::engine::roles::active_role(config, chat_id))
+        .map(|r| r.name);
+    Ok(Json(
+        json!({ "ok": true, "roles": roles, "current": current }),
+    ))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct RoleUpdate {
+    /// Role name; null or empty = default persona.
+    pub role: Option<String>,
+}
+
+/// `PUT /api/v1/chats/:chat_id/role`: switch a chat's role (as `/role use`).
+pub async fn api_set_chat_role(
+    headers: HeaderMap,
+    Path(chat_id): Path<i64>,
+    State(state): State<WebState>,
+    Json(update): Json<RoleUpdate>,
+) -> ApiResult {
+    let identity = require_scope(&state, &headers, AuthScope::Write).await?;
+    let config = state.app_state.config.clone();
+    let wanted = update.role.clone();
+    let applied =
+        call_blocking(state.app_state.db.clone(), move |db| {
+            Ok::<_, microclaw::protocol::error::MicroClawError>(
+                microclaw::engine::roles::apply_role(&config, db, chat_id, wanted.as_deref()),
+            )
+        })
+        .await
+        .map_err(internal)?
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let (role, switches) = match applied {
+        Some((role, notes)) => (Some(role.name), notes),
+        None => (None, Vec::new()),
+    };
+    audit_log(
+        &state,
+        "operator",
+        &identity.actor,
+        "role.set",
+        Some(&chat_id.to_string()),
+        "ok",
+        Some(role.as_deref().unwrap_or("default")),
+    )
+    .await;
+    Ok(Json(
+        json!({ "ok": true, "chat_id": chat_id, "role": role, "switches": switches }),
+    ))
+}

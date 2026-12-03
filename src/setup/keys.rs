@@ -134,8 +134,8 @@ pub(crate) fn subagents_max_active_per_chat_key() -> &'static str {
     "SUBAGENTS_MAX_ACTIVE_PER_CHAT"
 }
 
-pub(crate) fn subagents_run_timeout_secs_key() -> &'static str {
-    "SUBAGENTS_RUN_TIMEOUT_SECS"
+pub(crate) fn subagents_stall_timeout_secs_key() -> &'static str {
+    "SUBAGENTS_STALL_TIMEOUT_SECS"
 }
 
 pub(crate) fn subagents_announce_to_chat_key() -> &'static str {
@@ -146,24 +146,12 @@ pub(crate) fn subagents_max_spawn_depth_key() -> &'static str {
     "SUBAGENTS_MAX_SPAWN_DEPTH"
 }
 
-pub(crate) fn subagents_max_children_per_run_key() -> &'static str {
-    "SUBAGENTS_MAX_CHILDREN_PER_RUN"
-}
-
 pub(crate) fn subagents_thread_bound_routing_enabled_key() -> &'static str {
     "SUBAGENTS_THREAD_BOUND_ROUTING_ENABLED"
 }
 
 pub(crate) fn subagents_announce_relay_interval_secs_key() -> &'static str {
     "SUBAGENTS_ANNOUNCE_RELAY_INTERVAL_SECS"
-}
-
-pub(crate) fn subagents_max_tokens_per_run_key() -> &'static str {
-    "SUBAGENTS_MAX_TOKENS_PER_RUN"
-}
-
-pub(crate) fn subagents_orchestrate_max_workers_key() -> &'static str {
-    "SUBAGENTS_ORCHESTRATE_MAX_WORKERS"
 }
 
 pub(crate) fn subagents_acp_enabled_key() -> &'static str {
@@ -375,11 +363,11 @@ a2a:
     #[test]
     fn test_subagent_fields_render_in_subagents_section() {
         assert_eq!(
-            SetupApp::section_for_key(subagents_max_tokens_per_run_key()),
+            SetupApp::section_for_key(subagents_max_concurrent_key()),
             "Sub-agents"
         );
         assert_eq!(
-            SetupApp::section_for_key(subagents_run_timeout_secs_key()),
+            SetupApp::section_for_key(subagents_stall_timeout_secs_key()),
             "Sub-agents"
         );
         assert_eq!(
@@ -406,14 +394,11 @@ api_key: key
 subagents:
   max_concurrent: 8
   max_active_per_chat: 9
-  run_timeout_secs: 1800
+  stall_timeout_secs: 1800
   announce_to_chat: false
   max_spawn_depth: 2
-  max_children_per_run: 7
   thread_bound_routing_enabled: false
   announce_relay_interval_secs: 30
-  max_tokens_per_run: 240000
-  orchestrate_max_workers: 6
   acp:
     enabled: true
     command: codex
@@ -434,10 +419,9 @@ subagents:
         let app = SetupApp::new();
         assert_eq!(app.field_value(subagents_max_concurrent_key()), "8");
         assert_eq!(app.field_value(subagents_max_active_per_chat_key()), "9");
-        assert_eq!(app.field_value(subagents_run_timeout_secs_key()), "1800");
+        assert_eq!(app.field_value(subagents_stall_timeout_secs_key()), "1800");
         assert_eq!(app.field_value(subagents_announce_to_chat_key()), "false");
         assert_eq!(app.field_value(subagents_max_spawn_depth_key()), "2");
-        assert_eq!(app.field_value(subagents_max_children_per_run_key()), "7");
         assert_eq!(
             app.field_value(subagents_thread_bound_routing_enabled_key()),
             "false"
@@ -445,14 +429,6 @@ subagents:
         assert_eq!(
             app.field_value(subagents_announce_relay_interval_secs_key()),
             "30"
-        );
-        assert_eq!(
-            app.field_value(subagents_max_tokens_per_run_key()),
-            "240000"
-        );
-        assert_eq!(
-            app.field_value(subagents_orchestrate_max_workers_key()),
-            "6"
         );
         assert_eq!(app.field_value(subagents_acp_enabled_key()), "true");
         assert_eq!(app.field_value(subagents_acp_command_key()), "codex");
@@ -741,10 +717,9 @@ subagents:
         values.insert("LLM_API_KEY".into(), "key".into());
         values.insert(subagents_max_concurrent_key().into(), "8".into());
         values.insert(subagents_max_active_per_chat_key().into(), "9".into());
-        values.insert(subagents_run_timeout_secs_key().into(), "1800".into());
+        values.insert(subagents_stall_timeout_secs_key().into(), "1800".into());
         values.insert(subagents_announce_to_chat_key().into(), "false".into());
         values.insert(subagents_max_spawn_depth_key().into(), "2".into());
-        values.insert(subagents_max_children_per_run_key().into(), "7".into());
         values.insert(
             subagents_thread_bound_routing_enabled_key().into(),
             "false".into(),
@@ -753,8 +728,6 @@ subagents:
             subagents_announce_relay_interval_secs_key().into(),
             "30".into(),
         );
-        values.insert(subagents_max_tokens_per_run_key().into(), "240000".into());
-        values.insert(subagents_orchestrate_max_workers_key().into(), "6".into());
         values.insert(subagents_acp_enabled_key().into(), "true".into());
         values.insert(subagents_acp_command_key().into(), "codex".into());
         values.insert(
@@ -781,14 +754,11 @@ subagents:
         assert!(s.contains("subagents:\n"));
         assert!(s.contains("  max_concurrent: 8\n"));
         assert!(s.contains("  max_active_per_chat: 9\n"));
-        assert!(s.contains("  run_timeout_secs: 1800\n"));
+        assert!(s.contains("  stall_timeout_secs: 1800\n"));
         assert!(s.contains("  announce_to_chat: false\n"));
         assert!(s.contains("  max_spawn_depth: 2\n"));
-        assert!(s.contains("  max_children_per_run: 7\n"));
         assert!(s.contains("  thread_bound_routing_enabled: false\n"));
         assert!(s.contains("  announce_relay_interval_secs: 30\n"));
-        assert!(s.contains("  max_tokens_per_run: 240000\n"));
-        assert!(s.contains("  orchestrate_max_workers: 6\n"));
         assert!(s.contains("  acp:\n"));
         assert!(s.contains("    enabled: true\n"));
         assert!(s.contains("    command: \"codex\"\n"));

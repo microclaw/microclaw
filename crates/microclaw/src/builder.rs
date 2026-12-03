@@ -67,7 +67,7 @@ enum Storage {
 /// | Sub-agents | full sub-agent tool set | [`subagents`](Self::subagents) |
 /// | Shell sandbox | off | [`shell_sandbox`](Self::shell_sandbox) |
 /// | Concurrent runs | 4 | [`max_concurrent_runs`](Self::max_concurrent_runs) |
-/// | Tool iterations per run | 100 | [`max_tool_iterations`](Self::max_tool_iterations) |
+/// | Tool iterations per run | no limit | [`max_tool_iterations`](Self::max_tool_iterations) |
 /// | Built-in tool timeout | 30 s | [`tool_timeout`](Self::tool_timeout) |
 /// | MCP request timeout | 120 s | [`mcp_request_timeout`](Self::mcp_request_timeout) |
 /// | Run time limit | none | [`run_timeout`](Self::run_timeout) |
@@ -484,7 +484,8 @@ impl MicroClawBuilder {
         self
     }
 
-    /// Stop a run after this many model calls. 100 by default.
+    /// Stop a run after this many model calls. No limit by default; 0 also
+    /// means no limit ([`budget`](Self::budget) sets hard limits).
     pub fn max_tool_iterations(mut self, iterations: usize) -> Self {
         self.max_tool_iterations = Some(iterations);
         self
@@ -831,11 +832,6 @@ impl MicroClawBuilder {
             }
         }
         if let Some(iterations) = self.max_tool_iterations {
-            if iterations == 0 {
-                return Err(Error::configuration(
-                    "max_tool_iterations must be greater than 0",
-                ));
-            }
             config.max_tool_iterations = iterations;
         }
         if let Some(timeout) = self.tool_timeout {

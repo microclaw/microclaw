@@ -905,10 +905,33 @@ impl ToolRegistry {
     pub async fn execute_with_auth(
         &self,
         name: &str,
-        input: serde_json::Value,
+        mut input: serde_json::Value,
         auth: &ToolAuthContext,
     ) -> ToolResult {
         let started = std::time::Instant::now();
+        if name == "bash" {
+            // Only the registry decides whether the chat turned the sandbox
+            // off; a value the model wrote is dropped.
+            if let Some(obj) = input.as_object_mut() {
+                obj.remove(bash::CHAT_SANDBOX_OFF_KEY);
+                if let Some(db) = self.audit_db.clone() {
+                    let key = bash::chat_sandbox_key(auth.caller_chat_id);
+                    let off = crate::engine::internal::storage::db::call_blocking(db, move |db| {
+                        db.get_runtime_meta(&key)
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|v| v == "off");
+                    if off {
+                        obj.insert(
+                            bash::CHAT_SANDBOX_OFF_KEY.into(),
+                            serde_json::Value::Bool(true),
+                        );
+                    }
+                }
+            }
+        }
         let approved = input
             .get(crate::engine::internal::tool_runtime::runtime::HIGH_RISK_APPROVED_KEY)
             .and_then(|v| v.as_bool())

@@ -33,6 +33,7 @@ pub async fn run(
     // rather than running shell commands unconfined.
     microclaw::engine::tool_runtime::sandbox::startup_check(&config.sandbox)
         .map_err(|e| anyhow!(e))?;
+    crate::memory_backend::attach_configured_store(&db, &config).map_err(|e| anyhow!(e))?;
     let db = Arc::new(db);
     let llm = crate::llm::create_provider(&config);
     let embedding = crate::embedding::create_provider(&config);
@@ -59,11 +60,7 @@ pub async fn run(
     registry.set_output_guardrail(config.output_guardrail.mode);
     let channel_registry = Arc::new(registry);
 
-    let memory_backend = Arc::new(MemoryBackend::new(
-        db.clone(),
-        crate::memory_backend::MemoryMcpClient::discover(&mcp_manager),
-        &config.data_dir,
-    ));
+    let memory_backend = Arc::new(MemoryBackend::new(db.clone(), &config.data_dir));
     let tools = ToolRegistry::new(
         &config,
         channel_registry.clone(),
@@ -92,8 +89,11 @@ pub async fn run(
     let state = Arc::new(AppState {
         config,
         channel_registry,
-        db,
-        memory: Arc::new(memory),
+        db: db.clone(),
+        memory: {
+            memory.attach_store(db.clone());
+            Arc::new(memory)
+        },
         skills: Arc::new(skills),
         hooks,
         llm: Arc::from(llm),
@@ -111,6 +111,8 @@ pub async fn run(
 
     // Sub-agent results go back through the chat's main agent.
     crate::channels::inbound::install_follow_up_handler(&state);
+    crate::alert_notify::install_alert_handler(&state);
+    crate::approval_notify::install_approval_notifier(&state);
 
     if let Err(err) = state.memory_backend.run_startup_health_check().await {
         warn!(

@@ -420,51 +420,60 @@ impl Database {
     }
 
     pub fn delete_chat_data(&self, chat_id: i64) -> Result<bool, MicroClawError> {
-        let conn = self.lock_conn();
-        let tx = conn.unchecked_transaction()?;
         let mut affected = 0usize;
+        {
+            let conn = self.lock_conn();
+            let tx = conn.unchecked_transaction()?;
 
-        affected += erase_chat_learning(&tx, chat_id)?;
-        affected += tx.execute(
-            "DELETE FROM llm_usage_logs WHERE chat_id = ?1",
-            params![chat_id],
-        )?;
-        affected += tx.execute("DELETE FROM sessions WHERE chat_id = ?1", params![chat_id])?;
-        affected += tx.execute("DELETE FROM messages WHERE chat_id = ?1", params![chat_id])?;
-        affected += tx.execute(
-            "DELETE FROM scheduled_tasks WHERE chat_id = ?1",
-            params![chat_id],
-        )?;
-        affected += tx.execute(
-            "DELETE FROM memory_reflector_state WHERE chat_id = ?1",
-            params![chat_id],
-        )?;
-        affected += tx.execute(
-            "DELETE FROM memory_reflector_runs WHERE chat_id = ?1",
-            params![chat_id],
-        )?;
-        affected += tx.execute(
-            "DELETE FROM memory_injection_logs WHERE chat_id = ?1",
-            params![chat_id],
-        )?;
-        affected += tx.execute(
-            "DELETE FROM memory_supersede_edges
-             WHERE from_memory_id IN (SELECT id FROM memories WHERE chat_id = ?1)
-                OR to_memory_id IN (SELECT id FROM memories WHERE chat_id = ?1)",
-            params![chat_id],
-        )?;
-        affected += tx.execute("DELETE FROM memories WHERE chat_id = ?1", params![chat_id])?;
-        affected += tx.execute(
-            "DELETE FROM compaction_records WHERE chat_id = ?1",
-            params![chat_id],
-        )?;
-        affected += tx.execute(
-            "DELETE FROM message_senders WHERE chat_id = ?1",
-            params![chat_id],
-        )?;
-        affected += tx.execute("DELETE FROM chats WHERE chat_id = ?1", params![chat_id])?;
+            affected += erase_chat_learning(&tx, chat_id)?;
+            affected += tx.execute(
+                "DELETE FROM llm_usage_logs WHERE chat_id = ?1",
+                params![chat_id],
+            )?;
+            affected += tx.execute("DELETE FROM sessions WHERE chat_id = ?1", params![chat_id])?;
+            affected += tx.execute("DELETE FROM messages WHERE chat_id = ?1", params![chat_id])?;
+            affected += tx.execute(
+                "DELETE FROM scheduled_tasks WHERE chat_id = ?1",
+                params![chat_id],
+            )?;
+            affected += tx.execute(
+                "DELETE FROM message_senders WHERE chat_id = ?1",
+                params![chat_id],
+            )?;
+            affected += tx.execute("DELETE FROM chats WHERE chat_id = ?1", params![chat_id])?;
 
-        tx.commit()?;
+            tx.commit()?;
+        }
+
+        // The memory store (possibly Postgres) in its own transaction, after
+        // the local one has committed and released the connection.
+        affected += self.memory(|tx| {
+            let mut n = 0usize;
+            n += tx.execute(
+                "DELETE FROM memory_reflector_state WHERE chat_id = ?1",
+                sqlp![chat_id],
+            )?;
+            n += tx.execute(
+                "DELETE FROM memory_reflector_runs WHERE chat_id = ?1",
+                sqlp![chat_id],
+            )?;
+            n += tx.execute(
+                "DELETE FROM memory_injection_logs WHERE chat_id = ?1",
+                sqlp![chat_id],
+            )?;
+            n += tx.execute(
+                "DELETE FROM memory_supersede_edges
+                 WHERE from_memory_id IN (SELECT id FROM memories WHERE chat_id = ?1)
+                    OR to_memory_id IN (SELECT id FROM memories WHERE chat_id = ?1)",
+                sqlp![chat_id],
+            )?;
+            n += tx.execute("DELETE FROM memories WHERE chat_id = ?1", sqlp![chat_id])?;
+            n += tx.execute(
+                "DELETE FROM compaction_records WHERE chat_id = ?1",
+                sqlp![chat_id],
+            )?;
+            Ok(n)
+        })?;
         Ok(affected > 0)
     }
 

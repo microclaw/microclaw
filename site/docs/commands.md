@@ -14,7 +14,7 @@ Supported channels: Telegram, Discord, Slack, Feishu/Lark, generic webhook.
 |---|---|
 | `/clear` | Clear current chat context (session + chat history) but keep scheduled tasks for that chat. |
 | `/reset` | Clear current chat context (session + chat history) and remove scheduled tasks for that chat. |
-| `/reset memory` | Clear current chat memory (chat AGENTS.md + structured memories) without clearing conversation or tasks. |
+| `/reset memory` | Clear current chat memory (the chat memory document + structured memories) without clearing conversation or tasks. |
 | `/persona [reset]` | The SOUL in use, traits, humour, the bot's current mood and the last style line; `reset` puts the mood back to its baseline. See [Persona](./persona.md). |
 | `/dream [on\|off\|now\|log\|undo <run>]` | Dreaming in this chat: switch it on or off, dream now, list recent dreams with what each changed, or undo one. See [Inner life](./inner-life.md). |
 | `/agenda [all\|done <id>\|drop <id>]` | What the bot means to do in this chat: open loops, its own intents and watches. |
@@ -24,6 +24,13 @@ Supported channels: Telegram, Discord, Slack, Feishu/Lark, generic webhook.
 | `/memory why <id>` | Where a memory came from (tool call, reflector run or "remember" request, and the message that led to it), when it was last recalled and into which turn, and what it replaced. |
 | `/memory fix <id> <text>` | Replace a memory's text (recorded as a user correction). |
 | `/memory forget <id>` | Delete a memory for good. Global memories can only be changed from a control chat. |
+| `/memory status` | Where memory is stored (SQLite or Postgres), whether it is reachable, and how many new memories wait to be written. |
+| `/role [list\|use <name>\|off]` | The role used in this chat (life assistant, study buddy, writing partner or your own). See [Roles](./roles.md). |
+| `/link`, `/link <code>`, `/link list` | Link your accounts on other channels so memory follows you. See [Linked accounts](./identity-link.md). |
+| `/unlink [<account>]` | Unlink this account, or another of yours. |
+| `/sandbox [on\|off]` | Whether shell commands in this chat run in the sandbox. Changing it is for operators and is audited. |
+| `/alerts [mute\|unmute]` | Recent watchdog alerts in this chat; mute them for today. |
+| `/answer <id> <n>` | Answer an external agent's permission request on a channel without buttons (operators). See [ACP](./acp.md). |
 | `/stop` | Abort the active run in the current chat. Does not clear session or chat history. |
 | `/skills` | List all currently available skills discovered by runtime. |
 | `/rewind` | List the most recent filesystem checkpoints for the current chat (newest first). Requires `checkpoints_enabled: true`. |

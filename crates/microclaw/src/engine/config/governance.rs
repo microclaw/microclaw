@@ -53,52 +53,86 @@ impl TokenBudgetConfig {
     }
 }
 
+pub(crate) fn default_alerts_enabled() -> bool {
+    true
+}
+
 pub(crate) fn default_alerts_interval_secs() -> u64 {
     60
 }
 
 pub(crate) fn default_alerts_cooldown_secs() -> u64 {
-    900
+    3600
 }
 
 pub(crate) fn default_alerts_restart_storm_threshold() -> u64 {
     5
 }
 
-/// Opt-in operational webhook alerts. When enabled, a supervised loop
-/// polls runtime health every `interval_secs` and POSTs a JSON alert to
-/// `webhook_url` when a condition trips: scheduler DLQ growth, provider
-/// down (circuit breaker open / repeated failures), token-budget
-/// exhaustion, or a supervised-loop restart storm. OFF by default; the
-/// webhook URL participates in the configured-endpoint egress policy.
+pub(crate) fn default_alerts_tokens_per_minute() -> i64 {
+    300_000
+}
+
+pub(crate) fn default_alerts_daily_tokens() -> i64 {
+    20_000_000
+}
+
+pub(crate) fn default_alerts_daily_cost_usd() -> f64 {
+    20.0
+}
+
+/// The watchdog (1.4). Nothing here stops work by itself (`budgets.*` do
+/// that): an alert goes to the chat it is about and to the control chat
+/// (`task_failure_fallback_chat_id`, else the first control chat), with Stop
+/// and "mute today" buttons where the channel has buttons, and to
+/// `webhook_url` when one is set. Signals: one chat's token burn per minute,
+/// all chats' tokens and cost per day, a sub-agent run without progress
+/// (`subagents.stall_timeout_secs`), a run repeating the same tool calls,
+/// and runtime health (scheduler dead-letter growth, provider down,
+/// supervised-loop restart storm). `0` turns a threshold off. On by default.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AlertsConfig {
-    #[serde(default)]
+    #[serde(default = "default_alerts_enabled")]
     pub enabled: bool,
-    /// Webhook that receives alert POSTs (JSON body: class, message,
-    /// generated_at).
+    /// Optional webhook that also receives every alert (JSON body: class,
+    /// chat_id, run_id, message, generated_at).
     #[serde(default)]
     pub webhook_url: String,
-    /// Seconds between health polls. Default: 60 (min 10).
+    /// Seconds between watchdog polls. Default: 60 (min 10).
     #[serde(default = "default_alerts_interval_secs")]
     pub interval_secs: u64,
-    /// Minimum seconds between two alerts of the same class. Default: 900.
+    /// The same alert for the same chat is sent at most once per this many
+    /// seconds; repeats in between are counted. Default: 3600.
     #[serde(default = "default_alerts_cooldown_secs")]
     pub cooldown_secs: u64,
     /// Supervised-loop restarts within one poll interval that count as a
     /// storm. Default: 5.
     #[serde(default = "default_alerts_restart_storm_threshold")]
     pub restart_storm_threshold: u64,
+    /// One chat's model tokens within one poll interval, scaled to a minute
+    /// (main turn and sub-agents together). Default: 300000.
+    #[serde(default = "default_alerts_tokens_per_minute")]
+    pub tokens_per_minute: i64,
+    /// All chats together per calendar day (configured timezone). Default:
+    /// 20000000.
+    #[serde(default = "default_alerts_daily_tokens")]
+    pub daily_tokens: i64,
+    /// All chats together per day, for models with a known price. Default: 20.
+    #[serde(default = "default_alerts_daily_cost_usd")]
+    pub daily_cost_usd: f64,
 }
 
 impl Default for AlertsConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: default_alerts_enabled(),
             webhook_url: String::new(),
             interval_secs: default_alerts_interval_secs(),
             cooldown_secs: default_alerts_cooldown_secs(),
             restart_storm_threshold: default_alerts_restart_storm_threshold(),
+            tokens_per_minute: default_alerts_tokens_per_minute(),
+            daily_tokens: default_alerts_daily_tokens(),
+            daily_cost_usd: default_alerts_daily_cost_usd(),
         }
     }
 }

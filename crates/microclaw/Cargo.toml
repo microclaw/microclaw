@@ -1,6 +1,6 @@
 [package]
 name = "microclaw"
-version = "1.3.0"
+version = "1.4.0"
 edition = "2021"
 license.workspace = true
 authors.workspace = true
@@ -31,7 +31,7 @@ standard = ["engine"]
 remote-worker = ["runtime", "tokio/net", "dep:tokio-tungstenite", "dep:rustls", "dep:futures-util", "dep:http"]
 # Everything an embedder can switch on: `standard` plus remote Workers, PDF rendering,
 # OpenTelemetry export and ACP sub-agents.
-full = ["standard", "remote-worker", "document-tools", "otel", "acp"]
+full = ["standard", "remote-worker", "document-tools", "otel", "acp", "sqlite-vec", "memory-postgres"]
 # The `render_pdf` tool (Typst).
 document-tools = ["engine", "dep:typst", "dep:typst-pdf", "dep:typst-layout", "dep:pulldown-cmark"]
 # OTLP export of traces, metrics and logs (configured in the `observability` section).
@@ -47,6 +47,8 @@ otel = [
 # Sub-agents that run an external Agent Client Protocol agent.
 acp = ["engine", "dep:agent-client-protocol", "dep:tokio-util"]
 sqlite-vec = ["engine", "dep:sqlite-vec"]
+# Long-term memory in Postgres (`memory.backend: postgres`); pgvector for semantic recall.
+memory-postgres = ["engine", "dep:postgres", "dep:tokio-postgres-rustls", "dep:rustls", "dep:webpki-roots"]
 journald = ["engine", "dep:tracing-journald"]
 # Test doubles for hosts and for this crate's own tests (`microclaw::testing`).
 test-support = ["engine"]
@@ -86,6 +88,7 @@ engine = [
     "dep:serde_ignored",
     "dep:http",
     "dep:libc",
+    "dep:windows-sys",
 ]
 
 [dependencies]
@@ -153,8 +156,16 @@ pulldown-cmark = { version = "0.12", default-features = false, optional = true }
 # Server command-line parsers (feature `cli`).
 clap = { version = "4.6", features = ["derive"], optional = true }
 
+# Postgres memory store (feature `memory-postgres`).
+postgres = { version = "0.19", optional = true }
+tokio-postgres-rustls = { version = "0.13", optional = true }
+webpki-roots = { version = "1", optional = true }
+
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects"] }
 
 # Examples. Each one is compiled in CI (`cargo build -p microclaw --examples`).
 [[example]]

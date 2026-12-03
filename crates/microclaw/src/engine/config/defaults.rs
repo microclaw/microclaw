@@ -34,7 +34,7 @@ pub(crate) fn default_max_tokens() -> u32 {
 }
 
 pub(crate) fn default_max_tool_iterations() -> usize {
-    100
+    0
 }
 
 pub(crate) fn default_chat_turn_queue_max_pending() -> usize {
@@ -367,7 +367,7 @@ mod tests {
         let cloned = config.clone();
         assert_eq!(cloned.telegram_bot_token, "tok");
         assert_eq!(cloned.max_tokens, 8192);
-        assert_eq!(cloned.max_tool_iterations, 100);
+        assert_eq!(cloned.max_tool_iterations, 0);
         assert_eq!(cloned.max_history_messages, 50);
         assert_eq!(cloned.max_document_size_mb, 100);
         assert_eq!(cloned.memory_token_budget, 1500);
@@ -391,7 +391,7 @@ mod tests {
         let config: Config = serde_yaml::from_str(yaml).unwrap();
         assert_eq!(config.llm_provider, "anthropic");
         assert_eq!(config.max_tokens, 8192);
-        assert_eq!(config.max_tool_iterations, 100);
+        assert_eq!(config.max_tool_iterations, 0);
         assert!(config.data_dir.ends_with(".microclaw"));
         assert!(std::path::PathBuf::from(&config.working_dir)
             .ends_with(std::path::Path::new(".microclaw").join("working_dir")));
@@ -400,7 +400,7 @@ mod tests {
             config.working_dir_isolation,
             WorkingDirIsolation::Chat
         ));
-        assert!(matches!(config.sandbox.mode, SandboxMode::Off));
+        assert!(matches!(config.sandbox.mode, SandboxMode::Auto));
         assert_eq!(config.max_document_size_mb, 100);
         assert_eq!(config.timezone, "auto");
         assert_eq!(config.default_tool_timeout_secs, 30);

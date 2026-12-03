@@ -349,11 +349,18 @@ pub const SUBAGENT_REPORT_SENDER: &str = "sub-agent report";
 /// the work.
 pub type FollowUpHandler = Arc<dyn Fn(ChatFollowUp) + Send + Sync>;
 
+/// Host callback that delivers a watchdog alert to chats (the Server sends
+/// it to the chat and the control chat, with buttons). It must not block:
+/// spawn the work. The `i64` is how often the alert fired in its window.
+pub type AlertHandler = Arc<dyn Fn(crate::engine::alerts::Alert, i64) + Send + Sync>;
+
 #[derive(Default)]
 pub struct ChannelRegistry {
     adapters: HashMap<String, Arc<dyn ChannelAdapter>>,
     /// Set once by the host that can run follow-up turns (the Server).
     follow_up: std::sync::OnceLock<FollowUpHandler>,
+    /// Set once by the host that delivers watchdog alerts to chats.
+    alert: std::sync::OnceLock<AlertHandler>,
     /// "slack_dm" -> "slack", "telegram_private" -> "telegram", etc.
     type_to_channel: HashMap<String, String>,
     /// "slack_dm" -> Private, "group" -> Group, etc.
@@ -404,6 +411,23 @@ impl ChannelRegistry {
     /// returns whether this one did.
     pub fn set_follow_up_handler(&self, handler: FollowUpHandler) -> bool {
         self.follow_up.set(handler).is_ok()
+    }
+
+    /// Install the host's alert handler. Only the first call wins.
+    pub fn set_alert_handler(&self, handler: AlertHandler) -> bool {
+        self.alert.set(handler).is_ok()
+    }
+
+    /// Hand an alert to the host. Returns `false` when no handler is
+    /// installed (the alert is then only logged and stored).
+    pub fn dispatch_alert(&self, alert: crate::engine::alerts::Alert, count: i64) -> bool {
+        match self.alert.get() {
+            Some(handler) => {
+                handler(alert, count);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Hand a follow-up to the host. Returns `false` when no host handler is

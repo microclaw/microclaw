@@ -6,8 +6,18 @@ use tracing::info;
 
 use crate::engine::config::{RtkConfig, WorkingDirIsolation};
 use crate::engine::internal::tool_runtime::sandbox::{
-    SandboxExecOptions, SandboxMode, SandboxRouter,
+    SandboxExecOptions, SandboxRouter, UnsandboxedRequests,
 };
+
+/// Input key the tool registry sets when the chat turned the sandbox off
+/// (`/sandbox off`, runtime meta `sandbox:<chat>`).
+pub const CHAT_SANDBOX_OFF_KEY: &str = "__microclaw_chat_sandbox_off";
+
+/// Runtime meta key holding a chat's `/sandbox` choice (`off`; absent = the
+/// configured mode).
+pub fn chat_sandbox_key(chat_id: i64) -> String {
+    format!("sandbox:{chat_id}")
+}
 use crate::protocol::llm_types::ToolDefinition;
 use crate::protocol::text::floor_char_boundary;
 
@@ -63,6 +73,16 @@ impl BashTool {
         self
     }
 
+    /// The sandbox router for one call: none when the call runs on the host
+    /// (`sandbox: false` approved, or `/sandbox off` in the chat).
+    fn router_for(&self, host: bool) -> Option<&Arc<SandboxRouter>> {
+        if host {
+            None
+        } else {
+            self.sandbox_router.as_ref()
+        }
+    }
+
     /// The command line for a detachable foreground run, or `None` when
     /// this command must take the plain path (no registry, or a container
     /// sandbox that cannot run registry processes).
@@ -70,12 +90,13 @@ impl BashTool {
         &self,
         exec_command: &str,
         working_dir: &Path,
+        host: bool,
     ) -> Option<crate::engine::internal::tool_runtime::command_runner::CommandSpec> {
         if !self.detachable_foreground || self.processes.is_none() {
             return None;
         }
-        match &self.sandbox_router {
-            Some(router) if router.mode() != SandboxMode::Off => router
+        match self.router_for(host) {
+            Some(router) if router.is_active() => router
                 .local()
                 .map(|local| local.command_spec(exec_command, working_dir)),
             _ => Some(
@@ -207,6 +228,7 @@ impl BashTool {
         &self,
         output: crate::engine::internal::tool_runtime::sandbox::SandboxExecResult,
         env_files_for_redact: &[PathBuf],
+        host: bool,
     ) -> ToolResult {
         let stdout = output.stdout;
         let stderr = output.stderr;
@@ -239,7 +261,17 @@ impl BashTool {
             if !result_text.ends_with('\n') {
                 result_text.push('\n');
             }
-            result_text.push_str(command_not_found_hint(self.sandbox_router.as_ref()));
+            result_text.push_str(command_not_found_hint(self.router_for(host)));
+        } else if exit_code != 0
+            && self
+                .router_for(host)
+                .is_some_and(|router| router.is_active())
+            && looks_sandbox_blocked(error_text)
+        {
+            if !result_text.ends_with('\n') {
+                result_text.push('\n');
+            }
+            result_text.push_str(SANDBOX_BLOCKED_HINT);
         }
 
         // Truncate very long output
@@ -265,23 +297,17 @@ impl BashTool {
         exec_command: &str,
         working_dir: &Path,
         env_files: &[PathBuf],
+        host: bool,
     ) -> ToolResult {
         // The local OS sandbox can confine long-running processes too; a
         // container sandbox cannot.
-        let local_spec = self
-            .sandbox_router
-            .as_ref()
-            .filter(|router| router.mode() != SandboxMode::Off)
+        let router = self.router_for(host).filter(|router| router.is_active());
+        let local_spec = router
             .and_then(|router| router.local())
             .map(|local| local.command_spec(exec_command, working_dir));
-        if local_spec.is_none()
-            && self
-                .sandbox_router
-                .as_ref()
-                .is_some_and(|router| router.mode() != SandboxMode::Off)
-        {
+        if local_spec.is_none() && router.is_some() {
             return ToolResult::error(
-                "run_in_background is only available when the sandbox is off; run the command in the foreground with a longer timeout_secs instead.".into(),
+                "run_in_background is not available with the container sandbox; run the command in the foreground with a longer timeout_secs instead.".into(),
             )
             .with_error_type("execution_policy_blocked");
         }
@@ -464,9 +490,26 @@ async fn rtk_rewrite(binary_path: &str, command: &str) -> Option<String> {
     Some(rewritten)
 }
 
+/// Appended when a sandboxed command failed in a way the sandbox causes.
+const SANDBOX_BLOCKED_HINT: &str = "[microclaw] This command ran in the sandbox, which may have blocked it (writes outside the workspace and network access are confined). If it must run outside the sandbox, call bash again with \"sandbox\": false; the user approves that.";
+
+fn looks_sandbox_blocked(error_text: &str) -> bool {
+    let lower = error_text.to_ascii_lowercase();
+    [
+        "operation not permitted",
+        "read-only file system",
+        "permission denied",
+        "could not resolve host",
+        "network is unreachable",
+        "temporary failure in name resolution",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
 fn command_not_found_hint(router: Option<&Arc<SandboxRouter>>) -> &'static str {
     match router {
-        Some(router) if router.mode() == SandboxMode::All => {
+        Some(router) if router.is_active() => {
             "Command was not found in the current execution environment. Install it on the host, or ensure the configured sandbox image contains it."
         }
         _ => {
@@ -494,6 +537,10 @@ impl Tool for BashTool {
                     "run_in_background": {
                         "type": "boolean",
                         "description": "Start the command in the background (dev servers, watchers, long test runs) and return immediately with a process id; read its output with bash_output and stop it with bash_kill"
+                    },
+                    "sandbox": {
+                        "type": "boolean",
+                        "description": "Leave unset: commands run in the sandbox (writes confined to the workspace, temp and tool caches; network may be blocked). Set false only when this command must run outside it, e.g. to install system packages or write elsewhere; the user approves that"
                     },
                     "timeout_secs": {
                         "type": "integer",
@@ -533,6 +580,50 @@ impl Tool for BashTool {
                 }
             }
         }
+
+        // Sandbox for this call: `/sandbox off` in the chat runs it on the
+        // host; `sandbox: false` asks to, per `sandbox.unsandboxed_requests`.
+        let sandbox_active = self
+            .sandbox_router
+            .as_ref()
+            .is_some_and(|router| router.is_active());
+        let chat_sandbox_off = input
+            .get(CHAT_SANDBOX_OFF_KEY)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let asks_for_host = input.get("sandbox").and_then(|v| v.as_bool()) == Some(false);
+        let host = if !sandbox_active {
+            false
+        } else if chat_sandbox_off {
+            true
+        } else if asks_for_host {
+            match self
+                .sandbox_router
+                .as_ref()
+                .map(|router| router.unsandboxed_requests())
+                .unwrap_or_default()
+            {
+                UnsandboxedRequests::Deny => {
+                    return ToolResult::error(
+                        "Running commands outside the sandbox is turned off \
+                         (sandbox.unsandboxed_requests: deny). Run it in the sandbox, or ask the \
+                         operator."
+                            .into(),
+                    )
+                    .with_error_type("execution_policy_blocked");
+                }
+                UnsandboxedRequests::Allow => true,
+                UnsandboxedRequests::Approval if already_approved => true,
+                UnsandboxedRequests::Approval => {
+                    return ToolResult::error(format!(
+                        "Approval required: run this command outside the sandbox: {command}"
+                    ))
+                    .with_error_type("approval_required");
+                }
+            }
+        } else {
+            false
+        };
 
         let timeout_secs =
             self.effective_timeout_secs(input.get("timeout_secs").and_then(|v| v.as_u64()));
@@ -604,11 +695,12 @@ impl Tool for BashTool {
                     &exec_command,
                     &working_dir,
                     &env_files,
+                    host,
                 )
                 .await;
         }
         let env_files_for_redact = env_files.clone();
-        if let Some(spec) = self.detachable_spec(&exec_command, &working_dir) {
+        if let Some(spec) = self.detachable_spec(&exec_command, &working_dir, host) {
             let mut result = self
                 .run_detachable(
                     &session_key,
@@ -621,7 +713,7 @@ impl Tool for BashTool {
                 .await;
             if rtk_rewritten && matches!(&result, Ok(output) if output.exit_code == 127) {
                 info!("rtk not available in execution environment; retrying original command");
-                if let Some(spec) = self.detachable_spec(command, &working_dir) {
+                if let Some(spec) = self.detachable_spec(command, &working_dir, host) {
                     result = self
                         .run_detachable(
                             &session_key,
@@ -635,7 +727,7 @@ impl Tool for BashTool {
                 }
             }
             return match result {
-                Ok(output) => self.finish_output(output, &env_files_for_redact),
+                Ok(output) => self.finish_output(output, &env_files_for_redact, host),
                 Err(early) => early,
             };
         }
@@ -645,7 +737,7 @@ impl Tool for BashTool {
             envs: std::collections::HashMap::new(),
             env_files,
         };
-        let mut result = if let Some(router) = &self.sandbox_router {
+        let mut result = if let Some(router) = self.router_for(host) {
             router.exec(&session_key, &exec_command, &exec_opts).await
         } else {
             crate::engine::internal::tool_runtime::sandbox::exec_host_command(
@@ -661,7 +753,7 @@ impl Tool for BashTool {
         // would have succeeded without it.
         if rtk_rewritten && matches!(&result, Ok(output) if output.exit_code == 127) {
             info!("rtk not available in execution environment; retrying original command");
-            result = if let Some(router) = &self.sandbox_router {
+            result = if let Some(router) = self.router_for(host) {
                 router.exec(&session_key, command, &exec_opts).await
             } else {
                 crate::engine::internal::tool_runtime::sandbox::exec_host_command(
@@ -672,7 +764,7 @@ impl Tool for BashTool {
         }
 
         match result {
-            Ok(output) => self.finish_output(output, &env_files_for_redact),
+            Ok(output) => self.finish_output(output, &env_files_for_redact, host),
             Err(e) => {
                 let msg = e.to_string();
                 if msg.contains("timed out after") {
@@ -752,6 +844,95 @@ mod tests {
             suggested_tmp_working_dir_path(work, "git clone repo /tmp/lootbox"),
             Some(PathBuf::from("/workspace/chat/tmp/lootbox"))
         );
+    }
+
+    /// A bash tool behind the local OS sandbox, or `None` where this host
+    /// has none (the decision tests then have nothing to check).
+    fn sandboxed_tool(policy: UnsandboxedRequests) -> Option<(BashTool, tempfile::TempDir)> {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::engine::internal::tool_runtime::sandbox::SandboxConfig {
+            mode: crate::engine::internal::tool_runtime::sandbox::SandboxMode::Auto,
+            backend: crate::engine::internal::tool_runtime::sandbox::SandboxBackend::Local,
+            unsandboxed_requests: policy,
+            ..Default::default()
+        };
+        let router = Arc::new(SandboxRouter::new(config, dir.path(), Vec::new()));
+        if !router.is_active() {
+            return None;
+        }
+        let tool = BashTool::new(dir.path().to_str().unwrap()).with_sandbox_router(router);
+        Some((tool, dir))
+    }
+
+    #[tokio::test]
+    async fn unsandboxed_request_needs_approval_by_default() {
+        let Some((tool, _dir)) = sandboxed_tool(UnsandboxedRequests::Approval) else {
+            return;
+        };
+        let asked = tool
+            .execute(json!({"command": "echo hi", "sandbox": false}))
+            .await;
+        assert_eq!(asked.error_type.as_deref(), Some("approval_required"));
+        assert!(
+            asked.content.contains("outside the sandbox"),
+            "{}",
+            asked.content
+        );
+
+        let approved = tool
+            .execute(json!({
+                "command": "echo hi",
+                "sandbox": false,
+                BASH_HIGH_RISK_APPROVED_KEY: true,
+            }))
+            .await;
+        assert!(!approved.is_error, "{}", approved.content);
+        assert!(approved.content.contains("hi"));
+
+        // Without the request the command runs in the sandbox, no question.
+        let plain = tool.execute(json!({"command": "echo hi"})).await;
+        assert!(!plain.is_error, "{}", plain.content);
+    }
+
+    #[tokio::test]
+    async fn unsandboxed_request_policies_allow_and_deny() {
+        let Some((allow, _a)) = sandboxed_tool(UnsandboxedRequests::Allow) else {
+            return;
+        };
+        let ran = allow
+            .execute(json!({"command": "echo hi", "sandbox": false}))
+            .await;
+        assert!(!ran.is_error, "{}", ran.content);
+
+        let (deny, _d) = sandboxed_tool(UnsandboxedRequests::Deny).unwrap();
+        let refused = deny
+            .execute(json!({"command": "echo hi", "sandbox": false}))
+            .await;
+        assert_eq!(
+            refused.error_type.as_deref(),
+            Some("execution_policy_blocked")
+        );
+    }
+
+    #[tokio::test]
+    async fn chat_sandbox_off_runs_on_the_host_without_asking() {
+        let Some((tool, _dir)) = sandboxed_tool(UnsandboxedRequests::Deny) else {
+            return;
+        };
+        let ran = tool
+            .execute(json!({"command": "echo hi", "sandbox": false, CHAT_SANDBOX_OFF_KEY: true}))
+            .await;
+        assert!(!ran.is_error, "{}", ran.content);
+        assert!(ran.content.contains("hi"));
+    }
+
+    #[tokio::test]
+    async fn without_a_sandbox_the_request_is_moot() {
+        let tool = BashTool::new(".");
+        let ran = tool
+            .execute(json!({"command": "echo hi", "sandbox": false}))
+            .await;
+        assert!(!ran.is_error, "{}", ran.content);
     }
 
     #[tokio::test]

@@ -399,16 +399,13 @@ impl SetupApp {
             "WEB_HOOKS_DEFAULT_SESSION_KEY" => "hook:ingress".into(),
             "WEB_HOOKS_ALLOW_REQUEST_SESSION_KEY" => "false".into(),
             "A2A_ENABLED" => "false".into(),
-            "SUBAGENTS_MAX_CONCURRENT" => "4".into(),
-            "SUBAGENTS_MAX_ACTIVE_PER_CHAT" => "5".into(),
-            "SUBAGENTS_RUN_TIMEOUT_SECS" => "900".into(),
+            "SUBAGENTS_MAX_CONCURRENT" => "8".into(),
+            "SUBAGENTS_MAX_ACTIVE_PER_CHAT" => "8".into(),
+            "SUBAGENTS_STALL_TIMEOUT_SECS" => "600".into(),
             "SUBAGENTS_ANNOUNCE_TO_CHAT" => "true".into(),
-            "SUBAGENTS_MAX_SPAWN_DEPTH" => "1".into(),
-            "SUBAGENTS_MAX_CHILDREN_PER_RUN" => "5".into(),
+            "SUBAGENTS_MAX_SPAWN_DEPTH" => "2".into(),
             "SUBAGENTS_THREAD_BOUND_ROUTING_ENABLED" => "true".into(),
             "SUBAGENTS_ANNOUNCE_RELAY_INTERVAL_SECS" => "15".into(),
-            "SUBAGENTS_MAX_TOKENS_PER_RUN" => "400000".into(),
-            "SUBAGENTS_ORCHESTRATE_MAX_WORKERS" => "5".into(),
             "SUBAGENTS_ACP_ENABLED" => "false".into(),
             "SUBAGENTS_ACP_AUTO_APPROVE" => "true".into(),
             _ if key == telegram_bot_count_key() => TELEGRAM_DEFAULT_BOT_COUNT.to_string(),
@@ -431,7 +428,7 @@ impl SetupApp {
             "OVERRIDE_TIMEZONE" => String::new(),
             "WORKING_DIR" => default_working_dir_for_setup(),
             "SOULS_DIR" => default_souls_dir_for_setup(),
-            "SANDBOX_ENABLED" => "false".into(),
+            "SANDBOX_ENABLED" => "true".into(),
             "HIGH_RISK_TOOL_USER_CONFIRMATION_REQUIRED" => "true".into(),
             "REFLECTOR_ENABLED" => "true".into(),
             "REFLECTOR_INTERVAL_MINS" => "15".into(),
@@ -512,14 +509,11 @@ impl SetupApp {
             | "A2A_PEERS_JSON" => "A2A",
             "SUBAGENTS_MAX_CONCURRENT"
             | "SUBAGENTS_MAX_ACTIVE_PER_CHAT"
-            | "SUBAGENTS_RUN_TIMEOUT_SECS"
+            | "SUBAGENTS_STALL_TIMEOUT_SECS"
             | "SUBAGENTS_ANNOUNCE_TO_CHAT"
             | "SUBAGENTS_MAX_SPAWN_DEPTH"
-            | "SUBAGENTS_MAX_CHILDREN_PER_RUN"
             | "SUBAGENTS_THREAD_BOUND_ROUTING_ENABLED"
             | "SUBAGENTS_ANNOUNCE_RELAY_INTERVAL_SECS"
-            | "SUBAGENTS_MAX_TOKENS_PER_RUN"
-            | "SUBAGENTS_ORCHESTRATE_MAX_WORKERS"
             | "SUBAGENTS_ACP_ENABLED"
             | "SUBAGENTS_ACP_COMMAND"
             | "SUBAGENTS_ACP_ARGS"
@@ -641,9 +635,9 @@ impl SetupApp {
                 "Maximum number of active subagent runs allowed in one chat.",
                 "Example: 5",
             ),
-            "SUBAGENTS_RUN_TIMEOUT_SECS" => (
-                "Per-run timeout for one subagent before it is marked timed out.",
-                "Example: 1800",
+            "SUBAGENTS_STALL_TIMEOUT_SECS" => (
+                "Seconds without progress before a subagent run raises a stall alert; twice this stops it. 0 = off. No limit on steps, tokens or total time.",
+                "Example: 600",
             ),
             "SUBAGENTS_ANNOUNCE_TO_CHAT" => (
                 "Whether finished subagents post completion notices back to the parent chat.",
@@ -651,11 +645,7 @@ impl SetupApp {
             ),
             "SUBAGENTS_MAX_SPAWN_DEPTH" => (
                 "Maximum recursive subagent nesting depth.",
-                "Example: 1",
-            ),
-            "SUBAGENTS_MAX_CHILDREN_PER_RUN" => (
-                "Maximum active child runs that one parent run may create.",
-                "Example: 5",
+                "Example: 2",
             ),
             "SUBAGENTS_THREAD_BOUND_ROUTING_ENABLED" => (
                 "Route thread replies to the currently focused subagent when the channel supports it.",
@@ -664,14 +654,6 @@ impl SetupApp {
             "SUBAGENTS_ANNOUNCE_RELAY_INTERVAL_SECS" => (
                 "Polling interval for relaying pending subagent completion notices.",
                 "Example: 15",
-            ),
-            "SUBAGENTS_MAX_TOKENS_PER_RUN" => (
-                "Default token budget ceiling for sessions_spawn and subagents_orchestrate.",
-                "Example: 240000",
-            ),
-            "SUBAGENTS_ORCHESTRATE_MAX_WORKERS" => (
-                "Worker cap used by subagents_orchestrate fan-out.",
-                "Example: 5",
             ),
             "SUBAGENTS_ACP_ENABLED" => (
                 "Enable ACP-backed external subagent execution for sessions_spawn(runtime=\"acp\").",
@@ -744,7 +726,7 @@ impl SetupApp {
             ),
             "EMBEDDING_DIM" => ("Embedding vector dimension.", "Example: 1536"),
             "SANDBOX_ENABLED" => (
-                "Enable sandbox mode for tool execution isolation.",
+                "Sandbox shell commands (mode auto). false writes mode off.",
                 "Example: true or false",
             ),
             "HIGH_RISK_TOOL_USER_CONFIRMATION_REQUIRED" => (
@@ -934,14 +916,11 @@ impl SetupApp {
             // 8) Sub-agents (last)
             "SUBAGENTS_MAX_CONCURRENT" => ORDER_SUBAGENTS_BASE,
             "SUBAGENTS_MAX_ACTIVE_PER_CHAT" => ORDER_SUBAGENTS_BASE + 1,
-            "SUBAGENTS_RUN_TIMEOUT_SECS" => ORDER_SUBAGENTS_BASE + 2,
+            "SUBAGENTS_STALL_TIMEOUT_SECS" => ORDER_SUBAGENTS_BASE + 2,
             "SUBAGENTS_ANNOUNCE_TO_CHAT" => ORDER_SUBAGENTS_BASE + 3,
             "SUBAGENTS_MAX_SPAWN_DEPTH" => ORDER_SUBAGENTS_BASE + 4,
-            "SUBAGENTS_MAX_CHILDREN_PER_RUN" => ORDER_SUBAGENTS_BASE + 5,
             "SUBAGENTS_THREAD_BOUND_ROUTING_ENABLED" => ORDER_SUBAGENTS_BASE + 6,
             "SUBAGENTS_ANNOUNCE_RELAY_INTERVAL_SECS" => ORDER_SUBAGENTS_BASE + 7,
-            "SUBAGENTS_MAX_TOKENS_PER_RUN" => ORDER_SUBAGENTS_BASE + 8,
-            "SUBAGENTS_ORCHESTRATE_MAX_WORKERS" => ORDER_SUBAGENTS_BASE + 9,
             _ => usize::MAX,
         }
     }

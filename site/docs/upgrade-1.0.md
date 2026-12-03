@@ -94,6 +94,10 @@ fails with a message naming the key and its replacement.
 | `channels.web.auth_token` | removed | Comments the line out (same as above). |
 | `interjection` (removed in 1.3) | `proactive.group_interjection` | Nothing: loading fails until you delete the section. Set `proactive.enabled: true` and `proactive.group_interjection: true` for the same behaviour behind a motive check and a cost cap. |
 | `idle_checkin` (removed in 1.3) | `proactive.idle_checkin_hours` | Nothing: loading fails until you delete the section. Set `proactive.enabled: true` and `proactive.idle_checkin_hours: <hours>`. |
+| `subagents.run_timeout_secs` (removed in 1.4) | `subagents.stall_timeout_secs` | Nothing: loading fails until you delete the key. A sub-agent now runs until it is done; it is stopped only when it makes no progress for `stall_timeout_secs` (default 600). |
+| `subagents.max_tokens_per_run` (removed in 1.4) | `token_budget` on `sessions_spawn`, `budgets.*` | Nothing: loading fails until you delete the key. Sub-agents have no token cap; watchdog alerts (`alerts.*`) report fast spending, and `budgets.*` stays an optional hard limit. |
+| `subagents.max_children_per_run` (removed in 1.4) | `subagents.max_concurrent` | Nothing: loading fails until you delete the key. Concurrency is bounded by `max_concurrent` / `max_active_per_chat`. |
+| `subagents.orchestrate_max_workers` (removed in 1.4) | `subagents.max_active_per_chat` | Nothing: loading fails until you delete the key. `subagents_orchestrate` runs up to `max_active_per_chat` workers. |
 | `channels.<name>.model: <provider preset alias>` (also under `accounts.<id>`) | `channels.<name>.provider_preset: <alias>` | Rewrites the key. 0.31 guessed this at load time; 1.0 reads `model` as a model name only. |
 
 In-code migrations older than 0.31 that are gone with them:

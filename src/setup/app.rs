@@ -191,7 +191,7 @@ impl SetupApp {
                     value: existing
                         .get(subagents_max_concurrent_key())
                         .cloned()
-                        .unwrap_or_else(|| "4".into()),
+                        .unwrap_or_else(|| "8".into()),
                     required: false,
                     secret: false,
                 },
@@ -201,17 +201,17 @@ impl SetupApp {
                     value: existing
                         .get(subagents_max_active_per_chat_key())
                         .cloned()
-                        .unwrap_or_else(|| "5".into()),
+                        .unwrap_or_else(|| "8".into()),
                     required: false,
                     secret: false,
                 },
                 Field {
-                    key: subagents_run_timeout_secs_key().into(),
-                    label: "Subagents run timeout secs".into(),
+                    key: subagents_stall_timeout_secs_key().into(),
+                    label: "Subagents stall timeout secs (no progress; 0 = off)".into(),
                     value: existing
-                        .get(subagents_run_timeout_secs_key())
+                        .get(subagents_stall_timeout_secs_key())
                         .cloned()
-                        .unwrap_or_else(|| "900".into()),
+                        .unwrap_or_else(|| "600".into()),
                     required: false,
                     secret: false,
                 },
@@ -231,17 +231,7 @@ impl SetupApp {
                     value: existing
                         .get(subagents_max_spawn_depth_key())
                         .cloned()
-                        .unwrap_or_else(|| "1".into()),
-                    required: false,
-                    secret: false,
-                },
-                Field {
-                    key: subagents_max_children_per_run_key().into(),
-                    label: "Subagents max children per run".into(),
-                    value: existing
-                        .get(subagents_max_children_per_run_key())
-                        .cloned()
-                        .unwrap_or_else(|| "5".into()),
+                        .unwrap_or_else(|| "2".into()),
                     required: false,
                     secret: false,
                 },
@@ -262,26 +252,6 @@ impl SetupApp {
                         .get(subagents_announce_relay_interval_secs_key())
                         .cloned()
                         .unwrap_or_else(|| "15".into()),
-                    required: false,
-                    secret: false,
-                },
-                Field {
-                    key: subagents_max_tokens_per_run_key().into(),
-                    label: "Subagents max tokens per run".into(),
-                    value: existing
-                        .get(subagents_max_tokens_per_run_key())
-                        .cloned()
-                        .unwrap_or_else(|| "400000".into()),
-                    required: false,
-                    secret: false,
-                },
-                Field {
-                    key: subagents_orchestrate_max_workers_key().into(),
-                    label: "Subagents orchestrate max workers".into(),
-                    value: existing
-                        .get(subagents_orchestrate_max_workers_key())
-                        .cloned()
-                        .unwrap_or_else(|| "5".into()),
                     required: false,
                     secret: false,
                 },
@@ -593,11 +563,12 @@ impl SetupApp {
                 },
                 Field {
                     key: "SANDBOX_ENABLED".into(),
-                    label: "Enable sandbox for bash tool (true/false)".into(),
+                    label: "Sandbox shell commands when an OS sandbox is available (true/false)"
+                        .into(),
                     value: existing
                         .get("SANDBOX_ENABLED")
                         .cloned()
-                        .unwrap_or_else(|| "false".into()),
+                        .unwrap_or_else(|| "true".into()),
                     required: false,
                     secret: false,
                 },
@@ -1093,8 +1064,8 @@ impl SetupApp {
                         config.subagents.max_active_per_chat.to_string(),
                     );
                     map.insert(
-                        subagents_run_timeout_secs_key().into(),
-                        config.subagents.run_timeout_secs.to_string(),
+                        subagents_stall_timeout_secs_key().into(),
+                        config.subagents.stall_timeout_secs.to_string(),
                     );
                     map.insert(
                         subagents_announce_to_chat_key().into(),
@@ -1105,24 +1076,12 @@ impl SetupApp {
                         config.subagents.max_spawn_depth.to_string(),
                     );
                     map.insert(
-                        subagents_max_children_per_run_key().into(),
-                        config.subagents.max_children_per_run.to_string(),
-                    );
-                    map.insert(
                         subagents_thread_bound_routing_enabled_key().into(),
                         config.subagents.thread_bound_routing_enabled.to_string(),
                     );
                     map.insert(
                         subagents_announce_relay_interval_secs_key().into(),
                         config.subagents.announce_relay_interval_secs.to_string(),
-                    );
-                    map.insert(
-                        subagents_max_tokens_per_run_key().into(),
-                        config.subagents.max_tokens_per_run.to_string(),
-                    );
-                    map.insert(
-                        subagents_orchestrate_max_workers_key().into(),
-                        config.subagents.orchestrate_max_workers.to_string(),
                     );
                     map.insert(
                         subagents_acp_enabled_key().into(),
@@ -1699,7 +1658,7 @@ impl SetupApp {
                     }
                     map.insert(
                         "SANDBOX_ENABLED".into(),
-                        (config.sandbox.mode == crate::config::SandboxMode::All).to_string(),
+                        (config.sandbox.mode != crate::config::SandboxMode::Off).to_string(),
                     );
                     map.insert(
                         "HIGH_RISK_TOOL_USER_CONFIRMATION_REQUIRED".into(),

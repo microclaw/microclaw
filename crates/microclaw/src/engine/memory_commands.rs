@@ -31,7 +31,8 @@ const USAGE: &str = "Usage:\n\
 /memory search <text>\n\
 /memory why <id> - where it came from, when it was last used\n\
 /memory fix <id> <new text>\n\
-/memory forget <id>";
+/memory forget <id>\n\
+/memory status - where memory is stored and whether it is reachable";
 
 /// `Some(args)` when `command` is `/memory` (args may be empty).
 pub fn memory_command_args(command: &str) -> Option<&str> {
@@ -107,6 +108,12 @@ pub async fn handle_memory_command(
     .await
     .unwrap_or(false);
     let sender = stable_sender_key(caller_channel, sender_id);
+    let linked = match sender.clone() {
+        Some(key) => call_blocking(state.db.clone(), move |db| db.person_keys_for(&key))
+            .await
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
     let sender_name = sender_name
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -115,7 +122,7 @@ pub async fn handle_memory_command(
         chat_id,
         is_control: state.config.is_control_chat(chat_id),
         scope: if shared {
-            MemoryScope::shared_for(sender.as_deref())
+            MemoryScope::shared_for(sender.as_deref()).with_linked(linked)
         } else {
             MemoryScope::unscoped()
         },
@@ -161,6 +168,7 @@ async fn run(state: &AppState, caller: &Caller, args: &str) -> Result<String, Mi
                 _ => Ok("Usage: /memory fix <id> <new text>".into()),
             }
         }
+        "status" => Ok(status(state).await),
         "help" => Ok(USAGE.into()),
         _ => Ok(USAGE.into()),
     }
@@ -468,6 +476,29 @@ fn clip(text: &str, max: usize) -> String {
     }
     let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
     out.push('…');
+    out
+}
+
+/// `/memory status`: store backend, health and the outage queue.
+async fn status(state: &AppState) -> String {
+    let health = state.memory_backend.health();
+    let queued = state.memory_backend.queued_writes().await.unwrap_or(0);
+    let reachable = state.memory_backend.run_startup_health_check().await;
+    let mut out = format!("Memory store: {}\n", health.backend);
+    match reachable {
+        Ok(()) => out.push_str("Reachable: yes\n"),
+        Err(e) => out.push_str(&format!("Reachable: no ({e})\n")),
+    }
+    if health.total_failures > 0 {
+        out.push_str(&format!(
+            "Failures: {} in total, {} in a row\n",
+            health.total_failures, health.consecutive_failures
+        ));
+    }
+    out.push_str(&format!("Queued writes: {queued}"));
+    if queued > 0 {
+        out.push_str(" (written when the store is reachable again)");
+    }
     out
 }
 

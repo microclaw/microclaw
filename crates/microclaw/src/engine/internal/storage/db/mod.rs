@@ -9,6 +9,10 @@ use crate::protocol::error::MicroClawError;
 
 pub struct Database {
     conn: Mutex<Connection>,
+    /// The Postgres memory store, when `memory.backend: postgres`.
+    #[cfg(feature = "memory-postgres")]
+    memory_pg: std::sync::OnceLock<memstore::pg::PgPool>,
+    store_stats: memstore::StoreStats,
 }
 
 #[cfg(feature = "sqlite-vec")]
@@ -305,6 +309,9 @@ impl Database {
 
         Ok(Database {
             conn: Mutex::new(conn),
+            #[cfg(feature = "memory-postgres")]
+            memory_pg: std::sync::OnceLock::new(),
+            store_stats: memstore::StoreStats::default(),
         })
     }
 }
@@ -457,16 +464,21 @@ impl Database {
     }
 }
 
+pub mod alerts;
 pub mod audit;
 pub mod auth;
 pub mod chats;
 pub mod inner_life;
 pub mod learning;
 pub mod memory;
+pub mod memory_documents;
+pub mod memory_queue;
 pub mod memory_records;
+pub mod memstore;
 pub mod meta;
 pub mod outbox;
 pub mod pairing;
+pub mod persons;
 pub mod schema;
 pub mod sessions;
 pub mod subagents;
@@ -477,13 +489,16 @@ pub mod tool_cache;
 pub mod turns;
 pub mod usage;
 
+pub use self::alerts::*;
 pub use self::audit::*;
 pub use self::auth::*;
 pub use self::chats::*;
 pub use self::inner_life::*;
 pub use self::learning::*;
 pub use self::memory::*;
+pub use self::memory_queue::*;
 pub use self::memory_records::*;
+pub use self::memstore::*;
 pub use self::meta::*;
 pub use self::outbox::*;
 pub use self::pairing::*;
