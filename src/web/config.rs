@@ -297,9 +297,22 @@ pub(super) async fn api_config_self_check(
     })
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let sandbox_runtime_available =
-        runtime_available_for_backend(state.app_state.config.sandbox.backend);
-    let sandbox_runtime_cli = selected_runtime_cli(state.app_state.config.sandbox.backend);
+    // The probes spawn processes (`docker info`, a test `bwrap` run): keep
+    // them off the async workers and never let them hold up the page.
+    let backend = state.app_state.config.sandbox.backend;
+    let (sandbox_runtime_available, sandbox_runtime_cli) = tokio::time::timeout(
+        std::time::Duration::from_secs(12),
+        tokio::task::spawn_blocking(move || {
+            (
+                runtime_available_for_backend(backend),
+                selected_runtime_cli(backend),
+            )
+        }),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or((false, None));
     let sandbox_mode = match state.app_state.config.sandbox.mode {
         crate::config::SandboxMode::All => "all",
         crate::config::SandboxMode::Off => "off",

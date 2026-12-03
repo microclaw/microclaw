@@ -812,7 +812,32 @@ pub mod pg {
         .unwrap_or(0)
             > 0;
         if has_vector {
-            tx.execute("CREATE EXTENSION IF NOT EXISTS vector", &[])?;
+            // Install into `public` (on every default search_path), not into
+            // whichever schema comes first for this connection. Another
+            // connection may be creating it at the same moment: the savepoint
+            // absorbs that error.
+            tx.execute("SAVEPOINT microclaw_vector", &[])?;
+            if tx
+                .execute(
+                    "CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public",
+                    &[],
+                )
+                .is_err()
+            {
+                tx.execute("ROLLBACK TO SAVEPOINT microclaw_vector", &[])?;
+            }
+            tx.execute("RELEASE SAVEPOINT microclaw_vector", &[])?;
+        }
+        // Installed somewhere this connection cannot see: keyword-only recall.
+        let has_vector = has_vector
+            && query_value::<bool>(tx, "SELECT to_regtype('vector') IS NOT NULL", &[])?
+                .unwrap_or(false);
+        if !has_vector {
+            tracing::warn!(
+                "memory store: pgvector is not usable on this connection's search_path; recall is keyword-only"
+            );
+        }
+        if has_vector {
             tx.execute(
                 "CREATE TABLE IF NOT EXISTS memory_embeddings (
                     memory_id BIGINT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,

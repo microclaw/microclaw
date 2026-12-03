@@ -850,13 +850,52 @@ async fn exec_host_spec(
     }
 }
 
-fn runtime_available(cli: &str) -> bool {
-    std::process::Command::new(cli)
-        .arg("info")
+/// How long a sandbox availability probe (`docker info`, a test `bwrap`
+/// run) may take before it counts as unavailable.
+pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Run a probe command with no input or output and report whether it exited
+/// successfully within `timeout`. A probe that runs longer is killed and
+/// counts as failed, so a stuck daemon never stalls a caller.
+pub(crate) fn probe_succeeds(command: &mut std::process::Command, timeout: Duration) -> bool {
+    let child = command
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+        .spawn();
+    let Ok(mut child) = child else {
+        return false;
+    };
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
+/// Whether `<cli> info` succeeds. Probed once per process and CLI: the
+/// answer is needed at startup, by `doctor` and by every Web self-check.
+fn runtime_available(cli: &str) -> bool {
+    static PROBED: std::sync::OnceLock<std::sync::Mutex<HashMap<String, bool>>> =
+        std::sync::OnceLock::new();
+    let probed = PROBED.get_or_init(Default::default);
+    if let Some(known) = probed.lock().ok().and_then(|m| m.get(cli).copied()) {
+        return known;
+    }
+    let available = probe_succeeds(std::process::Command::new(cli).arg("info"), PROBE_TIMEOUT);
+    if let Ok(mut m) = probed.lock() {
+        m.insert(cli.to_string(), available);
+    }
+    available
 }
 
 fn resolve_mount_dir(working_dir: &Path, config: &SandboxConfig) -> PathBuf {
@@ -1007,6 +1046,29 @@ fn validate_mount_allowlist(path: &Path, config: &SandboxConfig) -> Result<()> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_probe_that_hangs_is_killed_and_counts_as_unavailable() {
+        let started = std::time::Instant::now();
+        assert!(!probe_succeeds(
+            std::process::Command::new("sleep").arg("30"),
+            Duration::from_millis(200),
+        ));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(probe_succeeds(
+            &mut std::process::Command::new("true"),
+            Duration::from_secs(5)
+        ));
+        assert!(!probe_succeeds(
+            &mut std::process::Command::new("false"),
+            Duration::from_secs(5)
+        ));
+        assert!(!probe_succeeds(
+            &mut std::process::Command::new("microclaw-no-such-binary"),
+            Duration::from_secs(5)
+        ));
+    }
 
     #[test]
     fn test_sanitize_segment() {

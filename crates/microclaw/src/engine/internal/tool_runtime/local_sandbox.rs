@@ -125,8 +125,8 @@ pub fn detect() -> Option<LocalSandboxKind> {
                 .exists()
                 .then_some(LocalSandboxKind::Seatbelt)
         } else if cfg!(target_os = "linux") {
-            let works = std::process::Command::new("bwrap")
-                .args([
+            let works = crate::engine::internal::tool_runtime::sandbox::probe_succeeds(
+                std::process::Command::new("bwrap").args([
                     "--ro-bind",
                     "/",
                     "/",
@@ -136,12 +136,9 @@ pub fn detect() -> Option<LocalSandboxKind> {
                     "--die-with-parent",
                     "--",
                     "true",
-                ])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success());
+                ]),
+                crate::engine::internal::tool_runtime::sandbox::PROBE_TIMEOUT,
+            );
             if works {
                 Some(LocalSandboxKind::Bubblewrap)
             } else {
