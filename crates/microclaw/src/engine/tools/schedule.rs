@@ -450,6 +450,12 @@ impl Tool for ScheduleTaskTool {
                 };
                 let mut message =
                     format!("Task #{id} scheduled (tz: {tz_name}). Next run: {next_run}");
+                // The model tells the user when it fires; give it the local
+                // date and weekday so it does not convert from UTC itself
+                // (late in the evening the UTC date is already tomorrow).
+                if let Some(local) = local_time_label(&next_run, tz_name) {
+                    message.push_str(&format!(" ({local} local time)"));
+                }
                 if let Some(tz) = &saved_chat_tz {
                     message.push_str(&format!(
                         "\n{tz} is now this chat's timezone (the user can change it with /timezone)."
@@ -1116,9 +1122,37 @@ impl Tool for GetTaskHistoryTool {
     }
 }
 
+/// `2026-12-03 12:00 Thursday` for an RFC 3339 instant in `tz`, or `None`
+/// when either does not parse.
+fn local_time_label(instant: &str, tz: &str) -> Option<String> {
+    let tz: chrono_tz::Tz = tz.parse().ok()?;
+    let at = chrono::DateTime::parse_from_rfc3339(instant).ok()?;
+    Some(
+        at.with_timezone(&tz)
+            .format("%Y-%m-%d %H:%M %A")
+            .to_string(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_time_label_uses_the_task_timezone_date() {
+        // 20:00 UTC on Dec 3 is noon on Dec 3 in Los Angeles; at 23:45 local
+        // on Dec 2 the UTC date already reads Dec 3, which misled a model
+        // into calling it "12/4".
+        assert_eq!(
+            local_time_label("2026-12-03T20:00:00+00:00", "America/Los_Angeles").as_deref(),
+            Some("2026-12-03 12:00 Thursday")
+        );
+        assert_eq!(local_time_label("not a time", "UTC"), None);
+        assert_eq!(
+            local_time_label("2026-12-03T20:00:00+00:00", "Mars/Base"),
+            None
+        );
+    }
     use crate::engine::internal::channels::channel::ConversationKind;
     use crate::engine::internal::channels::channel_adapter::ChannelAdapter;
     use crate::engine::internal::channels::channel_adapter::ChannelRegistry;

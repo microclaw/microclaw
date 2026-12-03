@@ -4,6 +4,23 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## 1.4.1 - 2026-12-03
+
+Fixes from the 1.4.0 live tests on DeepSeek, Telegram and an external Claude Code agent:
+
+### Fixed
+- **Alerts:** the token burn rate is measured over at least a minute. With `alerts.interval_secs` below 60, one model call was scaled up (a 17,600-token call was reported as about 106,000 tokens per minute).
+- **Reminders:** the `schedule_task` result now also gives the next run in the task's local time with the weekday, so the model no longer misreads the UTC date late in the evening (it told a user "tomorrow (12/4)" for a follow-up on 12/3).
+- **Config self-check:** the sandbox checks (`docker info`, a test `bubblewrap` run) are stopped after 5 seconds, the container check is cached, and both run off the web server's request threads; on a Linux CI runner the System page check never returned.
+- **Postgres memory store:** pgvector is installed into `public` and checked before the embeddings table is created, so a store whose first connection used another schema still gets embeddings.
+- **arm64 Linux:** the `sqlite-vec` loader uses `c_char`, so the Server builds on aarch64 Linux.
+
+### Docs
+- ACP: the Claude Code adapter starts in Claude Code's `auto` mode and decides most actions itself; set `permissions.defaultMode: default` in the run's workspace to have every request come to the chat.
+
+### Tests
+- The proactive eval pins each chat to a zone where it is morning, so a night-time run no longer reads "remind me tomorrow morning" as overdue.
+
 ## 1.4.0 - 2026-12-03
 
 A role that helps with daily life, and memory that keeps up with it:

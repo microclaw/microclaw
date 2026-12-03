@@ -113,6 +113,14 @@ request goes to the chat that started the run:
 - Set `auto_approve: true` on a target to approve its requests without
   asking (the old behavior); the config self-check warns about it. Hosts
   without a chat (SDK, `microclaw run`) deny the requests.
+- The chat only sees what the agent asks. Agents with their own permission
+  modes decide most actions themselves: the Claude Code adapter
+  (`claude-agent-acp`) starts in Claude Code's `auto` mode when no
+  `permissions.defaultMode` is set, so writes and fetches it judges safe
+  never reach the chat. To have it ask for each one, set
+  `{"permissions": {"defaultMode": "default"}}` in `.claude/settings.json`
+  of the chat working directory (the run's workspace) or in the agent's
+  user settings.
 
 ## Quick verification
 

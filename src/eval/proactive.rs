@@ -206,6 +206,15 @@ async fn run_case_inner(
                 },
             )?;
             let now = chrono::Utc::now();
+            // The motive check sees the chat's local time. Pin every eval
+            // chat to a zone where it is about 09:00 now, so a run at night
+            // does not read "remind me tomorrow morning" as already late.
+            microclaw::engine::chat_timezone::set_chat_timezone(
+                &db,
+                chat_id,
+                Some(&morning_zone(now)),
+            )
+            .map_err(anyhow::Error::msg)?;
             for (n, line) in scenario.history.iter().enumerate() {
                 db.store_message(&StoredMessage {
                     id: format!("{external}-{n}"),
@@ -372,4 +381,37 @@ async fn run_case_inner(
         summary,
     ));
     Ok(())
+}
+
+/// A fixed-offset zone (`Etc/GMT-3` is UTC+3) in which `now` is between
+/// 09:00 and 10:00, so the proactive suite sees the same time of day
+/// whenever it runs.
+fn morning_zone(now: chrono::DateTime<chrono::Utc>) -> String {
+    use chrono::Timelike;
+    let mut offset = 9 - now.hour() as i32;
+    if offset < -12 {
+        offset += 24;
+    }
+    match offset {
+        0 => "Etc/UTC".to_string(),
+        o if o > 0 => format!("Etc/GMT-{o}"),
+        o => format!("Etc/GMT+{}", -o),
+    }
+}
+
+#[cfg(test)]
+mod morning_zone_tests {
+    use super::morning_zone;
+    use chrono::{TimeZone, Timelike};
+
+    #[test]
+    fn every_utc_hour_maps_to_nine_local() {
+        for hour in 0..24 {
+            let now = chrono::Utc
+                .with_ymd_and_hms(2026, 12, 3, hour, 50, 0)
+                .unwrap();
+            let zone: chrono_tz::Tz = morning_zone(now).parse().unwrap();
+            assert_eq!(now.with_timezone(&zone).hour(), 9, "utc hour {hour}");
+        }
+    }
 }
