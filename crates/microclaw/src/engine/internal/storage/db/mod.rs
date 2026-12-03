@@ -21,9 +21,9 @@ static SQLITE_VEC_AUTOEXT_INIT: Once = Once::new();
 #[cfg(feature = "sqlite-vec")]
 type SqliteAutoExtensionFn = unsafe extern "C" fn(
     *mut rusqlite::ffi::sqlite3,
-    *mut *mut i8,
+    *mut *mut std::ffi::c_char,
     *const rusqlite::ffi::sqlite3_api_routines,
-) -> i32;
+) -> std::ffi::c_int;
 
 pub async fn call_blocking<T, F>(db: std::sync::Arc<Database>, f: F) -> Result<T, MicroClawError>
 where
