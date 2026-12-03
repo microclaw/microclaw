@@ -57,6 +57,36 @@ pub struct SubagentAcpTargetConfig {
     /// nesting two often breaks them.
     #[serde(default)]
     pub sandbox: bool,
+    /// The agent's own permission mode, by the id the agent reports
+    /// (Claude Code: `default`, `acceptEdits`, `plan`, `auto`,
+    /// `bypassPermissions`; Codex: `read-only`, `auto`, `full-access`). Set
+    /// on every new session with ACP `session/set_mode`; a run does not
+    /// start when the agent does not offer the mode. Unset: the agent's own
+    /// starting mode.
+    #[serde(default)]
+    pub permission_mode: Option<String>,
+    /// The mode for read-only (review) runs. Defaults to `permission_mode`.
+    /// In a read-only run every permission request is refused without
+    /// asking the chat.
+    #[serde(default)]
+    pub read_only_mode: Option<String>,
+    /// A git repository this agent works on. When set, every run gets its
+    /// own worktree (under `<data_dir>/worktrees/`) on its own branch
+    /// `microclaw/<run>`; the repository's checkout is not touched until
+    /// the branch is merged.
+    #[serde(default)]
+    pub repo: Option<String>,
+    /// Shell command run in the integration worktree after each merged
+    /// branch (`/agents merge`); a non-zero exit takes that merge back out.
+    #[serde(default)]
+    pub test_command: Option<String>,
+    /// Time limit for `test_command`, seconds. Default: 1800.
+    #[serde(default = "default_subagent_acp_test_timeout_secs")]
+    pub test_timeout_secs: u64,
+}
+
+fn default_subagent_acp_test_timeout_secs() -> u64 {
+    1800
 }
 
 impl Default for SubagentAcpTargetConfig {
@@ -68,6 +98,11 @@ impl Default for SubagentAcpTargetConfig {
             env: HashMap::new(),
             auto_approve: default_subagent_acp_auto_approve(),
             sandbox: false,
+            permission_mode: None,
+            read_only_mode: None,
+            repo: None,
+            test_command: None,
+            test_timeout_secs: default_subagent_acp_test_timeout_secs(),
         }
     }
 }
@@ -116,6 +151,11 @@ pub struct ResolvedSubagentAcpTargetConfig {
     pub env: HashMap<String, String>,
     pub auto_approve: bool,
     pub sandbox: bool,
+    pub permission_mode: Option<String>,
+    pub read_only_mode: Option<String>,
+    pub repo: Option<String>,
+    pub test_command: Option<String>,
+    pub test_timeout_secs: u64,
 }
 
 impl ResolvedSubagentAcpTargetConfig {
@@ -130,6 +170,7 @@ impl ResolvedSubagentAcpTargetConfig {
                     env: self.env.clone(),
                     auto_approve: self.auto_approve,
                     sandbox: self.sandbox,
+                    ..SubagentAcpTargetConfig::default()
                 }
                 .command_label()
             )
@@ -141,13 +182,14 @@ impl ResolvedSubagentAcpTargetConfig {
                 env: self.env.clone(),
                 auto_approve: self.auto_approve,
                 sandbox: self.sandbox,
+                ..SubagentAcpTargetConfig::default()
             }
             .command_label()
         }
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SubagentAcpConfig {
     #[serde(flatten)]
     pub default_target: SubagentAcpTargetConfig,
@@ -155,6 +197,32 @@ pub struct SubagentAcpConfig {
     pub default_target_name: Option<String>,
     #[serde(default)]
     pub targets: HashMap<String, SubagentAcpTargetConfig>,
+    /// When a run on a target with a `repo` ends with changes, post its
+    /// branch, change count and diff (cut to `diff_max_lines`) to the chat.
+    /// Default: true.
+    #[serde(default = "default_true_flag")]
+    pub diff_in_chat: bool,
+    /// After a restart, continue external-agent runs that were cut off, in
+    /// their saved session and worktree. Off: they are reported as
+    /// interrupted and their work so far stays on the branch. Default: true.
+    #[serde(default = "default_true_flag")]
+    pub resume_after_restart: bool,
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+impl Default for SubagentAcpConfig {
+    fn default() -> Self {
+        Self {
+            default_target: SubagentAcpTargetConfig::default(),
+            default_target_name: None,
+            targets: HashMap::new(),
+            diff_in_chat: true,
+            resume_after_restart: true,
+        }
+    }
 }
 
 impl SubagentAcpConfig {
@@ -200,6 +268,11 @@ impl SubagentAcpConfig {
                 env: self.default_target.env.clone(),
                 auto_approve: self.default_target.auto_approve,
                 sandbox: self.default_target.sandbox,
+                permission_mode: self.default_target.permission_mode.clone(),
+                read_only_mode: self.default_target.read_only_mode.clone(),
+                repo: self.default_target.repo.clone(),
+                test_command: self.default_target.test_command.clone(),
+                test_timeout_secs: self.default_target.test_timeout_secs,
             });
         }
 
@@ -248,6 +321,11 @@ impl SubagentAcpConfig {
             env: target.env.clone(),
             auto_approve: target.auto_approve,
             sandbox: target.sandbox,
+            permission_mode: target.permission_mode.clone(),
+            read_only_mode: target.read_only_mode.clone(),
+            repo: target.repo.clone(),
+            test_command: target.test_command.clone(),
+            test_timeout_secs: target.test_timeout_secs,
         })
     }
 }
@@ -350,6 +428,7 @@ mod tests {
                 env: HashMap::new(),
                 auto_approve: false,
                 sandbox: false,
+                ..Default::default()
             },
         );
         acp.normalize();

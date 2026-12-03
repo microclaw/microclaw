@@ -1227,6 +1227,38 @@ fn check_acp_subagent_config(report: &mut DoctorReport) {
                     )
                 },
             );
+            if target.permission_mode.as_deref().unwrap_or("").trim().is_empty()
+                && !target.auto_approve
+            {
+                report.push(
+                    "subagents.acp.permission_mode",
+                    "ACP agent permission mode",
+                    CheckStatus::Warn,
+                    format!(
+                        "target '{}' has no permission_mode: the agent keeps its own starting mode and may never ask the chat",
+                        target.name.as_deref().unwrap_or("default")
+                    ),
+                    Some(
+                        "Set permission_mode on the target (Claude Code: default; Codex: read-only or auto)."
+                            .to_string(),
+                    ),
+                );
+            }
+            if let Some(repo) = target.repo.as_deref().filter(|r| !r.trim().is_empty()) {
+                let path = std::path::PathBuf::from(shellexpand::tilde(repo.trim()).into_owned());
+                let is_git = microclaw::engine::agent_workspace::repo_root(&path).is_some();
+                report.push(
+                    "subagents.acp.repo",
+                    "ACP agent repository",
+                    if is_git {
+                        CheckStatus::Pass
+                    } else {
+                        CheckStatus::Fail
+                    },
+                    format!("repo={repo} (one git worktree per run)"),
+                    (!is_git).then(|| "Point `repo` at a git repository with at least one commit.".to_string()),
+                );
+            }
             if target.auto_approve {
                 report.push(
                     "subagents.acp.permissions",

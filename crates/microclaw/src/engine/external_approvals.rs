@@ -159,6 +159,25 @@ pub async fn request(
     }
 }
 
+/// Withdraw a run's unanswered requests (the run was steered or is being
+/// stopped): each wait ends as a refusal and the row closes as
+/// `interrupted`, so a late tap is told nothing was approved.
+pub async fn withdraw_for_run(db: Arc<Database>, run_id: &str) -> usize {
+    let run = run_id.to_string();
+    let ids: Vec<String> = call_blocking(db, move |db| {
+        let conn = db.lock_conn();
+        let mut stmt = conn
+            .prepare("SELECT id FROM pending_approvals WHERE run_id = ?1 AND status = 'pending'")?;
+        let rows = stmt.query_map(rusqlite::params![run], |row| row.get::<_, String>(0))?;
+        Ok::<_, MicroClawError>(rows.filter_map(Result::ok).collect())
+    })
+    .await
+    .unwrap_or_default();
+    let mut table = waiters().lock().unwrap_or_else(|p| p.into_inner());
+    // Dropping the sender ends the wait; its guard closes the row.
+    ids.iter().filter(|id| table.remove(*id).is_some()).count()
+}
+
 struct WaitGuard {
     db: Arc<Database>,
     id: String,

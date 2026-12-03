@@ -86,7 +86,7 @@ At runtime, at least one channel must be enabled:
 | `high_risk_tool_user_confirmation_required` | `true` | Require explicit user confirmation before high-risk tool execution (for example `bash`) |
 | `sandbox.mode` | `auto` | Bash execution mode: `auto` uses the local OS sandbox when this machine has one, else runs on the host with a startup warning; `all` always sandboxes (container or local OS sandbox); `off` runs on the host |
 | `sandbox.unsandboxed_requests` | `approval` | What happens when the model asks to run one command outside the sandbox (bash `sandbox: false`): `approval` (a person approves each), `allow`, `deny` |
-| `sandbox.backend` | `auto` | Sandbox backend: `auto` (Docker when it runs, else the local OS sandbox), `docker`, `podman`, `local` (bubblewrap/Landlock on Linux, Seatbelt on macOS; see [Sandbox](#container-sandbox)) |
+| `sandbox.backend` | `auto` | Sandbox backend: `auto` (Docker when it runs, else the local OS sandbox), `docker`, `podman`, `local` (bubblewrap/Landlock on Linux, Seatbelt on macOS; see [Sandbox](#sandbox)) |
 | `sandbox.writable_roots` | `[]` | Local OS sandbox: extra directories commands may write, besides the working directory, the temp directory and common tool caches |
 | `sandbox.credential_env_allowlist` | `[]` | Exact names of credential-like environment variables that sandboxed commands still receive (both backends) |
 | `sandbox.image` | `ubuntu:25.10` | Base image used for sandbox containers |
@@ -145,7 +145,14 @@ At runtime, at least one channel must be enabled:
 | `subagents.acp.env` | `{}` | Extra environment variables for the inline default ACP worker |
 | `subagents.acp.auto_approve` | `false` | `true` approves the inline default ACP worker's permission requests without asking; `false` sends each request to the run's chat (see [ACP](./acp#permission-requests-in-the-chat)) |
 | `subagents.acp.default_target` | unset | Optional default named ACP worker target used by plain `runtime="acp"` |
-| `subagents.acp.targets` | `{}` | Map of named ACP worker targets, each with `enabled`, `command`, `args`, `env`, and `auto_approve` |
+| `subagents.acp.targets` | `{}` | Map of named ACP worker targets, each with `enabled`, `command`, `args`, `env`, `auto_approve`, `sandbox` and the keys below |
+| `subagents.acp.targets.<name>.permission_mode` | unset | The agent's own permission mode, set on every new session (Claude Code: `default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions`; Codex: `read-only`, `auto`, `full-access`). A run does not start when the agent does not offer it. Unset: the agent's starting mode (see [ACP](./acp#permission-mode)) |
+| `subagents.acp.targets.<name>.read_only_mode` | `permission_mode` | Mode for read-only (review) runs |
+| `subagents.acp.targets.<name>.repo` | unset | A git repository the agent works on: every run gets its own worktree under `<data_dir>/worktrees/` and its own branch `microclaw/<id>` |
+| `subagents.acp.targets.<name>.test_command` | unset | Shell command run after each merged branch (`/agents merge`); a failure takes that merge back out. Runs on the host |
+| `subagents.acp.targets.<name>.test_timeout_secs` | `1800` | Time limit for `test_command` |
+| `subagents.acp.diff_in_chat` | `true` | Post a finished run's branch, change count and diff to the chat |
+| `subagents.acp.resume_after_restart` | `true` | After a restart, continue external-agent runs in their saved session and worktree |
 | `alerts.enabled` | `true` | Run the watchdog (stalled runs, token burn, restart storms, daily totals, memory store); see [Alerts](#alerts) |
 | `alerts.interval_secs` | `60` | Seconds between watchdog polls (min 10) |
 | `alerts.cooldown_secs` | `3600` | The same alert for the same chat is sent at most once per this many seconds; repeats are counted |

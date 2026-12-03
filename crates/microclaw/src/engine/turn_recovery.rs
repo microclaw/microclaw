@@ -92,6 +92,9 @@ pub async fn run_startup_recovery(state: Arc<AppState>) {
         Ok(n) => info!("Startup recovery: marked {n} orphaned sub-agent run(s) as interrupted"),
         Err(error) => warn!("Startup recovery: failed to recover sub-agent runs: {error}"),
     }
+    // External coding agents: resume in the saved session, or close the
+    // workspace and say what happened.
+    crate::engine::agent_runs::recover_after_restart(&state).await;
 
     // Keep rows in place until each recovery reaches a terminal outcome.
     // This avoids losing the checkpoint if the process crashes again between

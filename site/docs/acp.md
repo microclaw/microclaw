@@ -114,13 +114,138 @@ request goes to the chat that started the run:
   asking (the old behavior); the config self-check warns about it. Hosts
   without a chat (SDK, `microclaw run`) deny the requests.
 - The chat only sees what the agent asks. Agents with their own permission
-  modes decide most actions themselves: the Claude Code adapter
-  (`claude-agent-acp`) starts in Claude Code's `auto` mode when no
-  `permissions.defaultMode` is set, so writes and fetches it judges safe
-  never reach the chat. To have it ask for each one, set
-  `{"permissions": {"defaultMode": "default"}}` in `.claude/settings.json`
-  of the chat working directory (the run's workspace) or in the agent's
-  user settings.
+  modes decide most actions themselves: the Claude Code adapter starts in
+  Claude Code's `auto` mode, so writes and fetches it judges safe never
+  reach the chat. Set `permission_mode: default` on the target to have it
+  ask (see [Permission mode](#permission-mode)).
+
+## Coding agents: one branch per run
+
+From 1.6 an ACP target can be a coding agent that works on a git repository
+while you manage it from the chat. Tested with Claude Code through
+`@agentclientprotocol/claude-agent-acp` (the older package name
+`@zed-industries/claude-agent-acp` is deprecated).
+
+```yaml
+subagents:
+  progress_reports: true          # post what a running agent is doing
+  acp:
+    enabled: true
+    default_target: claude
+    targets:
+      claude:
+        enabled: true
+        command: npx
+        args: ["-y", "@agentclientprotocol/claude-agent-acp"]
+        permission_mode: default  # the agent asks before it writes or runs a command
+        repo: ~/code/my-project   # each run gets its own worktree and branch
+        test_command: "cargo test"  # run after each merged branch
+```
+
+### Permission mode
+
+`permission_mode` is the agent's own mode, by the id the agent reports. After
+opening the session MicroClaw sets it with ACP `session/set_mode`. If the
+agent does not offer that mode the run does not start, and the error lists
+the modes it does offer.
+
+| Agent | Modes | Starts in |
+|---|---|---|
+| Claude Code | `default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions` | `auto` |
+| Codex (`codex-acp`) | `read-only`, `auto`, `full-access` | the mode in your Codex config |
+
+Without `permission_mode` the agent keeps its starting mode. Claude Code in
+`auto` writes files and runs commands without asking, so the chat is never
+asked; with `default` every file write and every command with side effects
+arrives as a permission request (read-only commands such as `ls` or `git
+status` do not). `microclaw doctor` and the config self-check warn about a
+target without `permission_mode`.
+
+Codex: the adapter accepts `session/set_mode`, but approvals after a mode
+switch have not been tested by us yet. Treat a Codex target as experimental.
+
+### Worktrees and file scope
+
+With `repo` set, every run gets a git worktree under `<data_dir>/worktrees/`
+on a new branch `microclaw/<id>`, cut from the repository's current HEAD. The
+repository's own checkout is not touched until a branch is merged.
+
+- `sessions_spawn(runtime="acp", files=[…])` declares what the run may change:
+  files, directories or globs relative to the repository.
+- Two runs may write at the same time only when their scopes do not overlap.
+  A run without `files` claims the whole repository, so it runs alone.
+- When a run ends, whatever the agent left uncommitted is committed on its
+  branch (author "MicroClaw"). The result names the branch, the changed files
+  and the line counts, and lists any file changed outside the scope.
+- A run that changed nothing has its worktree and branch removed.
+- With `subagents.acp.diff_in_chat` (default on) the branch, the change count
+  and the diff (cut to `diff_max_lines`) are posted to the chat.
+
+### /agents
+
+| Command | What it does |
+|---|---|
+| `/agents` | Running agents with what each is doing, tokens used, and who waits for an approval; branches waiting to be merged; the last finished runs |
+| `/agents diff <id>` | The branch's diff |
+| `/agents merge [id…] [--force]` | Merge finished branches in the order given (all of them, oldest first, when no id is given) |
+| `/agents tell <id> <text>` | Give a running agent a new instruction |
+| `/agents stop <id>` | Stop a run |
+| `/agents discard <id>` | Delete a finished branch and its worktree |
+
+`<id>` is the short id `/agents` shows, a run id, or a label. Looking is open
+to the chat; merge, tell, stop and discard are for operators and are written
+to the audit log.
+
+### Merging
+
+`/agents merge` (and the `subagents_merge` tool, which is high-risk and needs
+approval) merges on an integration branch in a separate worktree:
+
+1. Each branch is merged in order (`git merge --no-ff`).
+2. After each merge the target's `test_command` runs there (time limit
+   `test_timeout_secs`, default 1800). If it fails, that merge is taken back
+   out and the branch stays as it was.
+3. A branch with a conflict is left out; so is a branch that changed files
+   outside its scope, unless `--force`.
+4. The repository's checked-out branch is fast-forwarded to the result only
+   when it is clean and has not moved since the merge began. Otherwise it is
+   left alone and the result stays on `microclaw/merge-<id>` for you to merge.
+
+`test_command` is written by the operator in the config and runs on the host,
+outside the shell sandbox. Without one, the report says no tests ran.
+
+### Read-only review
+
+`sessions_spawn(runtime="acp", read_only=true)` starts a run that may read and
+analyse but not change anything; `review_of="<run>"` points it at a finished
+run's worktree. The run uses `read_only_mode` (default: `permission_mode`),
+every permission request is refused without asking the chat, and the agent
+cannot write files through MicroClaw. A read-only run needs a mode in which
+the agent asks before writing; without one it does not start.
+
+### Steering a running agent
+
+`/agents tell <id> <text>` or the `subagents_send` tool interrupts the agent's
+current step (ACP `session/cancel`) and sends your text as the next prompt in
+the same session, so the agent keeps its context. A permission request it was
+waiting on is closed as refused.
+
+### Tokens
+
+The agent reports its token use when a turn ends; cache reads are not
+counted. `/agents` shows the total per run. A `token_budget` on such a run is
+checked at the end of the turn: a run over its budget is marked so in its
+result, it is not cut off mid-turn.
+
+### After a restart
+
+The agent's process ends with MicroClaw. At the next start, a run that was
+cut off is started again in the same worktree, with the agent's session
+resumed (ACP `session/resume`, or `session/load`), and the chat is told. If
+the session cannot be resumed, the run stays `interrupted`, what the agent had
+written is committed on its branch, and the chat is told that too.
+`subagents.acp.resume_after_restart: false` turns the resume off. Permission
+requests from before the restart are closed; the resumed agent asks again.
 
 ## Quick verification
 

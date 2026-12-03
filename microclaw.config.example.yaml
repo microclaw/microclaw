@@ -531,8 +531,19 @@ web_session_idle_ttl_seconds: 300
 #     targets:
 #       claude:
 #         enabled: true
-#         command: "claude-code-acp"
+#         command: "npx"
+#         args: ["-y", "@agentclientprotocol/claude-agent-acp"]
 #         auto_approve: false
+#         # The agent's own permission mode, set on every new session. Without
+#         # it Claude Code starts in "auto" and decides most writes itself.
+#         permission_mode: "default"
+#         # A git repository: every run gets its own worktree and branch
+#         # (microclaw/<id>). /agents shows, diffs and merges them.
+#         repo: "~/code/my-project"
+#         # Run after each merged branch; a failure takes that merge back out.
+#         test_command: "cargo test"
+#     diff_in_chat: true           # post a finished run's diff to the chat
+#     resume_after_restart: true   # continue cut-off runs in their saved session
 
 # Proactive heartbeat (OpenClaw-style): every interval, read each chat's
 # runtime/groups/<chat_id>/HEARTBEAT.md checklist and run an agent turn over it;

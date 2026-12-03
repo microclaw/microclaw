@@ -101,7 +101,9 @@ impl ToolExecutionPolicy {
 
 pub fn tool_risk(name: &str) -> ToolRisk {
     match name {
-        "bash" => ToolRisk::High,
+        // `subagents_merge` changes the repository's checked-out branch and
+        // runs the configured test command.
+        "bash" | "subagents_merge" => ToolRisk::High,
         "write_file"
         | "edit_file"
         | "apply_patch"
@@ -223,6 +225,7 @@ pub fn tool_concurrency_class(name: &str) -> ToolConcurrencyClass {
         | "todo_write"
         | "sync_skills"
         | "subagents_send"
+        | "subagents_merge"
         | "subagents_focus"
         | "subagents_unfocus"
         | "subagents_kill"

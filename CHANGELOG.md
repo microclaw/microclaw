@@ -4,10 +4,30 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
-## Unreleased
+## 1.6.0 - 2026-12-03
+
+External coding agents you manage from the chat: each run on its own git branch, the agent's permission mode set by MicroClaw, several agents at once, ordered merges with tests, and runs that survive a restart. Tested with Claude Code. This release contains what the roadmap had split into 1.6 and 1.7.
+
+### Added
+- **Permission mode per ACP target:** `subagents.acp.targets.<name>.permission_mode` is set on every new session with ACP `session/set_mode`. Without it Claude Code starts in `auto` and writes without asking; with `default` each file write and each command with side effects comes to the chat as a permission request. A mode the agent does not offer stops the run before it starts and the error lists the offered modes. `doctor` and the config self-check warn about a target without one.
+- **One git worktree per run:** a target with `repo` gives every run its own worktree under `<data_dir>/worktrees/` and its own branch `microclaw/<id>`. The repository's checkout is not touched until a branch is merged. What the agent leaves uncommitted is committed on the branch when the run ends; a run that changed nothing leaves no branch.
+- **File scope for parallel writers:** `sessions_spawn(runtime="acp", files=[…])` declares what a run may change. Two runs write at the same time only with scopes that do not overlap; a run without `files` claims the whole repository. Files changed outside the scope are listed in the result.
+- **`/agents`:** running agents with what each is doing, tokens used and pending approvals; branches waiting to be merged; recent runs. `/agents diff <id>`, `merge [id…] [--force]`, `tell <id> <text>`, `stop <id>`, `discard <id>` (the last four for operators, audited).
+- **Ordered merge with tests:** `/agents merge` and the new high-risk tool `subagents_merge` merge finished branches one after another on an integration branch, run the target's `test_command` after each, take a failing merge back out, leave out conflicts and out-of-scope branches, and fast-forward the repository's checked-out branch only when it is clean and has not moved.
+- **Read-only review runs:** `sessions_spawn(runtime="acp", read_only=true)` and `review_of="<run>"`. The agent runs in `read_only_mode`, every permission request is refused without asking the chat, and it cannot write files through MicroClaw.
+- **Steering:** `/agents tell <id> <text>` and `subagents_send` (new `run` parameter) interrupt a running external agent's current step and send the text as the next prompt in the same session. A permission request it was waiting on is closed as refused.
+- **Runs survive a restart:** an external-agent run that a restart cut off is started again in its worktree with the agent's session resumed (`session/resume` or `session/load`), and the chat is told. A run that cannot be resumed stays `interrupted` with its work so far committed on the branch. `subagents.acp.resume_after_restart: false` turns this off.
+- **Progress and diffs in the chat:** with `subagents.progress_reports`, a running external agent's current step is posted when it changes (at most every `progress_min_interval_secs`). When a run with changes ends, its branch, change count and diff are posted (`subagents.acp.diff_in_chat`, default on).
+- **Token use of external agents:** the tokens an agent reports at the end of a turn are recorded on the run (cache reads not counted) and shown in `/agents`. A `token_budget` on such a run is checked when the turn ends and an overrun is noted in the result.
 
 ### Changed
 - **`install.sh`:** sends `GITHUB_TOKEN` / `GH_TOKEN` to the GitHub API when one is set, and explains a 403 (GitHub's hourly limit for requests without a token, which shared addresses such as cloud servers and CI use up).
+- **Claude Code adapter name in docs and the example config:** `@agentclientprotocol/claude-agent-acp` (the `@zed-industries` package is deprecated).
+- **Database schema v50:** table `agent_workspaces`. `microclaw upgrade --migrate` (or the first start) migrates; a backup is taken first.
+
+### Not in this release
+- **Codex:** `codex-acp` accepts the mode switch (`read-only`, `auto`, `full-access`), but approvals after a switch are untested, so a Codex target is experimental.
+- Agents that start other agents through MicroClaw, cloud agents, and a native Windows sandbox.
 
 ## 1.5.0 - 2026-12-03
 

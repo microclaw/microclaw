@@ -7,7 +7,7 @@
 
 use super::*;
 
-pub(crate) const SCHEMA_VERSION_CURRENT: i64 = 49;
+pub(crate) const SCHEMA_VERSION_CURRENT: i64 = 50;
 
 /// Oldest schema this binary upgrades from: the one MicroClaw 0.31.0 shipped.
 /// An older data directory must be opened by 0.31.0 first (see
@@ -44,6 +44,11 @@ pub(crate) const MIGRATION_NOTES: &[(i64, &str)] = &[
         "watchdog and long-term memory (1.4): alerts, people linked across channels, \
          memory documents (chat AGENTS.md) in the database, the memory write queue and \
          pending external-agent approvals",
+    ),
+    (
+        50,
+        "external coding agents (1.6): one git worktree per run (branch, base commit, \
+         declared file scope, the agent's session id for resuming after a restart)",
     ),
 ];
 
@@ -2138,6 +2143,36 @@ pub(crate) fn apply_schema_migrations(conn: &Connection) -> Result<(), MicroClaw
         )?;
         set_schema_version(conn, 49)?;
         version = 49;
+    }
+    if version < 50 {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS agent_workspaces (
+                run_id TEXT PRIMARY KEY,
+                chat_id INTEGER NOT NULL,
+                target TEXT NOT NULL DEFAULT '',
+                repo TEXT NOT NULL DEFAULT '',
+                worktree TEXT NOT NULL DEFAULT '',
+                branch TEXT NOT NULL DEFAULT '',
+                base_commit TEXT NOT NULL DEFAULT '',
+                head_commit TEXT,
+                scope_json TEXT NOT NULL DEFAULT '[]',
+                read_only INTEGER NOT NULL DEFAULT 0,
+                session_id TEXT,
+                state TEXT NOT NULL DEFAULT 'active',
+                files_json TEXT NOT NULL DEFAULT '[]',
+                insertions INTEGER NOT NULL DEFAULT 0,
+                deletions INTEGER NOT NULL DEFAULT 0,
+                out_of_scope_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS idx_agent_workspaces_chat_state
+                ON agent_workspaces(chat_id, state);
+             CREATE INDEX IF NOT EXISTS idx_agent_workspaces_repo_state
+                ON agent_workspaces(repo, state);",
+        )?;
+        set_schema_version(conn, 50)?;
+        version = 50;
     }
     if version != SCHEMA_VERSION_CURRENT {
         set_schema_version(conn, SCHEMA_VERSION_CURRENT)?;

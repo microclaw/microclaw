@@ -44,6 +44,10 @@ pub mod acp_subagent;
 pub mod acp_subagent;
 pub mod affect;
 pub mod agent_engine;
+pub mod agent_runs;
+#[cfg(all(test, feature = "acp"))]
+mod agent_runs_e2e_tests;
+pub mod agent_workspace;
 pub mod alerts;
 pub mod approval_broker;
 pub mod budget;

@@ -464,6 +464,7 @@ impl Database {
     }
 }
 
+pub mod agent_workspaces;
 pub mod alerts;
 pub mod audit;
 pub mod auth;
@@ -489,6 +490,7 @@ pub mod tool_cache;
 pub mod turns;
 pub mod usage;
 
+pub use self::agent_workspaces::*;
 pub use self::alerts::*;
 pub use self::audit::*;
 pub use self::auth::*;

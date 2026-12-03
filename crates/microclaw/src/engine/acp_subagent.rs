@@ -36,6 +36,8 @@ pub struct AcpSubagentTaskParams {
     pub target: ResolvedSubagentAcpTargetConfig,
     /// Touched on every notification from the agent (the stall watch).
     pub progress: crate::engine::alerts::ProgressStamp,
+    /// Worktree, read-only run, session to resume.
+    pub options: crate::engine::agent_workspace::AcpRunOptions,
 }
 
 #[derive(Default)]
@@ -124,6 +126,11 @@ struct AcpSessionClient {
     progress: crate::engine::alerts::ProgressStamp,
     /// Where permission requests go when `auto_approve` is off.
     ask: Option<AskChat>,
+    /// A review run: refuse every permission request and client file write.
+    read_only: bool,
+    /// While an old session is being loaded the agent replays its history;
+    /// none of that belongs in this run's transcript.
+    muted: Arc<AtomicBool>,
 }
 
 /// The chat that answers an ACP agent's permission requests.
@@ -145,7 +152,21 @@ impl AcpSessionClient {
             terminals: Arc::new(Mutex::new(HashMap::new())),
             progress: crate::engine::alerts::ProgressStamp::new(),
             ask: None,
+            read_only: false,
+            muted: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    fn read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
+    }
+
+    /// What the agent is doing now, for `/agents` and `subagents_info`.
+    async fn note_progress(&self, text: String) {
+        let db = self.db.clone();
+        let run_id = self.run_id.clone();
+        let _ = call_blocking(db, move |db| db.record_subagent_progress(&run_id, &text)).await;
     }
 
     fn with_ask(mut self, chat_id: i64, caller_channel: &str, agent: &str) -> Self {
@@ -228,7 +249,14 @@ impl Client for AcpSessionClient {
                 acp::PermissionOptionKind::RejectOnce | acp::PermissionOptionKind::RejectAlways
             )
         });
-        let preferred = if self.auto_approve {
+        let preferred = if self.read_only {
+            self.log_event(
+                "acp_permission_refused",
+                Some(format!("read-only run: {title}")),
+            )
+            .await;
+            reject
+        } else if self.auto_approve {
             args.options
                 .iter()
                 .find(|opt| {
@@ -299,6 +327,9 @@ impl Client for AcpSessionClient {
 
     async fn session_notification(&self, args: acp::SessionNotification) -> Result<(), acp::Error> {
         self.progress.touch();
+        if self.muted.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(());
+        }
         match args.update {
             acp::SessionUpdate::AgentMessageChunk(chunk) => {
                 if let acp::ContentBlock::Text(text) = chunk.content {
@@ -318,6 +349,16 @@ impl Client for AcpSessionClient {
                 self.append_note(format!("[acp] tool call: {title}")).await;
                 self.log_event("acp_tool_call", Some(format!("title={title}")))
                     .await;
+                self.note_progress(
+                    title
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .chars()
+                        .take(160)
+                        .collect(),
+                )
+                .await;
             }
             acp::SessionUpdate::ToolCallUpdate(update) => {
                 let title = update
@@ -325,6 +366,19 @@ impl Client for AcpSessionClient {
                     .title
                     .clone()
                     .unwrap_or_else(|| update.tool_call_id.0.to_string());
+                // The first notice of a tool call often has a placeholder
+                // title ("Terminal"); the update carries the real one.
+                if let Some(real) = update.fields.title.clone().filter(|t| !t.trim().is_empty()) {
+                    self.note_progress(
+                        real.lines()
+                            .next()
+                            .unwrap_or("")
+                            .chars()
+                            .take(160)
+                            .collect(),
+                    )
+                    .await;
+                }
                 if let Some(status) = update.fields.status {
                     self.append_note(format!("[acp] tool update: {title} ({status:?})"))
                         .await;
@@ -344,6 +398,17 @@ impl Client for AcpSessionClient {
                     .join(" | ");
                 self.append_note(format!("[acp] plan: {items}")).await;
                 self.log_event("acp_plan", Some(items)).await;
+                // The step in progress, as "(2/5) …".
+                let total = plan.entries.len();
+                if let Some((index, entry)) = plan
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .find(|(_, e)| matches!(e.status, acp::PlanEntryStatus::InProgress))
+                {
+                    self.note_progress(format!("({}/{total}) {}", index + 1, entry.content))
+                        .await;
+                }
             }
             _ => {}
         }
@@ -354,6 +419,14 @@ impl Client for AcpSessionClient {
         &self,
         args: acp::WriteTextFileRequest,
     ) -> Result<acp::WriteTextFileResponse, acp::Error> {
+        if self.read_only {
+            self.log_event(
+                "acp_write_refused",
+                Some(format!("read-only run: {}", args.path.display())),
+            )
+            .await;
+            return Err(acp::Error::invalid_params().data(json!("this is a read-only run")));
+        }
         let path = resolve_client_path(&self.working_dir, &args.path)?;
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent)
@@ -558,12 +631,25 @@ fn sandboxed_agent_command(
          (Seatbelt, bubblewrap or Landlock); refusing to run it unsandboxed"
             .to_string()
     })?;
-    let extra: Vec<PathBuf> = config
+    let mut extra: Vec<PathBuf> = config
         .sandbox
         .writable_roots
         .iter()
         .map(|p| PathBuf::from(shellexpand::tilde(p).into_owned()))
         .collect();
+    // In a git worktree the commit data lives in the main repository's
+    // `.git`; without it the agent could edit but not commit.
+    if let Ok(output) = std::process::Command::new("git")
+        .arg("-C")
+        .arg(working_dir)
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+    {
+        let git_dir = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if output.status.success() && !git_dir.is_empty() {
+            extra.push(PathBuf::from(git_dir));
+        }
+    }
     let policy = LocalPolicy::for_workspace(working_dir, &extra, true)
         .with_env_allowlist(&config.sandbox.credential_env_allowlist);
     let spec = CommandSpec {
@@ -581,8 +667,11 @@ fn sandboxed_agent_command(
 async fn run_acp_subagent_task_inner(
     params: AcpSubagentTaskParams,
 ) -> Result<(String, String, i64, i64), String> {
-    let working_dir = resolve_session_working_dir(&params.config, &params.auth_context)
-        .map_err(|e| format!("Failed resolving ACP working directory: {e}"))?;
+    let working_dir = match params.options.working_dir.clone() {
+        Some(dir) => dir,
+        None => resolve_session_working_dir(&params.config, &params.auth_context)
+            .map_err(|e| format!("Failed resolving ACP working directory: {e}"))?,
+    };
     tokio::fs::create_dir_all(&working_dir)
         .await
         .map_err(|e| format!("Failed creating ACP working directory: {e}"))?;
@@ -658,7 +747,8 @@ async fn run_acp_subagent_task_inner(
             params.auth_context.caller_chat_id,
             &params.auth_context.caller_channel,
             params.target.name.as_deref().unwrap_or("external agent"),
-        ),
+        )
+        .read_only(params.options.read_only),
     );
     let prompt_text = if params.context.is_empty() {
         params.task.clone()
@@ -679,51 +769,216 @@ async fn run_acp_subagent_task_inner(
     );
     let io_handle = tokio::task::spawn_local(handle_io);
 
-    conn.initialize(
-        InitializeRequest::new(ProtocolVersion::V1)
-            .client_info(
-                acp::Implementation::new("microclaw-acp-client", env!("CARGO_PKG_VERSION"))
-                    .title("MicroClaw ACP Client"),
-            )
-            .client_capabilities(
-                ClientCapabilities::new()
-                    .fs(FileSystemCapabilities::new()
-                        .read_text_file(true)
-                        .write_text_file(true))
-                    .terminal(true),
-            ),
-    )
-    .await
-    .map_err(|e| format!("ACP initialize failed: {e}"))?;
-
-    let session = conn
-        .new_session(acp::NewSessionRequest::new(working_dir.clone()))
+    let init = conn
+        .initialize(
+            InitializeRequest::new(ProtocolVersion::V1)
+                .client_info(
+                    acp::Implementation::new("microclaw-acp-client", env!("CARGO_PKG_VERSION"))
+                        .title("MicroClaw ACP Client"),
+                )
+                .client_capabilities(
+                    ClientCapabilities::new()
+                        .fs(FileSystemCapabilities::new()
+                            .read_text_file(true)
+                            .write_text_file(!params.options.read_only))
+                        .terminal(true),
+                ),
+        )
         .await
-        .map_err(|e| format!("ACP new_session failed: {e}"))?;
-    let session_id = session.session_id.clone();
-    let prompt_future = conn.prompt(acp::PromptRequest::new(
-        session_id.clone(),
-        vec![prompt_text.into()],
-    ));
-    tokio::pin!(prompt_future);
+        .map_err(|e| format!("ACP initialize failed: {e}"))?;
 
-    loop {
-        tokio::select! {
-            prompt_result = &mut prompt_future => {
-                prompt_result.map_err(|e| format!("ACP prompt failed: {e}"))?;
-                break;
+    // A new session, or the one a restart cut off.
+    let (session_id, modes, resumed) = match params.options.resume_session.as_deref() {
+        Some(old) => {
+            let old_id = acp::SessionId::new(old.to_string());
+            let caps = &init.agent_capabilities;
+            if caps.session_capabilities.resume.is_some() {
+                let resumed = conn
+                    .resume_session(acp::ResumeSessionRequest::new(
+                        old_id.clone(),
+                        working_dir.clone(),
+                    ))
+                    .await
+                    .map_err(|e| format!("ACP resume_session failed: {e}"))?;
+                (old_id, resumed.modes, true)
+            } else if caps.load_session {
+                client
+                    .muted
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                let loaded = conn
+                    .load_session(acp::LoadSessionRequest::new(
+                        old_id.clone(),
+                        working_dir.clone(),
+                    ))
+                    .await;
+                client
+                    .muted
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
+                let loaded = loaded.map_err(|e| format!("ACP load_session failed: {e}"))?;
+                (old_id, loaded.modes, true)
+            } else {
+                return Err("this agent cannot resume a session".to_string());
             }
-            _ = tokio::time::sleep(std::time::Duration::from_millis(ACP_CANCEL_POLL_MS)) => {
-                if crate::engine::tools::subagents::is_cancelled(db.clone(), &run_id, &local_cancel).await? {
+        }
+        None => {
+            let session = conn
+                .new_session(acp::NewSessionRequest::new(working_dir.clone()))
+                .await
+                .map_err(|e| format!("ACP new_session failed: {e}"))?;
+            (session.session_id, session.modes, false)
+        }
+    };
+    {
+        // Kept for resuming after a restart.
+        let run_id = run_id.clone();
+        let sid = session_id.0.to_string();
+        let _ = call_blocking(db.clone(), move |db| {
+            db.set_agent_workspace_session(&run_id, &sid)
+        })
+        .await;
+    }
+
+    // The agent's permission mode is ours to set: left alone, Claude Code
+    // starts in `auto` and decides most writes itself, so the chat is never
+    // asked.
+    let wanted_mode = if params.options.read_only {
+        params
+            .target
+            .read_only_mode
+            .clone()
+            .or_else(|| params.target.permission_mode.clone())
+    } else {
+        params.target.permission_mode.clone()
+    };
+    if let Some(mode) = wanted_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+    {
+        let (current, offered): (Option<String>, Vec<String>) = match &modes {
+            Some(state) => (
+                Some(state.current_mode_id.0.to_string()),
+                state
+                    .available_modes
+                    .iter()
+                    .map(|m| m.id.0.to_string())
+                    .collect(),
+            ),
+            None => (None, Vec::new()),
+        };
+        // A resumed session may not list its modes again; a new one must.
+        if !(offered.iter().any(|m| m == mode) || (resumed && modes.is_none())) {
+            let _ = terminate_child_process(&mut child).await;
+            io_handle.abort();
+            return Err(format!(
+                "ACP agent does not offer permission mode '{mode}' (it offers: {}); \
+                 fix `permission_mode` on the target",
+                if offered.is_empty() {
+                    "none".to_string()
+                } else {
+                    offered.join(", ")
+                }
+            ));
+        }
+        if current.as_deref() != Some(mode) {
+            if let Err(e) = conn
+                .set_session_mode(acp::SetSessionModeRequest::new(
+                    session_id.clone(),
+                    acp::SessionModeId::new(mode.to_string()),
+                ))
+                .await
+            {
+                let _ = terminate_child_process(&mut child).await;
+                io_handle.abort();
+                return Err(format!("ACP set_session_mode('{mode}') failed: {e}"));
+            }
+        }
+        client
+            .log_event("acp_mode", Some(format!("mode={mode}")))
+            .await;
+    } else if params.options.read_only {
+        let _ = terminate_child_process(&mut child).await;
+        io_handle.abort();
+        return Err(
+            "a read-only run needs `read_only_mode` or `permission_mode` on the ACP target \
+             (a mode in which the agent asks before it writes)"
+                .to_string(),
+        );
+    }
+
+    let mut steer = crate::engine::agent_workspace::open_steer_inbox(&run_id);
+    let mut input_tokens = 0_i64;
+    let mut output_tokens = 0_i64;
+    let mut next_prompt = Some(if resumed {
+        format!(
+            "MicroClaw was restarted while you were working on this task, and your session \
+             was resumed. Check what is already done in the working directory, then finish \
+             the task.\n\nThe task:\n{prompt_text}"
+        )
+    } else {
+        prompt_text
+    });
+
+    while let Some(text) = next_prompt.take() {
+        let prompt_future = conn.prompt(acp::PromptRequest::new(
+            session_id.clone(),
+            vec![text.into()],
+        ));
+        tokio::pin!(prompt_future);
+        let mut steered: Option<String> = None;
+        loop {
+            tokio::select! {
+                prompt_result = &mut prompt_future => {
+                    match prompt_result {
+                        Ok(response) => {
+                            if let Some(usage) = response.usage {
+                                // Session totals, so the latest value wins.
+                                // Cache reads are left out: a long session
+                                // re-reads its whole context every step and
+                                // they would dwarf the real work.
+                                input_tokens = (usage.input_tokens
+                                    + usage.cached_write_tokens.unwrap_or(0)) as i64;
+                                output_tokens = usage.output_tokens as i64;
+                            }
+                        }
+                        // A turn we cancelled to steer may end as an error.
+                        Err(_) if steered.is_some() => {}
+                        Err(e) => return Err(format!("ACP prompt failed: {e}")),
+                    }
+                    break;
+                }
+                Some(message) = steer.messages.recv(), if steered.is_none() => {
+                    // Stop the current turn; the session keeps its context
+                    // and the instruction becomes the next prompt.
+                    client
+                        .log_event("acp_steer", Some(message.chars().take(200).collect()))
+                        .await;
+                    // A request the agent is waiting on is no longer the
+                    // question.
+                    crate::engine::external_approvals::withdraw_for_run(db.clone(), &run_id)
+                        .await;
                     let _ = conn.cancel(acp::CancelNotification::new(session_id.clone())).await;
-                    client.kill_all_terminals().await;
-                    let _ = terminate_child_process(&mut child).await;
-                    io_handle.abort();
-                    return Err("cancelled".to_string());
+                    steered = Some(message);
+                }
+                _ = tokio::time::sleep(std::time::Duration::from_millis(ACP_CANCEL_POLL_MS)) => {
+                    if crate::engine::tools::subagents::is_cancelled(db.clone(), &run_id, &local_cancel).await? {
+                        let _ = conn.cancel(acp::CancelNotification::new(session_id.clone())).await;
+                        client.kill_all_terminals().await;
+                        let _ = terminate_child_process(&mut child).await;
+                        io_handle.abort();
+                        return Err("cancelled".to_string());
+                    }
                 }
             }
         }
+        if let Some(message) = steered {
+            next_prompt = Some(format!(
+                "New instruction from the person you work for (your previous turn was \
+                 interrupted to deliver it; keep the work you have done):\n\n{message}"
+            ));
+        }
     }
+    drop(steer);
 
     client.kill_all_terminals().await;
     let _ = terminate_child_process(&mut child).await;
@@ -743,7 +998,7 @@ async fn run_acp_subagent_task_inner(
     };
     let (final_text, artifact_json) =
         crate::engine::tools::subagents::normalize_subagent_artifact_payload(&source);
-    Ok((final_text, artifact_json, 0, 0))
+    Ok((final_text, artifact_json, input_tokens, output_tokens))
 }
 
 pub fn acp_runtime_model(target: &ResolvedSubagentAcpTargetConfig) -> String {

@@ -423,6 +423,7 @@ impl ToolRegistry {
                 db.clone(),
                 channel_registry.clone(),
             )),
+            Box::new(subagents::SubagentsMergeTool::new(config, db.clone())),
             Box::new(subagents::SubagentsOrchestrateTool::new(
                 config,
                 db.clone(),

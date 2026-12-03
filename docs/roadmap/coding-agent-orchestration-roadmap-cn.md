@@ -1,6 +1,6 @@
-# 编排外部编程智能体：1.5–1.7 路线图
+# 编排外部编程智能体：路线图
 
-日期：2026-12-03（替换 2026-12-02 的 1.4–1.7 版本）。调研报告：[`../reports/coding-agent-orchestration-2026-12-cn.md`](../reports/coding-agent-orchestration-2026-12-cn.md)。
+日期：2026-12-03。1.5.0 和 1.6.0 已发布；1.6.0 合并了原计划的 1.6 和 1.7。调研报告：[`../reports/coding-agent-orchestration-2026-12-cn.md`](../reports/coding-agent-orchestration-2026-12-cn.md)。
 
 ## 定位
 
@@ -30,24 +30,38 @@ MicroClaw 是 coding agent 队伍的调度室：在聊天里派活、审批、�
 - 生活助理基本可用：记录、到点提醒、次日跟进都跑通；日期说错过一次（1.4.1 已修）。
 - 体验问题：点"停止"后聊天里不留记录；审批提示的语言跟全局配置走，不跟聊天；群里有人提问没人答时，模型该不该开口，结果不稳定。
 
-## 版本
+## 已发布
+
+| 版本 | 内容 | 验证 |
+|---|---|---|
+| 1.5.0 日常可用 | 停止后留记录；系统提示跟随聊天语言；群聊主动开口调准；安装冒烟测试（Debian 12 / 13、Ubuntu 24.04、systemd 服务）；子 agent 评测 | 真模型评测全过；安装包在三个发行版上通过。没有做：在真实服务器上连续运行一周 |
+| 1.6.0 外部写手和并行 | 每个 ACP 目标的权限模式（`permission_mode`，建会话后用 `session/set_mode` 设置）；每个 run 一个 git worktree 和分支；声明文件范围，范围不重叠才能同时写；`/agents`（总览、diff、合并、引导、停止、丢弃）；按顺序合并，每次合并后跑 `test_command`，失败的退回；只读 review 运行；中途引导；重启后在原会话和原 worktree 里恢复；进度和 diff 推到聊天；外部 agent 的 token 用量 | 用 Claude Code 实测：单个写手从派活到合并；3 个 agent 并行后串行合并、测试通过；只读 review 的写入被拒绝；中途引导；强杀进程后重启恢复 |
+
+## 1.6.0 实测结论（2026-12-03，DeepSeek 主 agent + Claude Code）
+
+- `session/set_mode("default")` 之后，Claude Code 的每次写文件和有副作用的命令都来聊天审批，只读命令不问。不设模式时它开局是 `auto`，直接写。
+- Claude Code 自己会在分支上提交；没提交的改动由 MicroClaw 在结束时提交。
+- Claude Code 把长命令放到后台后会结束当前这一轮，run 随之结束。需要等后台命令的任务目前要在任务说明里要求它前台等待。
+- 外部 agent 每轮结束才报告 token，所以预算只能在轮末检查，不能中途截断。
+- 主 agent（DeepSeek）有时先自己跑 shell 看仓库，而不是直接派活；明确说"用 sessions_spawn"后稳定。
+
+## 接下来
 
 | 版本 | 内容 | 退出标准 |
 |---|---|---|
-| 1.5.0 日常可用（约 1 周） | 停止后在聊天里留一条"已停止 N 个运行"；审批等系统提示按聊天语言选中文或英文（复用 `task_notify::chat_speaks_chinese`）；调准群聊里该不该主动开口；在一台真实的 Debian 服务器上用 `install.sh` 和 `gateway install` 装一遍，只修暴露的问题；`microclaw eval` 增加子 agent 类，收入 60 步以上的长任务 | 服务器上连续运行一周，没有需要手工处理的故障；主动开口评测连续 5 次全过；子 agent 评测进入发版检查 |
-| 1.6.0 一个外部写手 | 每个 ACP 目标可设权限模式（`permission_mode`），由 MicroClaw 在建会话时指定；每个 run 一个 git worktree；diff 和进度推到聊天；`/agents` 总览（谁在跑、花了多少、在等谁审批）；只接 Claude Code | 在 Telegram 和 Web 上完成派活、审批、看 diff、取消；agent 的每次写文件和执行命令都经过聊天审批或明确的自动批准规则 |
-| 1.6.x 补齐 | 接 Codex（`codex-acp` 适配器）；中途引导（steer） | Codex 通过和 Claude Code 同一组用例 |
-| 1.7.0 并行 | 2–3 个 agent 同时干活，声明文件范围，按顺序合并，合并后跑测试；只读 review agent；任务树预算和花费；重启后恢复 run | 3 个 agent 并行，串行合并后测试通过；重启后 run 恢复或明确报告中断 |
-| 之后，等数据 | 分层（lead agent 通过 MicroClaw 申请 worker，深度 ≤ 2）；云端 agent（Devin、Copilot coding agent、Cursor Cloud、Jules），交付物是 PR；Gemini CLI、OpenCode；Codex app-server、Claude Agent SDK 专用适配器；Windows 原生沙箱（MXC） | — |
-
-顺序的理由：权限请求到不了聊天时，"在聊天里管 agent"不成立，所以权限模式先于并行；先让一个写手稳定可控，再并行，分层和云端看 1.6 / 1.7 的使用数据再定。
+| 1.6.x | Codex：用可用的账号实测模式切换后的审批，通过同一组用例；Web 控制台里的 agents 面板（现在只有聊天里的 `/agents`）；`/agents` 的按钮（合并、停止） | Codex 通过和 Claude Code 同一组实测 |
+| 1.7.0 分层 | lead agent 通过 MicroClaw 申请 worker（深度 ≤ 2），任务树的预算和花费汇总；合并冲突时把冲突交回给写手 | 一个 lead 带两个 worker 完成一个跨模块改动 |
+| 之后，等数据 | 云端 agent（Devin、Copilot coding agent、Cursor Cloud、Jules），交付物是 PR；Gemini CLI、OpenCode；Codex app-server、Claude Agent SDK 专用适配器；Windows 原生沙箱（MXC） | — |
 
 生活助理方向的小项（更多角色、梦境的"反思"部分）穿插在各版本里，不单独占版本。
 
-## 开工前先验证
+## 已验证的做法
 
-- **权限模式的做法（1.6 第一步，约半天）。** 首选 ACP 协议自带的会话模式切换，在建会话时指定。要确认 `claude-agent-acp` 和 `codex-acp` 是否按这个接口工作。不行时的退路是由 MicroClaw 写 agent 的配置文件，但那只对单个 agent 有效，并且会改动用户的工作区。
-- **重启后恢复 run（1.7）。** 重启时外部 agent 的进程已经被杀，保留审批没有接收方。恢复要靠 ACP 的会话恢复把 agent 重新拉起来，再重新发出审批。先确认两个适配器是否支持；不支持就保持现状：明确报告中断。
+- **权限模式：ACP 自带的 `session/set_mode`（2026-12-03 验证）。**
+  - Claude Code（`@agentclientprotocol/claude-agent-acp` 0.114.0；旧包名 `@zed-industries/claude-agent-acp` 已弃用）：`session/new` 返回 `default` / `acceptEdits` / `plan` / `auto` / `bypassPermissions`，开局是 `auto`。
+  - Codex（`@zed-industries/codex-acp` 0.16.0）：模式是 `read-only` / `auto` / `full-access`，开局取用户自己的 Codex 配置，`set_mode` 被接受。切换后是否真的发审批请求没有测到（本机的 ChatGPT 账号不能用适配器列出的模型）。
+  - 两家的模式名不同，所以 `permission_mode` 直接填 agent 自己的模式 id；不在 agent 报出的列表里就不启动 run。
+- **重启后恢复：ACP 的 `session/resume`（没有时用 `session/load`）。** Claude Code 实测可用：恢复后它知道之前的任务，重新发起审批。
 
 ## 关键设计约束
 

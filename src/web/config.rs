@@ -513,6 +513,34 @@ pub(super) async fn api_config_self_check(
             .iter()
             .filter(|(_, target)| target.enabled)
         {
+            if target
+                .permission_mode
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+                && !target.auto_approve
+            {
+                warnings.push(ConfigWarning {
+                    code: "acp_target_permission_mode_unset",
+                    severity: "medium",
+                    message: format!(
+                        "ACP target '{name}' has no permission_mode: the agent keeps its own starting mode (Claude Code starts in `auto` and decides most writes itself), so the chat may never be asked. Set permission_mode (Claude Code: `default`; Codex: `read-only` or `auto`)."
+                    ),
+                });
+            }
+            if let Some(repo) = target.repo.as_deref().filter(|r| !r.trim().is_empty()) {
+                let path = std::path::PathBuf::from(shellexpand::tilde(repo.trim()).into_owned());
+                if microclaw::engine::agent_workspace::repo_root(&path).is_none() {
+                    warnings.push(ConfigWarning {
+                        code: "acp_target_repo_not_git",
+                        severity: "high",
+                        message: format!(
+                            "ACP target '{name}': repo '{repo}' is not a git repository; runs on this target will not start."
+                        ),
+                    });
+                }
+            }
             if !command_available(&target.command) {
                 warnings.push(ConfigWarning {
                     code: "acp_named_target_command_missing",

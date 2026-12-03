@@ -23,6 +23,7 @@ pub struct AcpSubagentTaskParams {
     pub target: ResolvedSubagentAcpTargetConfig,
     /// Touched on every notification from the agent (the stall watch).
     pub progress: crate::engine::alerts::ProgressStamp,
+    pub options: crate::engine::agent_workspace::AcpRunOptions,
 }
 
 pub async fn run_acp_subagent_task(

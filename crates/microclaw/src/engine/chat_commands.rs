@@ -116,6 +116,7 @@ pub fn build_help_response() -> String {
         "  /alerts [mute|unmute] Recent watchdog alerts here; mute them for today",
         "  /sandbox [on|off]    Whether shell commands here run in the sandbox (operators)",
         "  /answer <id> <n>     Answer an external agent's permission request (operators)",
+        "  /agents              Background agents: running, spent, waiting for approval, branches (diff, merge, tell, stop, discard)",
         "",
         "Diagnostics (admin only)",
         "  /log [N] [keyword]   Tail last N log lines (default 100, max 300); filter by keyword",
@@ -1010,6 +1011,19 @@ pub async fn handle_chat_command(
 
     if let Some(args) = command_args(trimmed, "/role") {
         return Some(crate::engine::roles::handle_role_command(state, chat_id, args.trim()).await);
+    }
+
+    if let Some(args) = command_args(trimmed, "/agents") {
+        return Some(
+            crate::engine::agent_runs::handle_agents_command(
+                state,
+                chat_id,
+                caller_channel,
+                args.trim(),
+                sender_id,
+            )
+            .await,
+        );
     }
 
     if let Some(args) = command_args(trimmed, "/answer") {
@@ -2826,6 +2840,7 @@ mod slash_command_tests {
             "/link",
             "/unlink",
             "/answer",
+            "/agents",
             "/persona",
             "/role",
             "/dream",

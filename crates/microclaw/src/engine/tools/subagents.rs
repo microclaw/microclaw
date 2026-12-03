@@ -414,6 +414,10 @@ pub(crate) async fn is_cancelled(
     Ok(db_cancel)
 }
 
+/// Internal `sessions_spawn` key: continue the external-agent run a restart
+/// cut off (its run id). Reserved keys never come from a model.
+pub const RESUME_OF_KEY: &str = "__subagent_resume_of";
+
 struct RunSubAgentTaskParams {
     config: Config,
     db: Arc<Database>,
@@ -422,6 +426,7 @@ struct RunSubAgentTaskParams {
     run_id: String,
     runtime: SubagentExecutionRuntime,
     acp_target: Option<ResolvedSubagentAcpTargetConfig>,
+    acp_options: crate::engine::agent_workspace::AcpRunOptions,
     depth: i64,
     run_token_budget: i64,
     task: String,
@@ -548,6 +553,7 @@ async fn run_sub_agent_task(
         run_id,
         runtime,
         acp_target,
+        acp_options,
         depth,
         run_token_budget,
         task,
@@ -582,6 +588,7 @@ async fn run_sub_agent_task(
                 local_cancel: local_cancel.clone(),
                 target: acp_target.clone(),
                 progress: progress.clone(),
+                options: acp_options.clone(),
             },
         )
         .await?;
@@ -620,6 +627,7 @@ async fn run_sub_agent_task(
                     local_cancel,
                     target: acp_target,
                     progress: progress.clone(),
+                    options: acp_options,
                 },
             )
             .await?;
@@ -1478,6 +1486,19 @@ impl Tool for SessionsSpawnTool {
                         "type": "integer",
                         "description": "Optional token budget cap for this run."
                     },
+                    "files": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "ACP runtime, target with a `repo`: the paths this run may change (files, directories or globs, relative to the repository). Each run gets its own git worktree and branch; two runs writing at the same time must declare scopes that do not overlap, and a run without `files` claims the whole repository."
+                    },
+                    "read_only": {
+                        "type": "boolean",
+                        "description": "ACP runtime: a read-only run (review, investigation). The agent may read and analyse; every write or command that needs approval is refused."
+                    },
+                    "review_of": {
+                        "type": "string",
+                        "description": "ACP runtime: review the branch of this finished run (run id or label). The reviewer works read-only in that run's worktree."
+                    },
                     "exit_criteria": {
                         "type": "array",
                         "maxItems": 8,
@@ -1708,6 +1729,78 @@ impl Tool for SessionsSpawnTool {
             }
         };
 
+        // An external agent's workspace: its own git worktree when the
+        // target names a `repo`, a borrowed one for a review, the old one
+        // when a restart cut the run off.
+        let string_list = |key: &str| -> Vec<String> {
+            input
+                .get(key)
+                .and_then(|v| v.as_array())
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let wants_workspace = input.get("files").is_some()
+            || input
+                .get("read_only")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            || input.get("review_of").is_some();
+        let prepared = match acp_target.as_ref() {
+            Some(target) => {
+                let request = crate::engine::agent_runs::WorkspaceRequest {
+                    run_id: run_id.clone(),
+                    chat_id,
+                    files: string_list("files"),
+                    read_only: input
+                        .get("read_only")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    review_of: input
+                        .get("review_of")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .map(str::to_string),
+                    resume_of: input
+                        .get(RESUME_OF_KEY)
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
+                };
+                match crate::engine::agent_runs::prepare(
+                    &self.config,
+                    self.db.clone(),
+                    target,
+                    request,
+                )
+                .await
+                {
+                    Ok(prepared) => Some(prepared),
+                    Err(err) => return ToolResult::error(err),
+                }
+            }
+            None if wants_workspace => {
+                return ToolResult::error(
+                    "`files`, `read_only` and `review_of` apply to external agents: add `runtime: \"acp\"`"
+                        .into(),
+                );
+            }
+            None => None,
+        };
+        let workspace_json = prepared.as_ref().and_then(|p| {
+            p.owned.as_ref().map(|w| {
+                json!({
+                    "branch": w.branch,
+                    "worktree": w.worktree,
+                    "files": p.scope,
+                })
+            })
+        });
+
         let subagent_model = model.clone();
         let run_id_for_insert = run_id.clone();
         let task_for_insert = task.clone();
@@ -1767,7 +1860,14 @@ impl Tool for SessionsSpawnTool {
         }
         let agent_async = agent.clone();
         let run_id_async = run_id.clone();
-        let task_async = task.clone();
+        let prepared_async = prepared.clone();
+        let task_for_workspace = task.clone();
+        // The agent is told about its branch and scope; the stored task
+        // stays as the caller wrote it.
+        let task_async = match prepared.as_ref() {
+            Some(p) => format!("{task}{}", crate::engine::agent_runs::prompt_note(p)),
+            None => task.clone(),
+        };
         let context_async = context.clone();
         let specialist_async = specialist.clone();
         let exit_criteria_async = exit_criteria.clone();
@@ -1824,6 +1924,17 @@ impl Tool for SessionsSpawnTool {
             .await;
             log_subagent_event(db.clone(), &run_id_async, "running", None).await;
 
+            // What an external agent is doing, posted as it changes.
+            let progress_reports = prepared_async.as_ref().and_then(|_| {
+                crate::engine::agent_runs::spawn_progress_reports(
+                    &cfg,
+                    subagent_channel_registry.clone(),
+                    db.clone(),
+                    auth.caller_channel.clone(),
+                    chat_id,
+                    run_id_async.clone(),
+                )
+            });
             let stall_secs = cfg.subagents.stall_timeout_secs;
             let progress = crate::engine::alerts::ProgressStamp::new();
             let run_future = run_sub_agent_task(RunSubAgentTaskParams {
@@ -1834,6 +1945,10 @@ impl Tool for SessionsSpawnTool {
                 run_id: run_id_async.clone(),
                 runtime: execution_runtime,
                 acp_target,
+                acp_options: prepared_async
+                    .as_ref()
+                    .map(|p| p.options.clone())
+                    .unwrap_or_default(),
                 depth: child_depth,
                 run_token_budget: child_token_budget,
                 task: task_async,
@@ -1886,6 +2001,52 @@ impl Tool for SessionsSpawnTool {
                 }
             } else {
                 run_future.await
+            };
+
+            if let Some(task) = progress_reports {
+                task.abort();
+            }
+            // Close the workspace whatever way the run ended: the agent's
+            // work so far is committed on its branch and described.
+            let mut workspace_note = match &prepared_async {
+                Some(p) => {
+                    crate::engine::agent_runs::conclude(db.clone(), p, &task_for_workspace).await
+                }
+                None => String::new(),
+            };
+            if let Ok((_, _, input_tokens, output_tokens)) = &final_outcome {
+                let used = input_tokens + output_tokens;
+                if prepared_async.is_some() && child_token_budget > 0 && used > child_token_budget {
+                    // An external agent reports its tokens when a turn ends.
+                    workspace_note.push_str(&format!(
+                        "\n\n[budget] This run used {used} tokens, over its budget of {child_token_budget}."
+                    ));
+                }
+            }
+            if !workspace_note.trim().is_empty() {
+                log_subagent_event(
+                    db.clone(),
+                    &run_id_async,
+                    "workspace",
+                    Some(workspace_note.trim().to_string()),
+                )
+                .await;
+            }
+            if prepared_async.as_ref().is_some_and(|p| p.owned.is_some()) {
+                crate::engine::agent_runs::post_diff(
+                    &cfg,
+                    &report_channel_registry,
+                    db.clone(),
+                    &auth.caller_channel,
+                    chat_id,
+                    &run_id_async,
+                )
+                .await;
+            }
+            let final_outcome = match final_outcome {
+                Ok((text, artifact, i, o)) => Ok((format!("{text}{workspace_note}"), artifact, i, o)),
+                Err(err) if err == "cancelled" || err.starts_with("timed_out") => Err(err),
+                Err(err) => Err(format!("{err}{workspace_note}")),
             };
 
             let finish_status = match &final_outcome {
@@ -2057,6 +2218,7 @@ impl Tool for SessionsSpawnTool {
                 "runtime_target": runtime_target,
                 "token_budget": child_token_budget,
                 "parent_run_id": parent_run_id,
+                "workspace": workspace_json,
             })
             .to_string(),
         )
@@ -2581,11 +2743,12 @@ impl Tool for SubagentsSendTool {
         ToolDefinition {
             name: "subagents_send".into(),
             description:
-                "Send follow-up work to focused subagent by spawning a child continuation run."
+                "Send a message to a sub-agent. A RUNNING external agent (runtime acp) is steered: it stops its current step and goes on with your instruction in the same session. Otherwise follow-up work is spawned as a child continuation run. Targets `run` (run id or label) or, without it, the focused sub-agent."
                     .into(),
             input_schema: schema_object(
                 json!({
                     "message": {"type":"string"},
+                    "run": {"type":"string", "description": "Run id or label. Defaults to the focused sub-agent."},
                     "chat_id": {"type":"integer"}
                 }),
                 &["message"],
@@ -2609,12 +2772,45 @@ impl Tool for SubagentsSendTool {
             Some(v) if !v.trim().is_empty() => v.trim().to_string(),
             _ => return ToolResult::error("Missing required parameter: message".into()),
         };
-        let focused_run =
-            match call_blocking(self.db.clone(), move |db| db.get_subagent_focus(chat_id)).await {
+        let named_run = match input.get("run").and_then(|v| v.as_str()).map(str::trim) {
+            Some(reference) if !reference.is_empty() => {
+                match crate::engine::agent_runs::resolve_run(self.db.clone(), chat_id, reference)
+                    .await
+                {
+                    Ok(Some(run_id)) => Some(run_id),
+                    Ok(None) => {
+                        return ToolResult::error(format!("No run '{reference}' in this chat"))
+                    }
+                    Err(e) => return ToolResult::error(e),
+                }
+            }
+            _ => None,
+        };
+        let focused_run = match named_run {
+            Some(run_id) => run_id,
+            None => match call_blocking(self.db.clone(), move |db| db.get_subagent_focus(chat_id))
+                .await
+            {
                 Ok(Some(v)) => v,
-                Ok(None) => return ToolResult::error("No focused subagent for this chat".into()),
+                Ok(None) => {
+                    return ToolResult::error(
+                        "No focused subagent for this chat; pass `run`".into(),
+                    )
+                }
                 Err(e) => return ToolResult::error(format!("Failed loading subagent focus: {e}")),
-            };
+            },
+        };
+        // A running external agent takes the message in its own session.
+        if crate::engine::agent_workspace::steer(&focused_run, &message) {
+            return ToolResult::success(
+                json!({
+                    "status": "steered",
+                    "run_id": focused_run,
+                    "note": "The agent stops its current step and continues with this instruction in the same session.",
+                })
+                .to_string(),
+            );
+        }
         let focused_run_for_load = focused_run.clone();
         let parent = match call_blocking(self.db.clone(), move |db| {
             db.get_subagent_run(&focused_run_for_load, chat_id)
@@ -2654,6 +2850,96 @@ impl Tool for SubagentsSendTool {
             }
         });
         spawn_tool.execute(spawn_input).await
+    }
+}
+
+/// Merge finished external-agent branches, in order, with tests after each.
+pub struct SubagentsMergeTool {
+    config: Config,
+    db: Arc<Database>,
+}
+
+impl SubagentsMergeTool {
+    pub fn new(config: &Config, db: Arc<Database>) -> Self {
+        Self {
+            config: config.clone(),
+            db,
+        }
+    }
+}
+
+#[async_trait]
+impl Tool for SubagentsMergeTool {
+    fn name(&self) -> &str {
+        "subagents_merge"
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "subagents_merge".into(),
+            description: "Merge the branches of finished external-agent runs (runtime acp, target with a `repo`) into the repository, one after another in the order given. Each branch is merged on an integration branch; the target's `test_command` runs after each merge and a failing or conflicting branch is left out. The repository's checked-out branch is then fast-forwarded if it is clean and has not moved; otherwise the result stays on the integration branch. Without `runs`, every finished branch of the chat is merged, oldest first. A branch that changed files outside its declared scope is skipped unless `force` is true. High risk: needs approval.".into(),
+            input_schema: schema_object(
+                json!({
+                    "runs": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Run ids or labels, in merge order."
+                    },
+                    "force": {"type": "boolean"},
+                    "chat_id": {"type": "integer"}
+                }),
+                &[],
+            ),
+        }
+    }
+
+    async fn execute(&self, input: serde_json::Value) -> ToolResult {
+        let auth = match auth_context_from_input(&input) {
+            Some(v) => v,
+            None => {
+                return ToolResult::error("subagents_merge requires caller auth context".into())
+            }
+        };
+        let chat_id = input
+            .get("chat_id")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(auth.caller_chat_id);
+        if let Err(e) = authorize_chat_access(&input, chat_id) {
+            return ToolResult::error(e);
+        }
+        let runs: Vec<String> = input
+            .get("runs")
+            .and_then(|v| v.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let force = input
+            .get("force")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        match crate::engine::agent_runs::merge_runs(
+            &self.config,
+            self.db.clone(),
+            chat_id,
+            &runs,
+            force,
+        )
+        .await
+        {
+            Ok(report) => {
+                let text = crate::engine::agent_runs::merge_report_text(&report, false);
+                if report.items.iter().any(|i| i.merged) {
+                    ToolResult::success(text)
+                } else {
+                    ToolResult::error(text)
+                }
+            }
+            Err(e) => ToolResult::error(e),
+        }
     }
 }
 
