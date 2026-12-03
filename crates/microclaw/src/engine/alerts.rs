@@ -429,11 +429,21 @@ pub fn evaluate_health(
     alerts
 }
 
-/// Token burn per chat over the last `interval_secs` and today's totals.
+/// The window the burn rate is measured over: the poll interval, but never
+/// less than a minute.
+fn burn_window_secs(interval_secs: u64) -> u64 {
+    interval_secs.max(60)
+}
+
+/// Token burn per chat over the last `interval_secs` (at least a minute)
+/// and today's totals.
 pub async fn usage_alerts(config: &Config, db: Arc<Database>, interval_secs: u64) -> Vec<Alert> {
     let cfg = &config.alerts;
     let mut alerts = Vec::new();
-    let interval_secs = interval_secs.max(1);
+    // Usage is logged once per model call, when it ends. A window shorter
+    // than a minute would scale one large call up (a 17k-token call inside a
+    // 10 s window read as 100k tokens per minute), so never measure less.
+    let interval_secs = burn_window_secs(interval_secs);
     if cfg.tokens_per_minute > 0 {
         let since =
             (chrono::Utc::now() - chrono::Duration::seconds(interval_secs as i64)).to_rfc3339();
@@ -620,6 +630,15 @@ mod tests {
 
     fn cfg() -> AlertsConfig {
         AlertsConfig::default()
+    }
+
+    #[test]
+    fn burn_rate_is_never_measured_over_less_than_a_minute() {
+        // One model call's usage is logged at once; a 10 s poll must not
+        // extrapolate it to six times its size.
+        assert_eq!(burn_window_secs(10), 60);
+        assert_eq!(burn_window_secs(60), 60);
+        assert_eq!(burn_window_secs(300), 300);
     }
 
     #[test]
