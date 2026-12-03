@@ -362,7 +362,8 @@ async fn run_explore(
         });
         let results = futures_util::future::join_all(calls.iter().map(|(_, name, input)| {
             let name = name.clone();
-            let input = input.clone();
+            let mut input = input.clone();
+            crate::engine::internal::tool_runtime::runtime::strip_reserved_input_keys(&mut input);
             let tools = &tools;
             async move {
                 if !explorer_tool(&name) {

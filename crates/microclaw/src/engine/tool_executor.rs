@@ -334,6 +334,7 @@ async fn execute_single_tool(
 
     // Before-tool hook
     let mut effective_input = input.clone();
+    crate::engine::internal::tool_runtime::runtime::strip_reserved_input_keys(&mut effective_input);
     if let Ok(hook_outcome) = state
         .hooks
         .run_before_tool(chat_id, caller_channel, iteration, name, &effective_input)
@@ -729,6 +730,9 @@ async fn execute_wave_parallel(
         let call = &calls[idx];
         let name = &call.name;
         let mut effective_input = call.input.clone();
+        crate::engine::internal::tool_runtime::runtime::strip_reserved_input_keys(
+            &mut effective_input,
+        );
 
         if let Some(tx) = event_tx {
             let _ = tx.send(AgentEvent::ToolStart {

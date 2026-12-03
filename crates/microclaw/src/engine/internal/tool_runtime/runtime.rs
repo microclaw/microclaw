@@ -517,6 +517,17 @@ pub fn channel_listed(list: &[String], channel: &str) -> bool {
 pub const HIGH_RISK_APPROVED_KEY: &str = "__microclaw_high_risk_approved";
 
 /// Ask for approval when `policy` requires it for a tool of this `risk`.
+/// Remove the engine's own keys (`__microclaw_*`: the approval marker, the
+/// auth context; `__subagent_*`: the run's depth and budget) from tool
+/// arguments a model wrote. The engine adds them
+/// itself after a person approved; a model that writes the marker must not
+/// approve its own call.
+pub fn strip_reserved_input_keys(input: &mut serde_json::Value) {
+    if let serde_json::Value::Object(map) = input {
+        map.retain(|key, _| !key.starts_with("__microclaw_") && !key.starts_with("__subagent_"));
+    }
+}
+
 pub fn require_high_risk_approval_with_policy(
     policy: &ApprovalPolicy,
     name: &str,
@@ -551,7 +562,7 @@ fn approval_gate(
     } else {
         Some(
             ToolResult::error(format!(
-                "Approval required for high-risk tool '{name}' (risk: {}). Add `{HIGH_RISK_APPROVED_KEY}: true` only after explicit operator approval.",
+                "Approval required for high-risk tool '{name}' (risk: {}). A person has to approve it; nothing in the tool arguments can.",
                 risk.as_str(),
             ))
             .with_error_type("approval_required"),

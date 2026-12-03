@@ -13,6 +13,9 @@ Everyday use after the 1.4 live tests: notices in the chat's own language, a rec
 - **Stop button on alerts:** a tap also posts a message in the stopped chat ("An operator tapped Stop on an alert. Stopping 2 background sub-agent runs."). Before, the only trace was a toast that disappeared.
 - **Proactive group turns:** the motive check is told that a question still open (nobody answered, the others do not know, or the person asked again) is a case for speaking, and that answered questions, plans, opinions and banter are not.
 
+### Security
+- **Approvals:** a model could approve its own high-risk tool call by writing the engine's internal approval marker into the tool arguments (the refusal message even named the key). Arguments a model writes are now stripped of the engine's reserved keys (`__microclaw_*`, `__subagent_*`) in the main loop, in sub-agents and in the explorer, and the refusal no longer names the key. Affects every version with approval prompts; upgrade if a bot with shell or file tools talks to people or reads content you do not fully trust.
+
 ### Fixed
 - **Sub-agents with a host-supplied model:** a sub-agent run now uses the model the embedding host supplied (`MicroClawBuilder` with a test model, the eval harness) instead of building a provider from the config. A test with `ScriptedModel` that spawned a sub-agent called the real provider and failed with an authentication error.
 

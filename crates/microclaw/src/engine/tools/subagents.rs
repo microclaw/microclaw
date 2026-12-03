@@ -1002,6 +1002,9 @@ async fn run_sub_agent_task(
                     )
                     .await;
                     let mut tool_input = input.clone();
+                    crate::engine::internal::tool_runtime::runtime::strip_reserved_input_keys(
+                        &mut tool_input,
+                    );
                     if let Some(obj) = tool_input.as_object_mut() {
                         let remaining_budget = if run_token_budget > 0 {
                             Some((run_token_budget - input_tokens_sum - output_tokens_sum).max(0))
