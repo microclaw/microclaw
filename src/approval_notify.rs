@@ -99,7 +99,11 @@ pub async fn process_approval_button(
         let _ = adapter
             .answer_button(
                 handle,
-                crate::messages::operator_only_approval(state.config.user_message_language),
+                crate::messages::operator_only_approval(if chinese {
+                    crate::config::UserMessageLanguage::Zh
+                } else {
+                    crate::config::UserMessageLanguage::En
+                }),
             )
             .await;
         return true;

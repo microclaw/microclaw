@@ -27,6 +27,7 @@ pub mod harness;
 pub mod persona;
 pub mod proactive;
 pub mod replay;
+pub mod subagent;
 
 use std::path::{Path, PathBuf};
 
@@ -398,6 +399,7 @@ pub enum Suite {
     Dream,
     Proactive,
     Persona,
+    Subagent,
 }
 
 impl Suite {
@@ -408,6 +410,7 @@ impl Suite {
             "dream" => Some(Suite::Dream),
             "proactive" => Some(Suite::Proactive),
             "persona" => Some(Suite::Persona),
+            "subagent" => Some(Suite::Subagent),
             _ => None,
         }
     }
@@ -419,6 +422,7 @@ impl Suite {
             Suite::Dream => "dream",
             Suite::Proactive => "proactive",
             Suite::Persona => "persona",
+            Suite::Subagent => "subagent",
         }
     }
 }
@@ -529,6 +533,14 @@ pub async fn run_suite(
                 }
             }
         }
+        Suite::Subagent => {
+            for case in subagent::builtin_cases()? {
+                if wanted(options, &case.id) {
+                    eprintln!("[eval subagent] {}", case.id);
+                    cases.push(subagent::run_case(&case, model, price).await);
+                }
+            }
+        }
         Suite::Persona => {
             let all: Vec<_> = persona::builtin_cases()?
                 .into_iter()
@@ -562,7 +574,7 @@ pub fn render_suite_markdown(report: &harness::SuiteReport) -> String {
     out
 }
 
-/// CLI entry point of `microclaw eval replay|compaction|dream|proactive`. Returns the exit
+/// CLI entry point of `microclaw eval <suite>`. Returns the exit
 /// code: 0 when every case passed, 1 otherwise.
 pub async fn run_suite_cli(
     suite: Suite,

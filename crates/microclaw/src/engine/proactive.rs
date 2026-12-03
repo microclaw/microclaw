@@ -51,7 +51,10 @@ impl Trigger {
             }
             Trigger::Watch => "A topic you were asked to watch for just came up in the chat.",
             Trigger::Group => {
-                "The group is talking and you were not addressed. Speak only if it clearly helps."
+                "The group is talking and you were not addressed. Speak only if it clearly helps. A \
+                 question or request for help that is still open (nobody answered it, the others \
+                 said they do not know, or the person asked again) and that you can answer is such \
+                 a case; a question someone already answered, plans, opinions and banter are not."
             }
             Trigger::GroupUnanswered => {
                 "The latest message in this group has had no reply from anyone for a while (see \

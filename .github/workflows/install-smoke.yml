@@ -1,0 +1,63 @@
+name: Install Smoke
+
+# Installs a published release the way the docs tell a person to
+# (`install.sh`, then `microclaw gateway install`) on fresh Linux machines and
+# checks that the Server answers. Started by hand after a release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release to install (for example 1.4.1). Empty = latest.'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  MICROCLAW_VERSION: ${{ github.event.inputs.version }}
+  GITHUB_TOKEN: ${{ github.token }}
+
+jobs:
+  debian-container:
+    name: install.sh (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['debian:12', 'debian:13', 'ubuntu:24.04']
+    container:
+      image: ${{ matrix.image }}
+    steps:
+      - name: Base packages a fresh server has
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl tar
+      - uses: actions/checkout@v7
+      - name: Install
+        run: |
+          export MICROCLAW_INSTALL_DIR=/usr/local/bin
+          bash ./install.sh --skip-run
+          microclaw --version
+      - name: Start with a web-only config and ask for health
+        run: scripts/ci/install_smoke.sh foreground
+
+  systemd-service:
+    name: gateway install (systemd --user)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          export MICROCLAW_INSTALL_DIR="$HOME/.local/bin"
+          bash ./install.sh --skip-run
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Service install, health, restart, uninstall
+        run: |
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          for _ in $(seq 1 30); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 1; done
+          scripts/ci/install_smoke.sh service

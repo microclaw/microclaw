@@ -4,6 +4,22 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## 1.5.0 - 2026-12-03
+
+Everyday use after the 1.4 live tests: notices in the chat's own language, a record of what Stop did, and two new checks for releases.
+
+### Changed
+- **Message language:** `user_message_language` defaults to `auto`. Approval prompts and buttons, budget refusals, restart notices and the `/stop` reply are in Chinese in a chat whose people write Chinese and in English elsewhere. `en`, `zh` and `bilingual` still fix the language for every chat. Before, the default was English everywhere, so a Chinese chat got an English sandbox approval prompt.
+- **Stop button on alerts:** a tap also posts a message in the stopped chat ("An operator tapped Stop on an alert. Stopping 2 background sub-agent runs."). Before, the only trace was a toast that disappeared.
+- **Proactive group turns:** the motive check is told that a question still open (nobody answered, the others do not know, or the person asked again) is a case for speaking, and that answered questions, plans, opinions and banter are not.
+
+### Fixed
+- **Sub-agents with a host-supplied model:** a sub-agent run now uses the model the embedding host supplied (`MicroClawBuilder` with a test model, the eval harness) instead of building a provider from the config. A test with `ScriptedModel` that spawned a sub-agent called the real provider and failed with an authentication error.
+
+### Added
+- **`microclaw eval subagent`:** a long-run case in which one background sub-agent follows a chain of 64 files, one read per step, and reports a value from half way and from the end. It runs offline in `cargo test` and live in the `Live Eval` workflow.
+- **`Install Smoke` workflow:** installs a published release with `install.sh` on fresh Debian 12, Debian 13 and Ubuntu 24.04 containers, and with `microclaw gateway install` as a `systemd --user` service on an Ubuntu machine, then checks `/api/v1/health`, restart and stop.
+
 ## 1.4.1 - 2026-12-03
 
 Fixes from the 1.4.0 live tests on DeepSeek, Telegram and an external Claude Code agent:

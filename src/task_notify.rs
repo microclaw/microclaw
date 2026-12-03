@@ -239,17 +239,5 @@ pub async fn settle_task_run_deliveries(state: &Arc<AppState>) -> usize {
 /// Whether the people in this chat write Chinese: the notices are written in
 /// the chat's language (Chinese or English), judged from its latest messages.
 pub(crate) async fn chat_speaks_chinese(state: &Arc<AppState>, chat_id: i64) -> bool {
-    let recent = call_blocking(state.db.clone(), move |db| {
-        db.get_recent_messages(chat_id, 20)
-    })
-    .await
-    .unwrap_or_default();
-    recent
-        .iter()
-        .filter(|m| !m.is_from_bot)
-        .any(|m| m.content.chars().any(is_cjk))
-}
-
-fn is_cjk(c: char) -> bool {
-    matches!(c, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}')
+    crate::messages::chat_speaks_chinese(state.db.clone(), chat_id).await
 }

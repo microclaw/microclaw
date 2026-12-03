@@ -182,7 +182,8 @@ pub async fn run_startup_recovery(state: Arc<AppState>) {
         }
 
         let notice = interruption_notice(
-            state.config.user_message_language,
+            crate::engine::messages::chat_language(&state.config, state.db.clone(), turn.chat_id)
+                .await,
             turn.progress_text.as_deref(),
             turn.tool_summary.as_deref(),
         );

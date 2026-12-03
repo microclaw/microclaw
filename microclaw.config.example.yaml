@@ -51,9 +51,10 @@ max_tool_iterations: 0
 #                                  # still decides.
 
 # Language for user-facing runtime messages (approval prompts, budget refusals):
-# en (default, historical output), zh, or bilingual. Approval reply keywords
+# auto (default: Chinese in chats that write Chinese, English elsewhere), en,
+# zh, or bilingual. Approval reply keywords
 # ("approve"/"批准"/"always"/"总是"/option numbers) are recognized regardless.
-# user_message_language: en
+# user_message_language: auto
 # Inject pending messages into the active agent loop between iterations (mid-turn injection)
 enable_mid_turn_injection: true
 # On non-web channels (Telegram, Discord, Slack, Feishu, webhook),

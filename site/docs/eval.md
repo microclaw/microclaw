@@ -11,6 +11,7 @@ sidebar_position: 42
 - `microclaw eval dream`: whether [dreaming](./inner-life#dreaming-off-by-default) tidies memory without losing it (1.2.2).
 - `microclaw eval proactive`: whether the bot [speaks first](./inner-life#proactive-turns-off-by-default) when it should, and only then (1.2.2).
 - `microclaw eval persona`: whether the [persona](./persona) holds up over long conversations without flattering the user, and whether it beats no persona in a blind comparison (1.2.3).
+- `microclaw eval subagent`: whether a background [sub-agent](./subagents) gets through a task that needs many steps (1.5.0).
 - The `Live Eval` workflow (`.github/workflows/eval-live.yml`) runs them against DeepSeek when started by hand and keeps the reports and transcripts as artifacts. It has no schedule, because a full run spends model tokens.
 
 Both suites report the tokens and the estimated cost of every case. This lets a release show what a change costs or saves on the same tasks.
@@ -28,6 +29,7 @@ microclaw eval replay --cases approval_flow,group_etiquette
 microclaw eval replay --offline                   # deterministic, no key (CI)
 microclaw eval dream --markdown dream.md
 microclaw eval proactive --markdown proactive.md
+microclaw eval subagent --markdown subagent.md    # 67 requests, about $0.03 on DeepSeek
 microclaw eval persona --markdown persona.md      # ~470 requests, about $0.47 on DeepSeek
 MICROCLAW_EVAL_JUDGE_ROW=anthropic microclaw eval persona   # judge with another provider-matrix row
 MICROCLAW_EVAL_PERSONA_AFFECT=0 microclaw eval persona      # persona without the bot's mood
@@ -113,6 +115,27 @@ Every conversation runs twice through the real inbound pipeline of fresh Servers
 | Blind A/B | 30 windows; the two runs' replies to the same user messages, shown as A and B, judged twice with the order swapped; a win counts only when both orders agree. | For human-like, consistent and less annoying, the baseline's lead is within two standard deviations of a fair coin (a sign test at about 95%). |
 
 The persona suite needs a live model; `--offline` only checks the harness.
+
+## The sub-agent suite
+
+One case, `file_chain_64` (1.5.0). The user asks the main agent to hand a task to one background sub-agent with `sessions_spawn`. The task is a chain of 64 small files in the working directory: each file holds a token and the path of the next file, with random names, so the worker cannot skip ahead or do it in one command. One file half way also holds a checkpoint value. The worker reports the checkpoint and the last file's token.
+
+| Check | Pass |
+| --- | --- |
+| The main agent started a sub-agent | a `subagent_runs` row exists |
+| The run ended | status `completed` within 30 minutes |
+| It took the steps | at least 64 `read_file` calls in the tool-call audit |
+| It kept what it saw early | the result has the checkpoint value |
+| It reached the end | the result has the last token |
+
+The worker is not asked to count files: an earlier version asked for "the token of file 32", and DeepSeek finished the chain but miscounted positions, which tests the model's arithmetic, not the run. With `--offline` a scripted model walks the same chain, so `cargo test` covers spawning, the worker loop and the checks.
+
+## 1.5.0 live runs (DeepSeek)
+
+`deepseek-chat`, 2026-12-03.
+
+- **Sub-agent suite:** 3 of 3 runs passed. Each run took 67 requests (2 by the main agent, 65 by the worker), about 970,000 tokens of which about 945,000 were cached, about $0.034, about 90 seconds.
+- **Proactive suite:** 5 full runs in a row passed (useful rate 18 of 18, annoying rate 0 of 21 in each). The `group` trigger's description now says that a question still open (nobody answered, the others do not know, or the person asked again) is a case for speaking, and an answered question, plans, opinions and banter are not.
 
 ## 1.2.6 live runs (Telegram group, bot as admin)
 

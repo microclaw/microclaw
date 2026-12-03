@@ -352,3 +352,39 @@ async fn delegated_tasks_are_listed_per_session() {
         .is_empty());
     assert!(!microclaw.cancel_delegated_task("d", "no-such-run").unwrap());
 }
+
+/// A sub-agent started in a run talks to the model the host supplied, not to
+/// a provider built from the configuration (1.5.0: it used to call the real
+/// API and fail with an authentication error under a test model).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_spawned_sub_agent_uses_the_host_supplied_model() {
+    // Three steps: the main agent spawns, then one reply each for the main
+    // agent and the worker (whichever asks first). The reply is the worker's
+    // result contract, so the worker is not asked again.
+    let done = r#"{"summary":"said hello","findings":[],"artifacts":[],"next_actions":[],"final_answer":"hello"}"#;
+    let model = ScriptedModel::new()
+        .tool_call("sessions_spawn", json!({ "task": "Say hello." }))
+        .reply(done)
+        .reply(done);
+    let microclaw = builder(&model).build().await.unwrap();
+    let result = microclaw
+        .agent("a")
+        .build()
+        .unwrap()
+        .run("Hand this to a sub-agent.")
+        .result()
+        .await
+        .unwrap();
+    assert_eq!(result.status, RunStatus::Completed);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while model.remaining_steps() > 0 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        model.remaining_steps(),
+        0,
+        "the worker's request never reached the scripted model"
+    );
+    assert_eq!(model.requests().len(), 3);
+}

@@ -1,6 +1,6 @@
 name: Live Eval
 
-# Runs the live replay suites (`microclaw eval replay|dream|proactive|persona`)
+# Runs the live replay suites (`microclaw eval replay|dream|proactive|persona|subagent`)
 # against DeepSeek on demand only (Actions → Live Eval → Run workflow), and
 # uploads the score tables and transcripts as workflow artifacts. Catches
 # regressions that only a real model shows (1.2.2–1.2.5 each found some).
@@ -17,9 +17,9 @@ on:
   workflow_dispatch:
     inputs:
       suites:
-        description: 'Space-separated suites (replay dream proactive persona)'
+        description: 'Space-separated suites (replay dream proactive persona subagent)'
         required: false
-        default: 'replay dream proactive persona'
+        default: 'replay dream proactive persona subagent'
         type: string
 
 permissions:
@@ -38,7 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
-      SUITES: ${{ github.event.inputs.suites || 'replay dream proactive persona' }}
+      SUITES: ${{ github.event.inputs.suites || 'replay dream proactive persona subagent' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7

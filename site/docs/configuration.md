@@ -304,7 +304,14 @@ else the first control chat); alerts not about one chat (runtime health,
 daily totals, `memory_store`) go to the control chat only. On channels with
 buttons they carry **Stop** (stop the chat's turn and its sub-agents) and
 **Mute today**; only an operator may tap them. Elsewhere the text names
-`/stop` and `/alerts mute`.
+`/stop` and `/alerts mute`. A tap on **Stop** also leaves a message in the
+stopped chat saying what was stopped (1.5.0), since the button's own answer
+is a toast that disappears.
+
+Alerts, approval prompts, budget refusals, restart notices and the `/stop`
+reply are written in the chat's language: `user_message_language: auto`
+(default since 1.5.0) uses Chinese in a chat whose people write Chinese and
+English elsewhere; `en`, `zh` or `bilingual` fix it for every chat.
 
 - `/alerts` lists recent alerts in the chat; `/alerts mute` / `/alerts unmute`
   for today.

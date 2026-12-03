@@ -639,7 +639,12 @@ async fn run_sub_agent_task(
         return Ok((verdict.annotated, retry_artifact, in_tok, out_tok));
     }
 
-    let llm = crate::engine::llm::create_provider(&config);
+    // A host that supplied its own model (SDK test double, eval harness)
+    // gets it for sub-agent runs too, not a provider built from the config.
+    let llm: Arc<dyn crate::engine::llm::LlmProvider> = match config.embedder.llm.clone() {
+        Some(model) => model,
+        None => Arc::from(crate::engine::llm::create_provider(&config)),
+    };
     let allow_session_tools = depth < config.subagents.max_spawn_depth as i64;
     let channel_registry_for_alerts = Some(channel_registry.clone());
     let tools = ToolRegistry::new_sub_agent(

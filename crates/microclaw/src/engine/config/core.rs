@@ -56,12 +56,14 @@ pub(crate) fn detect_system_timezone() -> String {
 }
 
 /// Language for user-facing runtime messages (refusals, approval prompts,
-/// recovery notices). `en` preserves historical output; approval reply
-/// keywords are recognized in both languages regardless.
+/// recovery notices). `auto` (default) follows each chat: Chinese when the
+/// people in it write Chinese, English otherwise. Approval reply keywords
+/// are recognized in both languages regardless.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UserMessageLanguage {
     #[default]
+    Auto,
     En,
     Zh,
     Bilingual,

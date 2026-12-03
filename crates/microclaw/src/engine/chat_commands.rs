@@ -673,10 +673,21 @@ pub async fn stop_chat(
             0
         }
     };
-    stop_reply(stopped, subagents)
+    let chinese = crate::engine::messages::chat_language(&state.config, state.db.clone(), chat_id)
+        .await
+        == crate::engine::config::UserMessageLanguage::Zh;
+    stop_reply(stopped, subagents, chinese)
 }
 
-fn stop_reply(turns: usize, subagents: usize) -> String {
+fn stop_reply(turns: usize, subagents: usize, chinese: bool) -> String {
+    if chinese {
+        return match (turns, subagents) {
+            (0, 0) => "这个聊天里没有正在运行的任务。".to_string(),
+            (0, n) => format!("已停止 {n} 个后台子任务。"),
+            (_, 0) => "已停止当前运行。".to_string(),
+            (_, n) => format!("已停止当前运行和 {n} 个后台子任务。"),
+        };
+    }
     let subagent_text = match subagents {
         0 => None,
         1 => Some("1 background sub-agent run".to_string()),
@@ -2900,12 +2911,17 @@ mod slash_command_tests {
     #[test]
     fn stop_reply_counts_turns_and_subagents() {
         use super::stop_reply;
-        assert_eq!(stop_reply(0, 0), "No active run in this chat.");
-        assert_eq!(stop_reply(1, 0), "Stopping current run (1 active).");
-        assert_eq!(stop_reply(0, 1), "Stopping 1 background sub-agent run.");
+        assert_eq!(stop_reply(0, 0, false), "No active run in this chat.");
+        assert_eq!(stop_reply(1, 0, false), "Stopping current run (1 active).");
         assert_eq!(
-            stop_reply(1, 3),
+            stop_reply(0, 1, false),
+            "Stopping 1 background sub-agent run."
+        );
+        assert_eq!(
+            stop_reply(1, 3, false),
             "Stopping current run (1 active) and 3 background sub-agent runs."
         );
+        assert_eq!(stop_reply(0, 2, true), "已停止 2 个后台子任务。");
+        assert_eq!(stop_reply(1, 0, true), "已停止当前运行。");
     }
 }

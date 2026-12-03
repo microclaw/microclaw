@@ -1799,7 +1799,12 @@ async fn process_with_agent_logic(
             return Ok(format!(
                 "{TOKEN_BUDGET_REFUSAL_PREFIX}{}",
                 crate::engine::messages::budget_refusal_body(
-                    state.config.user_message_language,
+                    crate::engine::messages::chat_language(
+                        &state.config,
+                        state.db.clone(),
+                        chat_id
+                    )
+                    .await,
                     used,
                     budget
                 )
@@ -4022,7 +4027,12 @@ async fn process_with_agent_logic(
                 )
                 .await;
                 let text = crate::engine::messages::approval_prompt(
-                    state.config.user_message_language,
+                    crate::engine::messages::chat_language(
+                        &state.config,
+                        state.db.clone(),
+                        chat_id,
+                    )
+                    .await,
                     &tool_name,
                     batch_ctx.waiting_approval_preview.as_deref(),
                     advisory.as_deref(),

@@ -39,7 +39,7 @@ const EXAMPLES: &str = concat!(
     "  microclaw skill validate <dir>  Check skills against the Agent Skills spec\n",
     "  microclaw audit verify          Verify the tamper-evident audit log\n",
     "  microclaw eval <file|dir>       Evaluate recorded session trajectories\n",
-    "  microclaw eval replay|compaction|dream|proactive|persona  Replay suites with a score table (live or --offline)\n",
+    "  microclaw eval replay|compaction|dream|proactive|persona|subagent  Replay suites with a score table (live or --offline)\n",
     "  microclaw canary <model>        Probe a candidate model before switching config\n",
     "  microclaw canary providers      Run the provider regression matrix (keys from env)\n",
     "\n",
@@ -195,7 +195,7 @@ enum ConfigCheckAction {
     microclaw eval replay --offline             Deterministic offline run (no key, CI)")]
 struct EvalCommand {
     /// Path to a session fixture (.json) or a directory of fixtures, or
-    /// `replay` / `compaction` / `dream` / `proactive` / `persona` to run a replay suite
+    /// `replay` / `compaction` / `dream` / `proactive` / `persona` / `subagent` to run a replay suite
     path: String,
     /// Replay suites: use the deterministic offline model (no key needed)
     #[arg(long)]

@@ -467,7 +467,7 @@ async fn offer_approval_buttons(
     if !caps.buttons {
         return;
     }
-    let lang = state.config.user_message_language;
+    let lang = crate::messages::chat_language(&state.config, state.db.clone(), chat_id).await;
     let buttons = approval_buttons(lang, chat_id, chat_kind);
     if let Err(e) = out
         .adapter
@@ -1540,7 +1540,7 @@ pub async fn process_button_tap(state: Arc<AppState>, tap: ButtonTap) -> bool {
         thread: tap.thread.clone(),
     };
 
-    let lang = state.config.user_message_language;
+    let lang = crate::messages::chat_language(&state.config, state.db.clone(), chat_id).await;
     // Only an operator may answer an approval (`operators`).
     let actor = TurnActor::for_sender(&state.config, &tap.channel, tap.clicker_id.as_deref());
     if !actor.operator {

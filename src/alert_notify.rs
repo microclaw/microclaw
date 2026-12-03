@@ -153,7 +153,7 @@ pub(crate) async fn send_alert(
             .await
             .map_err(|e| e.to_string())?
             .unwrap_or_else(|| chat_id.to_string());
-        if adapter.capabilities().buttons {
+        if adapter.capabilities().buttons && !buttons.is_empty() {
             adapter
                 .send_buttons(&external, text, buttons, &OutboundContext::default())
                 .await?;
@@ -172,6 +172,15 @@ pub(crate) async fn send_alert(
     call_blocking(state.db.clone(), move |db| db.store_message(&message))
         .await
         .map_err(|e| e.to_string())
+}
+
+/// The message a tap on Stop leaves in the stopped chat.
+fn stop_record(reply: &str, chinese: bool) -> String {
+    if chinese {
+        format!("⏹ 管理员点了报警上的“停止”。{reply}")
+    } else {
+        format!("⏹ An operator tapped Stop on an alert. {reply}")
+    }
 }
 
 /// Handle a tap on an alert button. Returns `false` when the button is not
@@ -214,13 +223,19 @@ pub async fn process_alert_button(
                     Ok(routing) => routing.channel_name,
                     Err(_) => channel.to_string(),
                 };
-            microclaw::engine::chat_commands::stop_chat(
+            let reply = microclaw::engine::chat_commands::stop_chat(
                 state,
                 &target_channel,
                 chat_id,
                 "alert_stop",
             )
-            .await
+            .await;
+            // The button answer is a toast that disappears: leave the
+            // outcome in the stopped chat as a message too.
+            if let Err(e) = send_alert(state, chat_id, &stop_record(&reply, chinese), &[]).await {
+                warn!("alert stop: no record left in chat {chat_id}: {e}");
+            }
+            reply
         }
         _ => {
             match microclaw::engine::alerts::set_muted(

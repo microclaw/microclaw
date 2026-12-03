@@ -2,12 +2,51 @@
 //!
 //! Refusals, approval prompts, and recovery notices are product surface,
 //! not log lines — they should read like a person wrote them, in the
-//! operator's language. `user_message_language` selects `en` (default,
-//! preserves historical output), `zh`, or `bilingual` (both blocks).
+//! reader's language. `user_message_language` selects `auto` (default: the
+//! chat's own language, see [`chat_language`]), `en`, `zh`, or `bilingual`
+//! (both blocks). An unresolved `auto` renders as English.
 //! Approval reply keywords are always recognized in both languages
 //! regardless of the render language.
 
-use crate::engine::config::UserMessageLanguage;
+use std::sync::Arc;
+
+use crate::engine::config::{Config, UserMessageLanguage};
+use crate::engine::internal::storage::db::{call_blocking, Database};
+
+/// Whether the people in this chat write Chinese, judged from its latest
+/// messages (the bot's own are not counted).
+pub async fn chat_speaks_chinese(db: Arc<Database>, chat_id: i64) -> bool {
+    let recent = call_blocking(db, move |db| db.get_recent_messages(chat_id, 20))
+        .await
+        .unwrap_or_default();
+    recent
+        .iter()
+        .filter(|m| !m.is_from_bot)
+        .any(|m| m.content.chars().any(is_cjk))
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(c, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}')
+}
+
+/// The language runtime messages use in one chat: the configured one, or,
+/// with `auto`, the chat's own (`zh` or `en`). Never returns `Auto`.
+pub async fn chat_language(
+    config: &Config,
+    db: Arc<Database>,
+    chat_id: i64,
+) -> UserMessageLanguage {
+    match config.user_message_language {
+        UserMessageLanguage::Auto => {
+            if chat_speaks_chinese(db, chat_id).await {
+                UserMessageLanguage::Zh
+            } else {
+                UserMessageLanguage::En
+            }
+        }
+        fixed => fixed,
+    }
+}
 
 /// Structured approval prompt: what is waiting, an optional command
 /// preview, an optional advisory verdict from the aux reviewer, and the
@@ -40,7 +79,7 @@ pub fn approval_prompt(
          3. 拒绝（回复 \"3\"、\"拒绝\"，或发送其他指令）"
     );
     match lang {
-        UserMessageLanguage::En => en,
+        UserMessageLanguage::En | UserMessageLanguage::Auto => en,
         UserMessageLanguage::Zh => zh,
         UserMessageLanguage::Bilingual => format!("{en}\n\n{zh}"),
     }
@@ -64,7 +103,7 @@ pub fn approval_buttons_hint(lang: UserMessageLanguage) -> &'static str {
     match lang {
         UserMessageLanguage::Zh => "请选择：",
         UserMessageLanguage::Bilingual => "Choose an option / 请选择：",
-        UserMessageLanguage::En => "Choose an option:",
+        UserMessageLanguage::En | UserMessageLanguage::Auto => "Choose an option:",
     }
 }
 
@@ -100,7 +139,7 @@ pub fn budget_refusal_body(lang: UserMessageLanguage, used: i64, budget: i64) ->
          管理员可在配置中调高 `token_budget.daily_per_chat`。"
     );
     match lang {
-        UserMessageLanguage::En => en,
+        UserMessageLanguage::En | UserMessageLanguage::Auto => en,
         UserMessageLanguage::Zh => format!(" — {zh}"),
         UserMessageLanguage::Bilingual => format!("{en}\n{zh}"),
     }
@@ -157,7 +196,7 @@ pub fn interruption_notice(
         notice
     };
     match lang {
-        UserMessageLanguage::En => en,
+        UserMessageLanguage::En | UserMessageLanguage::Auto => en,
         UserMessageLanguage::Zh => zh,
         UserMessageLanguage::Bilingual => format!("{en}\n\n{zh}"),
     }
@@ -166,6 +205,49 @@ pub fn interruption_notice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn db_with(messages: &[(&str, bool)]) -> (Arc<Database>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("mc_msg_lang_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::new(dir.to_str().unwrap()).unwrap();
+        for (i, (content, from_bot)) in messages.iter().enumerate() {
+            db.store_message(&crate::engine::internal::storage::db::StoredMessage {
+                id: format!("m{i}"),
+                chat_id: 7,
+                sender_name: "x".into(),
+                content: content.to_string(),
+                is_from_bot: *from_bot,
+                timestamp: format!("2026-12-03T00:00:{i:02}Z"),
+            })
+            .unwrap();
+        }
+        (Arc::new(db), dir)
+    }
+
+    #[tokio::test]
+    async fn auto_language_follows_what_people_in_the_chat_write() {
+        let mut config = Config::test_defaults();
+        assert_eq!(config.user_message_language, UserMessageLanguage::Auto);
+
+        let (zh, zh_dir) = db_with(&[("hello", false), ("帮我看一下", false)]);
+        assert_eq!(chat_language(&config, zh, 7).await, UserMessageLanguage::Zh);
+
+        // The bot's own Chinese does not make the chat Chinese.
+        let (en, en_dir) = db_with(&[("hello", false), ("你好", true)]);
+        assert_eq!(
+            chat_language(&config, en.clone(), 7).await,
+            UserMessageLanguage::En
+        );
+
+        // A fixed setting wins over the chat.
+        config.user_message_language = UserMessageLanguage::Bilingual;
+        assert_eq!(
+            chat_language(&config, en, 7).await,
+            UserMessageLanguage::Bilingual
+        );
+        let _ = std::fs::remove_dir_all(zh_dir);
+        let _ = std::fs::remove_dir_all(en_dir);
+    }
 
     #[test]
     fn approval_prompt_renders_options_in_each_language() {

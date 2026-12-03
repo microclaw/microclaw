@@ -31,7 +31,7 @@ Supported channels: Telegram, Discord, Slack, Feishu/Lark, generic webhook.
 | `/sandbox [on\|off]` | Whether shell commands in this chat run in the sandbox. Changing it is for operators and is audited. |
 | `/alerts [mute\|unmute]` | Recent watchdog alerts in this chat; mute them for today. |
 | `/answer <id> <n>` | Answer an external agent's permission request on a channel without buttons (operators). See [ACP](./acp.md). |
-| `/stop` | Abort the active run in the current chat. Does not clear session or chat history. |
+| `/stop` | Abort the active run in the current chat and its background sub-agent runs; the reply says how many. Does not clear session or chat history. |
 | `/skills` | List all currently available skills discovered by runtime. |
 | `/rewind` | List the most recent filesystem checkpoints for the current chat (newest first). Requires `checkpoints_enabled: true`. |
 | `/rewind <commit>` | Restore the chat's working directory to the given checkpoint hash. Hash must be 4–64 hex chars. |

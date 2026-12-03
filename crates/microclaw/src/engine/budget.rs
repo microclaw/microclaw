@@ -389,11 +389,10 @@ pub async fn check(
     if !config.budgets.any() {
         return None;
     }
-    let lines = budget_lines(config, db, Some(chat_id), scope, phase).await;
-    lines
-        .iter()
-        .find(|l| l.exceeded())
-        .map(|l| budget_message(config.user_message_language, l, phase))
+    let lines = budget_lines(config, db.clone(), Some(chat_id), scope, phase).await;
+    let line = lines.iter().find(|l| l.exceeded())?;
+    let lang = crate::engine::messages::chat_language(config, db, chat_id).await;
+    Some(budget_message(lang, line, phase))
 }
 
 /// The agent loop's budget check: the open turn scope of the chat (if any)
