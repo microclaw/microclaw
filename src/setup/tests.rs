@@ -17,6 +17,11 @@ use super::*;
 
 const GOOD_KEY: &str = "sk-live-0123456789abcdef";
 const GOOD_TOKEN: &str = "424242:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+/// A Discord bot that is new: Message Content intent off, in no server.
+const NEW_DISCORD_TOKEN: &str = "discord-token-of-a-new-bot";
+/// A Discord bot that is ready: intent on, in one server.
+const READY_DISCORD_TOKEN: &str = "discord-token-of-a-ready-bot";
+const DISCORD_OWNER: &str = "112233445566778899";
 
 #[derive(Clone, Default)]
 struct Calls {
@@ -45,6 +50,10 @@ impl Stand {
                 let app = Router::new()
                     .route("/v1/chat/completions", post(chat))
                     .route("/bot:token/:method", get(telegram))
+                    .route("/users/@me", get(discord_me))
+                    .route("/users/@me/guilds", get(discord_guilds))
+                    .route("/users/:id", get(discord_user))
+                    .route("/applications/@me", get(discord_app))
                     .with_state(state);
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 tx.send(listener.local_addr().unwrap()).unwrap();
@@ -134,6 +143,57 @@ async fn telegram(
     }
 }
 
+/// The Discord token of the request, when it is one the stand-in knows.
+fn discord_token(headers: &HeaderMap) -> Result<&'static str, (StatusCode, Json<Value>)> {
+    let auth = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    [NEW_DISCORD_TOKEN, READY_DISCORD_TOKEN]
+        .into_iter()
+        .find(|token| auth == format!("Bot {token}"))
+        .ok_or((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"message": "401: Unauthorized", "code": 0})),
+        ))
+}
+
+type DiscordReply = Result<Json<Value>, (StatusCode, Json<Value>)>;
+
+async fn discord_me(headers: HeaderMap) -> DiscordReply {
+    discord_token(&headers)?;
+    Ok(Json(json!({"id": "900", "username": "ClawTestBot"})))
+}
+
+async fn discord_app(headers: HeaderMap) -> DiscordReply {
+    let ready = discord_token(&headers)? == READY_DISCORD_TOKEN;
+    let flags: u64 = if ready { 1 << 19 } else { 0 };
+    Ok(Json(json!({"id": "900100200300", "flags": flags})))
+}
+
+async fn discord_guilds(headers: HeaderMap) -> DiscordReply {
+    let ready = discord_token(&headers)? == READY_DISCORD_TOKEN;
+    Ok(Json(if ready {
+        json!([{"id": "1", "name": "home"}])
+    } else {
+        json!([])
+    }))
+}
+
+async fn discord_user(headers: HeaderMap, UrlPath(id): UrlPath<String>) -> DiscordReply {
+    discord_token(&headers)?;
+    if id == DISCORD_OWNER {
+        Ok(Json(
+            json!({"id": id, "username": "ada", "global_name": "Ada L"}),
+        ))
+    } else {
+        Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"message": "Unknown User", "code": 10013})),
+        ))
+    }
+}
+
 fn no_env(_: &str) -> Option<String> {
     None
 }
@@ -216,7 +276,7 @@ fn first_run_with_custom_provider_telegram_and_owner_claim() {
     assert!(text.contains("Incorrect API key provided"), "{text}");
     assert!(text.contains("test-model answered."), "{text}");
     assert!(
-        text.contains("Telegram accepted the credentials @claw_test_bot"),
+        text.contains("Telegram accepted the credentials: @claw_test_bot"),
         "{text}"
     );
     assert!(
@@ -504,6 +564,145 @@ fn telegram_checks_report_the_platform_reason() {
     };
     let error = verify::telegram_me(&dead, GOOD_TOKEN).unwrap_err();
     assert!(!error.contains(GOOD_TOKEN), "{error}");
+}
+
+#[test]
+fn discord_token_intent_invite_link_and_owner_lookup() {
+    let stand = Stand::start();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("microclaw.config.yaml");
+    let mut world = world(&stand, &checked);
+    let script = [
+        "",                             // quick start
+        "custom",                       // provider
+        GOOD_KEY,                       // key
+        &format!("{}/v1", stand.url()), // base URL
+        "test-model",                   // model
+        "3",                            // discord only
+        "not-a-token",                  // refused
+        "1",                            // enter it again
+        NEW_DISCORD_TOKEN,              // accepted
+        "12345",                        // an id Discord does not know
+        DISCORD_OWNER,                  // the owner
+        "",                             // review: save and finish
+        "3",                            // what next: not now
+    ]
+    .join("\n")
+        + "\n";
+    let mut ui = scripted(&script);
+    let result = setup_with(&mut ui, &options_in(dir.path()), &path, &mut world);
+    let text = out(ui);
+    let result = result.unwrap_or_else(|e| panic!("{e}\n{text}"));
+    assert!(result.saved, "{text}");
+
+    assert!(
+        text.contains("Discord refused the credentials: 401: Unauthorized"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Discord accepted the credentials: ClawTestBot"),
+        "{text}"
+    );
+    assert!(text.contains("Message Content Intent is off"), "{text}");
+    assert!(
+        text.contains("https://discord.com/oauth2/authorize?client_id=900100200300&scope=bot&permissions=274878024768"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Discord knows no user with this id"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("Discord owner: Ada L ({DISCORD_OWNER})")),
+        "{text}"
+    );
+    assert!(!text.contains(NEW_DISCORD_TOKEN), "{text}");
+
+    let config = Config::load_from_path(&path).unwrap();
+    assert_eq!(
+        config.operators_for("discord"),
+        Some(vec![DISCORD_OWNER.to_string()])
+    );
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains(NEW_DISCORD_TOKEN), "{saved}");
+    assert!(saved.contains("web_enabled: false"), "{saved}");
+}
+
+#[test]
+fn a_ready_discord_bot_gets_no_warning() {
+    let stand = Stand::start();
+    let endpoints = verify::Endpoints {
+        telegram: stand.url(),
+        discord: stand.url(),
+        slack: stand.url(),
+        feishu: stand.url(),
+    };
+    let ready = verify::discord_app(&endpoints, READY_DISCORD_TOKEN).unwrap();
+    assert!(ready.message_content && ready.in_a_server, "{ready:?}");
+    let new = verify::discord_app(&endpoints, NEW_DISCORD_TOKEN).unwrap();
+    assert!(!new.message_content && !new.in_a_server, "{new:?}");
+    assert_eq!(
+        verify::discord_app(&endpoints, "wrong").unwrap_err(),
+        "401: Unauthorized"
+    );
+    assert_eq!(
+        verify::discord_user(&endpoints, READY_DISCORD_TOKEN, DISCORD_OWNER),
+        Ok(Some("Ada L".to_string()))
+    );
+    assert_eq!(
+        verify::discord_user(&endpoints, READY_DISCORD_TOKEN, "1"),
+        Ok(None)
+    );
+    // Unreachable Discord: the lookup fails, it does not say "no such user".
+    let dead = verify::Endpoints {
+        discord: "http://127.0.0.1:9".into(),
+        ..endpoints
+    };
+    assert!(verify::discord_user(&dead, READY_DISCORD_TOKEN, DISCORD_OWNER).is_err());
+}
+
+#[test]
+fn unattended_run_with_a_discord_token() {
+    let stand = Stand::start();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("microclaw.config.yaml");
+    let mut world = world(&stand, &checked);
+    let key_var = "MICROCLAW_SETUP_TEST_KEY_D";
+    let token_var = "MICROCLAW_SETUP_TEST_DISCORD_D";
+    std::env::set_var(key_var, GOOD_KEY);
+    std::env::set_var(token_var, READY_DISCORD_TOKEN);
+    let options = SetupOptions {
+        yes: true,
+        provider: Some("custom".into()),
+        api_key_env: Some(key_var.into()),
+        base_url: Some(format!("{}/v1", stand.url())),
+        model: Some("test-model".into()),
+        discord_token_env: Some(token_var.into()),
+        operators: vec![format!("discord={DISCORD_OWNER}")],
+        ..options_in(dir.path())
+    };
+    let mut ui = scripted("");
+    let result = setup_with(&mut ui, &options, &path, &mut world).unwrap();
+    assert!(result.saved);
+    let config = Config::load_from_path(&path).unwrap();
+    assert_eq!(
+        config.operators_for("discord"),
+        Some(vec![DISCORD_OWNER.to_string()])
+    );
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains(READY_DISCORD_TOKEN));
+
+    // A token Discord refuses stops the run and writes nothing new.
+    std::env::set_var(token_var, "refused-token");
+    let other = dir.path().join("other.config.yaml");
+    let mut ui = scripted("");
+    let error = setup_with(&mut ui, &options, &other, &mut world).unwrap_err();
+    assert!(
+        error.to_string().contains("Discord refused the bot token"),
+        "{error}"
+    );
+    assert!(!other.exists());
 }
 
 #[test]

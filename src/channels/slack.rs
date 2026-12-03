@@ -823,8 +823,12 @@ impl ChannelDescriptor for SlackChannel {
                     ctx.bot_token.clone(),
                 ));
                 let summary = format!(
-                    "Slack bot adapter '{}' as @{} (Socket Mode)",
-                    ctx.channel_name, ctx.bot_username
+                    "{} (Socket Mode)",
+                    crate::channels::registry::adapter_summary(
+                        "Slack",
+                        &ctx.channel_name,
+                        &ctx.bot_username
+                    )
                 );
                 let model = ctx.model.clone();
                 ChannelRuntime::new(

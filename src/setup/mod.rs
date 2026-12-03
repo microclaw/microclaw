@@ -46,6 +46,8 @@ pub struct SetupOptions {
     pub base_url: Option<String>,
     /// Name of the environment variable that holds the Telegram bot token.
     pub telegram_token_env: Option<String>,
+    /// Name of the environment variable that holds the Discord bot token.
+    pub discord_token_env: Option<String>,
     /// `<channel>=<id>`, repeatable.
     pub operators: Vec<String>,
     /// Name of the environment variable that holds a new Web console password.
@@ -162,14 +164,18 @@ fn apply_flags(draft: &mut Draft, options: &SetupOptions) -> Result<(), MicroCla
     if let Some(url) = options.base_url.as_deref() {
         draft.base_url = url.trim().to_string();
     }
-    if let Some(name) = options.telegram_token_env.as_deref() {
+    for (platform, name) in [
+        ("telegram", options.telegram_token_env.as_deref()),
+        ("discord", options.discord_token_env.as_deref()),
+    ] {
+        let Some(name) = name else { continue };
         let token = env_value(name)?;
-        let telegram = draft.channel_mut("telegram");
-        telegram.enabled = true;
-        if telegram.field("bot_token") != token {
-            telegram.identity.clear();
+        let channel = draft.channel_mut(platform);
+        channel.enabled = true;
+        if channel.field("bot_token") != token {
+            channel.identity.clear();
         }
-        telegram.set("bot_token", token);
+        channel.set("bot_token", token);
     }
     for entry in &options.operators {
         let Some((channel, id)) = entry.split_once('=') else {
@@ -263,6 +269,23 @@ fn unattended(draft: &mut Draft, world: &World<'_>, lang: Lang) -> Result<(), Mi
             )?;
             println!("Telegram bot @{name}.");
             draft.channel_mut("telegram").identity = format!("@{name}");
+        }
+        let discord = draft.channel("discord").clone();
+        if discord.enabled && !discord.multi_account && discord.identity.is_empty() {
+            let token = discord.field("bot_token");
+            let name = verify::discord_me(&world.endpoints, token).map_err(|reason| {
+                config_error(format!("Discord refused the bot token: {reason}"))
+            })?;
+            println!("Discord bot {name}.");
+            draft.channel_mut("discord").identity = name;
+            if let Ok(app) = verify::discord_app(&world.endpoints, token) {
+                if !app.message_content {
+                    println!("Warning: Message Content Intent is off; Discord will refuse the bot's connection until it is turned on (discord.com/developers → Bot).");
+                }
+                if !app.in_a_server {
+                    println!("Add the bot to a server: {}", app.invite_url());
+                }
+            }
         }
     }
     Ok(())
@@ -406,8 +429,8 @@ fn closing_lines(saved: &Saved, draft: &Draft, lang: Lang) -> Vec<String> {
     }
     if !places.is_empty() {
         lines.push(format!(
-            "{} {}",
-            lang.pick("Once it runs, talk to it at", "启动后可以在这里和它对话："),
+            "{}{}",
+            lang.pick("Once it runs, talk to it at ", "启动后可以在这里和它对话："),
             places.join(" · ")
         ));
     }

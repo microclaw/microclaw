@@ -580,9 +580,10 @@ impl ChannelDescriptor for DiscordChannel {
             .map(|(token, ctx)| {
                 let adapter =
                     Arc::new(DiscordAdapter::new(ctx.channel_name.clone(), token.clone()));
-                let summary = format!(
-                    "Discord bot adapter '{}' as @{}",
-                    ctx.channel_name, ctx.bot_username
+                let summary = crate::channels::registry::adapter_summary(
+                    "Discord",
+                    &ctx.channel_name,
+                    &ctx.bot_username,
                 );
                 let model = ctx.model.clone();
                 ChannelRuntime::new(

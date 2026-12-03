@@ -27,7 +27,11 @@ Then it shows a review, saves, and offers to start the bot or install it as a ba
 
 ### Becoming the owner
 
-After a Telegram token is accepted, setup asks you to send any message to the bot. The account that writes first is shown by name and id, and after you confirm it becomes the bot's **owner**: the only account on that channel allowed to run commands and change files (it is written to `operators.telegram`). Press Esc to skip; a channel without an owner is open to everyone who can message the bot, and setup says so. For the other platforms setup asks for your user id.
+After a Telegram token is accepted, setup asks you to send any message to the bot. The account that writes first is shown by name and id, and after you confirm it becomes the bot's **owner**: the only account on that channel allowed to run commands and change files (it is written to `operators.telegram`). Press Esc to skip; a channel without an owner is open to everyone who can message the bot, and setup says so. For the other platforms setup asks for your user id. On Discord it looks the id up and shows the account's name, so a mistyped id is caught before you save.
+
+### Discord
+
+After a Discord token is accepted, setup checks two things that stop a new bot from answering: it warns when **Message Content Intent** is off in the developer portal (Discord then refuses the bot's connection), and when the bot is in no server yet it prints the link that adds it to one.
 
 ### Personality in the first chat
 
@@ -85,6 +89,7 @@ microclaw setup --yes \
 | `--api-key-env <VAR>` | environment variable that holds the API key (keys are never passed on the command line) |
 | `--model <name>`, `--base-url <url>` | model name; base URL for `custom` and self-hosted providers |
 | `--telegram-token-env <VAR>` | turns Telegram on with the token in that variable |
+| `--discord-token-env <VAR>` | turns Discord on with the token in that variable |
 | `--operator <channel>=<id>` | owner of the bot on a channel (repeatable) |
 | `--web-password-env <VAR>` | sets the Web console password |
 | `--data-dir <dir>` | where the bot keeps its data |

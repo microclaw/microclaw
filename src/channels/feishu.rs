@@ -3366,9 +3366,10 @@ impl ChannelDescriptor for FeishuChannel {
                     )
                     .with_reply_options(runtime.config.topic_mode, config.show_thinking),
                 );
-                let summary = format!(
-                    "Feishu bot adapter '{}' as @{}",
-                    runtime.channel_name, runtime.bot_username
+                let summary = crate::channels::registry::adapter_summary(
+                    "Feishu",
+                    &runtime.channel_name,
+                    &runtime.bot_username,
                 );
                 let model = runtime.model.clone();
                 ChannelRuntime::new(

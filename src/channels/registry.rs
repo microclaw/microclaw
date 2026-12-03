@@ -237,6 +237,17 @@ pub fn channel_names_for_help() -> String {
         .join(", ")
 }
 
+/// `Discord bot adapter 'discord' as @name`, without the name when the
+/// config has none (the platform reports it once the bot connects).
+pub(crate) fn adapter_summary(platform: &str, channel_name: &str, bot_username: &str) -> String {
+    let name = bot_username.trim().trim_start_matches('@');
+    if name.is_empty() {
+        format!("{platform} bot adapter '{channel_name}'")
+    } else {
+        format!("{platform} bot adapter '{channel_name}' as @{name}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

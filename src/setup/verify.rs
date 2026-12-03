@@ -450,6 +450,103 @@ pub(crate) fn discord_me(endpoints: &Endpoints, token: &str) -> Result<String, S
         .to_string())
 }
 
+/// What setup needs to know about the Discord application behind a token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DiscordApp {
+    /// Application (client) id, for the invite link.
+    pub id: String,
+    /// Whether the Message Content intent is switched on in the portal.
+    pub message_content: bool,
+    /// Whether the bot is a member of at least one server.
+    pub in_a_server: bool,
+}
+
+impl DiscordApp {
+    /// The link that adds the bot to a server with the permissions a chat
+    /// bot needs (view, send, threads, history, files, embeds, reactions).
+    pub(crate) fn invite_url(&self) -> String {
+        format!(
+            "https://discord.com/oauth2/authorize?client_id={}&scope=bot&permissions={}",
+            self.id, DISCORD_INVITE_PERMISSIONS
+        )
+    }
+}
+
+/// View Channels, Send Messages, Embed Links, Attach Files, Read Message
+/// History, Add Reactions, Send Messages in Threads.
+const DISCORD_INVITE_PERMISSIONS: u64 =
+    (1 << 10) | (1 << 11) | (1 << 14) | (1 << 15) | (1 << 16) | (1 << 6) | (1 << 38);
+
+fn discord_get(
+    endpoints: &Endpoints,
+    token: &str,
+    path: &str,
+) -> Result<(reqwest::StatusCode, serde_json::Value), String> {
+    let resp = platform_client(20)?
+        .get(format!("{}{path}", endpoints.discord))
+        .header("Authorization", format!("Bot {}", token.trim()))
+        .send()
+        .map_err(net_error)?;
+    let status = resp.status();
+    Ok((status, resp.json().unwrap_or_default()))
+}
+
+fn discord_reason(status: reqwest::StatusCode, body: &serde_json::Value) -> String {
+    body.get("message")
+        .and_then(|m| m.as_str())
+        .map(|m| m.to_string())
+        .unwrap_or_else(|| format!("HTTP {status}"))
+}
+
+/// The application's id, its Message Content intent and whether the bot has
+/// joined a server yet.
+pub(crate) fn discord_app(endpoints: &Endpoints, token: &str) -> Result<DiscordApp, String> {
+    let (status, app) = discord_get(endpoints, token, "/applications/@me")?;
+    if !status.is_success() {
+        return Err(discord_reason(status, &app));
+    }
+    let id = match app.get("id") {
+        Some(serde_json::Value::String(id)) => id.clone(),
+        Some(serde_json::Value::Number(id)) => id.to_string(),
+        _ => return Err("the application has no id".to_string()),
+    };
+    // GATEWAY_MESSAGE_CONTENT (verified bots) or its _LIMITED twin.
+    let flags = app.get("flags").and_then(|f| f.as_u64()).unwrap_or(0);
+    let message_content = flags & ((1 << 18) | (1 << 19)) != 0;
+    let (status, guilds) = discord_get(endpoints, token, "/users/@me/guilds?limit=1")?;
+    if !status.is_success() {
+        return Err(discord_reason(status, &guilds));
+    }
+    let in_a_server = guilds.as_array().is_some_and(|g| !g.is_empty());
+    Ok(DiscordApp {
+        id,
+        message_content,
+        in_a_server,
+    })
+}
+
+/// The display name of a Discord user id. `Ok(None)` = Discord knows no
+/// such user.
+pub(crate) fn discord_user(
+    endpoints: &Endpoints,
+    token: &str,
+    id: &str,
+) -> Result<Option<String>, String> {
+    let (status, user) = discord_get(endpoints, token, &format!("/users/{}", id.trim()))?;
+    if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::BAD_REQUEST {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        return Err(discord_reason(status, &user));
+    }
+    let name = ["global_name", "username"]
+        .iter()
+        .filter_map(|key| user.get(*key).and_then(|v| v.as_str()))
+        .find(|name| !name.is_empty())
+        .unwrap_or_default();
+    Ok(Some(name.to_string()))
+}
+
 /// The Slack bot user and workspace for this bot token.
 pub(crate) fn slack_me(endpoints: &Endpoints, bot_token: &str) -> Result<String, String> {
     let body: serde_json::Value = platform_client(20)?

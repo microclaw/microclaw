@@ -4,6 +4,18 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## 1.7.1 - 2026-12-03
+
+A patch from running the new setup against a real Discord bot.
+
+### Added
+- **Setup checks a Discord bot beyond its token:** it warns when Message Content Intent is off (Discord would refuse the connection), prints the invite link when the bot is in no server yet, and looks up the owner's user id so the account's name is shown and a mistyped id is asked again.
+- **`microclaw setup --yes --discord-token-env <VAR>`** turns Discord on without questions, with the same checks.
+
+### Fixed
+- The startup log line of a channel whose config has no bot name no longer ends in `as @`.
+- Setup: Chinese messages use a full-width colon before the bot and owner names, and the owner question reads naturally.
+
 ## 1.7.0 - 2026-12-03
 
 `microclaw setup` rebuilt: a few questions asked one at a time, each answer checked against the real service, and a second run that edits what is there. The full-screen form is gone.

@@ -631,6 +631,56 @@ fn check_platform(platform: &Platform, draft: &Draft, world: &World<'_>) -> Resu
     }
 }
 
+/// What still stands between a Discord token that works and a bot that
+/// answers: the Message Content intent and a server to be in. Best effort;
+/// a failed lookup says nothing.
+fn discord_readiness<U: Ui>(ui: &mut U, draft: &Draft, world: &World<'_>) {
+    let l = ui.lang();
+    let token = draft.channel("discord").field("bot_token").to_string();
+    let app = {
+        let _spin = ui.spin(l.pick("Checking the bot's settings…", "正在检查 bot 的设置…"));
+        verify::discord_app(&world.endpoints, &token)
+    };
+    let Ok(app) = app else {
+        return;
+    };
+    if !app.message_content {
+        ui.warn(l.pick(
+            "Message Content Intent is off, so Discord will refuse the bot's connection. Turn it on at discord.com/developers → your application → Bot → Privileged Gateway Intents.",
+            "Message Content Intent 没有开启，Discord 会拒绝 bot 的连接。请到 discord.com/developers → 你的应用 → Bot → Privileged Gateway Intents 里打开。",
+        ));
+    }
+    if !app.in_a_server {
+        ui.say(l.pick(
+            "The bot is in no server yet. Open this link to add it to one (you can only message a bot you share a server with):",
+            "这个 bot 还没有加入任何服务器。打开下面的链接把它加进一个服务器（只有和 bot 在同一个服务器里才能给它发消息）：",
+        ));
+        ui.say(&app.invite_url());
+    }
+}
+
+/// The Discord account behind a user id, so a mistyped id is caught here
+/// and not as a bot that ignores its owner. `Err` = ask again.
+fn discord_owner_name(
+    draft: &Draft,
+    world: &World<'_>,
+    id: &str,
+    lang: Lang,
+) -> Result<String, String> {
+    let token = draft.channel("discord").field("bot_token");
+    match verify::discord_user(&world.endpoints, token, id) {
+        Ok(Some(name)) => Ok(name),
+        Ok(None) => Err(lang
+            .pick(
+                "Discord knows no user with this id. Copy User ID gives a number of 17 to 20 digits.",
+                "Discord 上没有这个 ID 的用户。“复制用户 ID”得到的是一串 17 到 20 位的数字。",
+            )
+            .to_string()),
+        // Not reachable right now: keep what was typed.
+        Err(_) => Ok(String::new()),
+    }
+}
+
 fn owner_help(platform: &Platform, lang: Lang) -> &'static str {
     match platform.name {
         "telegram" => lang.pick(
@@ -781,6 +831,7 @@ fn owner_step<U: Ui>(
         }
     }
     let mut owner = String::new();
+    let mut owner_name = String::new();
     if platform.name == "telegram" && world.verify && !draft.channel("telegram").identity.is_empty()
     {
         if let Some(sender) = claim_telegram_owner(ui, draft, world)? {
@@ -807,18 +858,36 @@ fn owner_step<U: Ui>(
             }
         };
         let numeric = matches!(platform.name, "telegram" | "discord");
-        owner = ui.input(&Input {
-            question: &format!(
-                "{} {}",
-                l.pick("Your user id on", "你的用户 ID："),
-                platform.label
-            ),
-            help: owner_help(platform, l),
-            initial: current.first().map(String::as_str).unwrap_or(""),
-            allow_empty: true,
-            validate: Some(if numeric { &digits } else { &no_space }),
-            ..Default::default()
-        })?;
+        let lookup = platform.name == "discord"
+            && world.verify
+            && !draft.channel("discord").identity.is_empty();
+        loop {
+            owner = ui.input(&Input {
+                question: &match l {
+                    Lang::En => format!("Your user id on {}", platform.label),
+                    Lang::Zh => format!("你在 {} 上的用户 ID", platform.label),
+                },
+                help: owner_help(platform, l),
+                initial: current.first().map(String::as_str).unwrap_or(""),
+                allow_empty: true,
+                validate: Some(if numeric { &digits } else { &no_space }),
+                ..Default::default()
+            })?;
+            if owner.is_empty() || !lookup {
+                break;
+            }
+            let found = {
+                let _spin = ui.spin(l.pick("Looking up this id…", "正在查询这个 ID…"));
+                discord_owner_name(draft, world, &owner, l)
+            };
+            match found {
+                Ok(name) => {
+                    owner_name = name;
+                    break;
+                }
+                Err(reason) => ui.fail(&reason),
+            }
+        }
     }
     let channel = draft.channel_mut(platform.name);
     if owner.is_empty() {
@@ -832,12 +901,16 @@ fn owner_step<U: Ui>(
             )
         ));
     } else {
+        let shown = if owner_name.is_empty() {
+            owner.clone()
+        } else {
+            format!("{owner_name} ({owner})")
+        };
         channel.operators = vec![owner];
         ui.ok(&format!(
-            "{} {}: {}",
+            "{} {}{shown}",
             platform.label,
-            l.pick("owner", "主人"),
-            channel.operators.join(", ")
+            l.pick("owner: ", "主人：")
         ));
     }
     Ok(())
@@ -926,11 +999,19 @@ fn platform_step<U: Ui>(
                     if !identity.is_empty() {
                         draft.channel_mut(platform.name).identity = identity.clone();
                     }
-                    ui.ok(&format!(
-                        "{} {} {identity}",
-                        platform.label,
-                        l.pick("accepted the credentials", "已接受这些凭证")
-                    ));
+                    let accepted = l.pick("accepted the credentials", "已接受这些凭证");
+                    if identity.is_empty() {
+                        ui.ok(&format!("{} {accepted}", platform.label));
+                    } else {
+                        ui.ok(&format!(
+                            "{} {accepted}{}{identity}",
+                            platform.label,
+                            l.pick(": ", "：")
+                        ));
+                    }
+                    if platform.name == "discord" {
+                        discord_readiness(ui, draft, world);
+                    }
                 }
                 Err(reason) => {
                     ui.fail(&format!(

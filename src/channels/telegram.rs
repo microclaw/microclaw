@@ -562,9 +562,10 @@ impl ChannelDescriptor for TelegramChannel {
                     bot.clone(),
                     tg_cfg.clone(),
                 ));
-                let summary = format!(
-                    "Telegram bot adapter '{}' as @{}",
-                    ctx.channel_name, ctx.bot_username
+                let summary = crate::channels::registry::adapter_summary(
+                    "Telegram",
+                    &ctx.channel_name,
+                    &ctx.bot_username,
                 );
                 let model = ctx.model.clone();
                 ChannelRuntime::new(

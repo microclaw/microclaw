@@ -314,6 +314,9 @@ struct SetupCommand {
     /// Environment variable that holds a Telegram bot token (turns Telegram on)
     #[arg(long, value_name = "VAR")]
     telegram_token_env: Option<String>,
+    /// Environment variable that holds a Discord bot token (turns Discord on)
+    #[arg(long, value_name = "VAR")]
+    discord_token_env: Option<String>,
     /// Owner of the bot on a channel, as <channel>=<id> (repeatable)
     #[arg(long = "operator", value_name = "CHANNEL=ID")]
     operators: Vec<String>,
@@ -341,6 +344,7 @@ impl SetupCommand {
             model: self.model.clone(),
             base_url: self.base_url.clone(),
             telegram_token_env: self.telegram_token_env.clone(),
+            discord_token_env: self.discord_token_env.clone(),
             operators: self.operators.clone(),
             web_password_env: self.web_password_env.clone(),
             data_dir: self.data_dir.clone(),
