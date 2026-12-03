@@ -25,6 +25,7 @@ pub mod knowledge_graph;
 pub mod learning_tracks;
 pub mod mcp;
 pub mod memory;
+pub mod onboarding;
 pub mod osv_check;
 pub mod read_file;
 #[cfg(feature = "document-tools")]
@@ -466,6 +467,7 @@ impl ToolRegistry {
                 memory_backend.clone(),
             )),
             Box::new(agenda::AgendaTool::new(db.clone())),
+            Box::new(onboarding::CompleteOnboardingTool::new(&config.data_dir)),
             Box::new(knowledge_graph::KnowledgeGraphQueryTool::new(db.clone())),
             Box::new(knowledge_graph::KnowledgeGraphAddTool::new(db.clone())),
             Box::new(session_search::SessionSearchTool::new(db.clone())),

@@ -27,7 +27,7 @@ codegen-units = 1
 
 [package]
 name = "microclaw-server"
-version = "1.6.0"
+version = "1.7.0"
 publish = false
 edition = "2021"
 license = "MIT"
@@ -66,7 +66,7 @@ journald = ["microclaw/journald"]
 [dependencies]
 # The Server switches on the parts of the library it ships: PDF rendering, OTLP export,
 # ACP sub-agents and the `hooks` / `skill` command-line parsers.
-microclaw = { version = "=1.6.0", path = "crates/microclaw", default-features = false, features = ["server-internals", "document-tools", "otel", "acp", "cli", "memory-postgres"] }
+microclaw = { version = "=1.7.0", path = "crates/microclaw", default-features = false, features = ["server-internals", "document-tools", "otel", "acp", "cli", "memory-postgres"] }
 teloxide = { version = "0.17", features = ["macros"], optional = true }
 tokio = { version = "1", features = ["full"] }
 reqwest = { version = "0.12", features = ["json", "blocking"] }
@@ -85,7 +85,8 @@ base64 = "0.22"
 chrono-tz = "0.10"
 sha2 = "0.10"
 axum = { version = "0.7", features = ["ws"] }
-ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+unicode-width = "0.2"
+iana-time-zone = "0.1"
 crossterm = "0.29"
 serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "model", "cache", "native_tls_backend"], optional = true }
 include_dir = "0.7"
@@ -100,7 +101,7 @@ http = "1"
 shellexpand = "3.1.2"
 
 [dev-dependencies]
-microclaw = { version = "=1.6.0", path = "crates/microclaw", default-features = false, features = ["test-support"] }
+microclaw = { version = "=1.7.0", path = "crates/microclaw", default-features = false, features = ["test-support"] }
 tempfile = "3"
 tower = "0.5"
 

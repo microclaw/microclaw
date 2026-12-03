@@ -22,6 +22,7 @@ const sidebars = {
       items: [
         'overview',
         'quickstart',
+        'setup',
         'installation',
         {
           type: 'category',

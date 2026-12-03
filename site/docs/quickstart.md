@@ -47,20 +47,13 @@ cp target/release/microclaw /usr/local/bin/
 
 ## 3. Configure (recommended)
 
-Use the interactive setup wizard:
-
 ```sh
 microclaw setup
 ```
 
-{/* Placeholder: replace with real screenshot later */}
-![Setup Wizard (placeholder)](/img/setup-wizard.png)
+Setup asks a few questions one at a time: which model (it offers a provider whose API key is already in your environment), and where you want to chat. Each answer is checked against the real service before it is saved. After a Telegram token it asks you to message the bot once, which makes your account the bot's owner. In its first private chat the bot then asks what it should be called and how it should talk.
 
-It validates required fields, tests chat/LLM connectivity, and writes `microclaw.config.yaml` with backup in `microclaw.config.backups/` (latest 50 kept).
-By default, channel credentials are written in multi-account shape (`channels.<channel>.default_account` + `channels.<channel>.accounts.main`).
-For multi-bot operations, setup and Web Settings both support editing full `channels.<channel>.accounts` JSON.
-Per-bot `soul_path` can be configured in both setup and Web Settings by selecting a file from discovered `souls/*.md` or entering a custom filename/path.
-It also includes provider/model list pickers (`Enter` open list, `↑/↓` move, `Enter` confirm, `Esc` close).
+Run `microclaw setup` again to change one answer; comments and other settings in the file are kept, and the previous file goes to `microclaw.config.backups/`. For servers and scripts there is `microclaw setup --yes` with flags. All of it is described in [Setup](./setup).
 
 Built-in provider profiles:
 - `openai`, `openai-codex`, `openrouter`, `anthropic`, `ollama`, `google`, `alibaba`

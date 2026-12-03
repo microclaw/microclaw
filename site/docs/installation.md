@@ -279,7 +279,7 @@ Use `microclaw help` (or `cargo run -- help`) for CLI usage.
 
 For full Telegram / Discord / Slack / Feishu / webhook onboarding (token provisioning, connection setup, verification), see [Channel Setup](./channel-setup).
 
-The interactive setup wizard supports provider/model selection (including `ollama`) and uses sensible defaults with Enter-to-confirm prompts.
+`microclaw setup` asks for the model and the chat app one question at a time, checks each answer, and can be run again to change one of them. See [Setup](./setup).
 
 ## Gateway persistent service
 

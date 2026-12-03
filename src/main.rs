@@ -70,7 +70,7 @@ enum MainCommand {
     Acp,
     /// Run a single prompt headlessly and print the reply (for scripts/CI)
     Run(RunCommand),
-    /// Full-screen setup wizard (or `setup --enable-sandbox`)
+    /// Set up or change the configuration by answering a few questions
     Setup(SetupCommand),
     /// Preflight diagnostics
     #[command(disable_help_flag = true)]
@@ -284,12 +284,69 @@ struct SetupCommand {
     /// Enable sandbox mode in config
     #[arg(long)]
     enable_sandbox: bool,
-    /// Assume yes for follow-up prompts
+    /// No questions: take flags, the environment and the existing config
     #[arg(short = 'y', long)]
     yes: bool,
     /// Suppress follow-up tips
     #[arg(long)]
     quiet: bool,
+    /// One answer per line instead of the interactive prompts
+    #[arg(long)]
+    plain: bool,
+    /// Language of the questions: en or zh
+    #[arg(long, value_name = "LANG")]
+    lang: Option<String>,
+    /// Save without the live checks of the model and the chat platforms
+    #[arg(long)]
+    no_verify: bool,
+    /// Model provider id (anthropic, openai, deepseek, openrouter, ollama, custom, ...)
+    #[arg(long, value_name = "ID")]
+    provider: Option<String>,
+    /// Environment variable that holds the provider's API key
+    #[arg(long, value_name = "VAR")]
+    api_key_env: Option<String>,
+    /// Model name (default: the provider's first model)
+    #[arg(long, value_name = "NAME")]
+    model: Option<String>,
+    /// API base URL, for `custom` and self-hosted providers
+    #[arg(long, value_name = "URL")]
+    base_url: Option<String>,
+    /// Environment variable that holds a Telegram bot token (turns Telegram on)
+    #[arg(long, value_name = "VAR")]
+    telegram_token_env: Option<String>,
+    /// Owner of the bot on a channel, as <channel>=<id> (repeatable)
+    #[arg(long = "operator", value_name = "CHANNEL=ID")]
+    operators: Vec<String>,
+    /// Environment variable that holds a new Web console password
+    #[arg(long, value_name = "VAR")]
+    web_password_env: Option<String>,
+    /// Where the bot keeps its data
+    #[arg(long, value_name = "DIR")]
+    data_dir: Option<String>,
+    /// Personality: chat (the bot asks in the first conversation), default,
+    /// concise, warm, playful or formal
+    #[arg(long, value_name = "CHOICE")]
+    persona: Option<String>,
+}
+
+impl SetupCommand {
+    fn options(&self) -> setup::SetupOptions {
+        setup::SetupOptions {
+            yes: self.yes,
+            plain: self.plain,
+            lang: self.lang.clone(),
+            no_verify: self.no_verify,
+            provider: self.provider.clone(),
+            api_key_env: self.api_key_env.clone(),
+            model: self.model.clone(),
+            base_url: self.base_url.clone(),
+            telegram_token_env: self.telegram_token_env.clone(),
+            operators: self.operators.clone(),
+            web_password_env: self.web_password_env.clone(),
+            data_dir: self.data_dir.clone(),
+            persona: self.persona.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Args)]
@@ -831,22 +888,21 @@ async fn main() -> anyhow::Result<()> {
                         "Tip: run `microclaw doctor sandbox` to see which sandbox is active (Docker, or the local OS sandbox when Docker is not running)."
                     );
                 }
+                return Ok(());
             } else {
-                let saved = setup::run_setup_wizard()?;
-                if saved {
-                    println!("Setup saved to microclaw.config.yaml");
-                    println!();
-                    println!("Next steps:");
-                    println!("  1) microclaw doctor          # verify your setup");
-                    println!("     microclaw doctor --online # …and test the API key/model with a live request");
-                    println!(
-                        "  2) microclaw start           # start the bot on the enabled channels"
-                    );
-                } else {
-                    println!("Setup canceled");
+                let result = setup::run_setup(setup_args.options())?;
+                if result.cancelled {
+                    std::process::exit(130);
+                }
+                match result.after {
+                    setup::After::Start => Some("start"),
+                    setup::After::InstallService => {
+                        gateway::handle_gateway_cli(&["install".to_string()])?;
+                        return Ok(());
+                    }
+                    setup::After::Nothing => return Ok(()),
                 }
             }
-            return Ok(());
         }
         Some(MainCommand::Doctor { args }) => {
             doctor::run_cli(&args)?;
@@ -971,13 +1027,27 @@ async fn main() -> anyhow::Result<()> {
     let config = match Config::load() {
         Ok(c) => c,
         Err(MicroClawError::Config(e)) => {
-            eprintln!("Config missing/invalid: {e}");
-            eprintln!("Launching setup wizard...");
-            let saved = setup::run_setup_wizard()?;
-            if !saved {
+            // Only a missing file starts setup; a file that exists but does
+            // not load is the operator's to fix, never to be overwritten.
+            let missing = matches!(Config::resolve_config_path(), Ok(None))
+                || !Config::config_path_for_setup().exists();
+            if !missing || !setup::can_prompt() {
+                eprintln!("Config missing/invalid: {e}");
+                if missing {
+                    eprintln!("Run `microclaw setup` to create one (or `microclaw setup --yes` with flags, see `microclaw setup --help`).");
+                }
+                return Err(anyhow::anyhow!("no usable configuration"));
+            }
+            eprintln!("No configuration yet. Starting setup...");
+            let result = setup::run_setup(setup::SetupOptions::default())?;
+            if !result.saved {
                 return Err(anyhow::anyhow!(
-                    "setup canceled and config is still incomplete"
+                    "setup was cancelled and there is no configuration"
                 ));
+            }
+            if result.after == setup::After::InstallService {
+                gateway::handle_gateway_cli(&["install".to_string()])?;
+                return Ok(());
             }
             Config::load()?
         }

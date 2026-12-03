@@ -572,14 +572,14 @@ Bot: [bash: lsof -i :8080 -> read_file: /etc/nginx/nginx.conf -> analysis]
 
 ```sh
 microclaw start       # Start the bot
-microclaw setup      # Interactive setup wizard
+microclaw setup       # Create or change the configuration, question by question
 microclaw doctor      # Cross-platform preflight diagnostics
 microclaw doctor --json # Machine-readable diagnostic output
 microclaw web         # Show Web password command usage
 microclaw web password <value> # Set Web UI operator password
 microclaw web password-generate # Generate and set a random Web UI operator password
 microclaw web password-clear # Clear password hash + revoke sessions
-microclaw setup       # Full-screen setup wizard
+microclaw setup --yes # The same without questions, from flags and the environment
 microclaw gateway install # Install + enable persistent gateway service
 microclaw gateway install --force # Reinstall service files and restart
 microclaw gateway status  # Show gateway service status

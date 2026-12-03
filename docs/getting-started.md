@@ -78,13 +78,13 @@ The general check covers the local runtime, configured MCP command dependencies,
 
 ## 3. Configure
 
-Start the interactive setup:
+Run setup:
 
 ```sh
 microclaw setup
 ```
 
-The wizard selects a provider and model, collects optional channel credentials, creates required directories, and writes `microclaw.config.yaml` with a backup of the previous file.
+It asks which model to use and where you want to chat, checks each answer against the real service, and writes `microclaw.config.yaml`. After a Telegram token it asks you to message the bot once, which makes your account its owner. Run it again to change one answer (the previous file is backed up), or use `microclaw setup --yes` with flags on a server. Details: [Setup](https://microclaw.org/docs/setup).
 
 You can also copy and edit the full example:
 

@@ -2214,6 +2214,16 @@ async fn process_with_agent_logic(
     if let Some(role) = crate::engine::roles::active_role(&state.config, chat_id) {
         system_prompt.push_str(&role.prompt_section());
     }
+    // A first-conversation setup left by `microclaw setup`: the owner's
+    // private chat gets the questions until the answers are saved.
+    if let Some(first_chat) = crate::engine::onboarding::prompt_section(
+        &state.config.data_dir,
+        context.chat_type,
+        crate::engine::turn_scope::actor_for(&state.config, context.caller_channel, chat_id)
+            .operator,
+    ) {
+        system_prompt.push_str(&first_chat);
+    }
     // Chat surfaces never get a bot that claims to be human; stable text, so
     // it stays in the cached prefix.
     let safety_chat = crate::engine::config::is_chat_channel(

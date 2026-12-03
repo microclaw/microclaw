@@ -334,8 +334,7 @@ English elsewhere; `en`, `zh` or `bilingual` fix it for every chat.
 Since 1.4 shell commands run in the sandbox by default (`mode: auto`). On
 macOS (Seatbelt) and Linux (bubblewrap, or Landlock) that needs nothing
 installed; on a machine without an OS sandbox (Windows outside WSL2) commands
-run on the host and startup, `doctor` and the Web console warn. The setup
-wizard writes `mode: auto`.
+run on the host and startup, `doctor` and the Web console warn.
 
 The sandbox can be left per command or per chat:
 

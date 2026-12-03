@@ -39,14 +39,14 @@ Since MicroClaw is a multi-platform bot with external dependencies (LLM APIs, Te
 
 | # | User Story | Steps | Expected |
 |---|-----------|-------|----------|
-| 1.1 | First launch without config | Run `microclaw start` with no config.yaml present | Auto-launches setup wizard |
+| 1.1 | First launch without config | Run `microclaw start` with no config.yaml present | In a terminal: starts `microclaw setup`; without one: error that names `microclaw setup` |
 | 1.2 | Normal startup | Fill config.yaml, run `microclaw start` | Logs: Database initialized / Memory manager initialized / Scheduler started |
-| 1.3 | Missing required field | Remove `api_key` from config, start | Error message + launches setup wizard |
+| 1.3 | Missing required field | Remove `api_key` from config, start | Error message that names the problem; the file is left as it is |
 | 1.4 | Invalid timezone | Set `timezone: "Mars/Olympus"` | Startup error with invalid timezone message |
 | 1.5 | CLI help | `microclaw help` | Full output: commands, features, config docs |
 | 1.6 | CLI version | `microclaw version` | Output: `microclaw {VERSION}` |
 | 1.7 | Unknown command | `microclaw foobar` | "Unknown command: foobar" + help text |
-| 1.8 | Setup wizard | `microclaw setup` | TUI interactive guide, provider/model selection |
+| 1.8 | Setup | `microclaw setup` | Question-by-question prompts; live model and channel checks; a second run edits the existing file |
 | 1.9 | MICROCLAW_CONFIG env var | `MICROCLAW_CONFIG=/tmp/test.yaml microclaw start` | Loads config from specified path |
 
 ---

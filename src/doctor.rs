@@ -856,7 +856,7 @@ fn check_dir_writable(dir: &std::path::Path) -> Result<(), String> {
 
 /// Verify the configured LLM credentials with a live "hi" request (only when
 /// `online` is set, since `doctor` is otherwise hermetic). Reuses the same probe
-/// as the setup wizard. Runs on a dedicated thread because the probe uses
+/// as `microclaw setup`. Runs on a dedicated thread because the probe uses
 /// blocking HTTP and `doctor` runs inside an async runtime.
 fn check_llm_credentials(report: &mut DoctorReport, online: bool) {
     let config = match Config::load() {

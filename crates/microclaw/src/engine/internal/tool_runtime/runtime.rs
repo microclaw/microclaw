@@ -121,6 +121,7 @@ pub fn tool_risk(name: &str) -> ToolRisk {
         | "structured_memory_delete"
         | "structured_memory_update"
         | "agenda"
+        | "complete_onboarding"
         // Runs page scripts, writes screenshots and state files, rewrites
         // network routes, and keeps logins across chats: not read-only.
         | "browser" => ToolRisk::Medium,

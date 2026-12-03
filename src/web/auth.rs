@@ -199,7 +199,7 @@ fn default_password_refusal() -> axum::response::Response {
                         machine it runs on. Set your own operator password, then sign in again.",
             "how_to_fix": [
                 "microclaw web password <new-password>   (on the server; min 8 chars)",
-                "microclaw setup   (the wizard asks for a Web password)",
+                "microclaw setup   (Storage section: Web console password)",
                 format!("{WEB_PASSWORD_ENV}=<new-password>   (environment variable, read at startup; for containers)"),
             ],
             "docs": "https://microclaw.org/docs/upgrade-1.0#default-password",

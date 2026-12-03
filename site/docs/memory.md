@@ -187,7 +187,7 @@ skill_review_min_tool_calls: 0  # >0 enables post-reflector autonomous skill rev
 # embedding_dim: 1536
 ```
 
-Both can be changed via the setup wizard (`microclaw setup`). The embedding settings are also on the Web UI's **Channels & Model** page (Model → Embedding); the reflector settings are edited in the config file.
+Both are set in the config file. The embedding settings are also on the Web UI's **Channels & Model** page (Model → Embedding); the reflector settings are edited in the config file.
 
 When `memory_token_budget` is exceeded during prompt construction, MicroClaw stops adding memories and appends `(+N memories omitted)`.
 

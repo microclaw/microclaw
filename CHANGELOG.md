@@ -4,6 +4,29 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## 1.7.0 - 2026-12-03
+
+`microclaw setup` rebuilt: a few questions asked one at a time, each answer checked against the real service, and a second run that edits what is there. The full-screen form is gone.
+
+### Changed
+- **`microclaw setup` is a conversation:** it asks which model to use and where you want to chat, and nothing else on the quick path. A provider whose API key is already in the environment is offered first. Every question shows a default or the current value; Enter accepts it, Esc goes back one question, Ctrl-C quits without saving. Questions and messages are in English or Chinese (`--lang`, or picked on the first run).
+- **Live checks while you answer:** the model gets one small request and setup shows what the provider answered; a failure can be fixed on the spot (type the key again, change the model, or save anyway). Telegram, Discord, Slack and Feishu credentials are checked with the platform, and the bot's name is shown back.
+- **Becoming the owner:** after a Telegram token, setup asks you to send the bot one message. The account that writes first is shown by name and id and, once you confirm, is written to `operators.telegram`. A channel left without an owner gets a warning, because everyone who can message the bot may then use every tool.
+- **Editing:** with a config file present, setup opens on a review of what is set (model, chat apps, personality, coding agent, storage). Pick a line to go through that section again; secrets are shown masked and Enter keeps them. Comments and settings setup does not ask about are kept, the previous file goes to `microclaw.config.backups/`, and a run that changes nothing writes nothing.
+- **A file that does not load is never overwritten:** invalid YAML, an unknown key or a pre-1.0 file makes setup print the reason and stop.
+- **New config files are short:** a header, `llm_provider`, `api_key`, `model`, and only the settings that differ from the defaults.
+- **`microclaw start` without a config file** starts setup only in a terminal. Without one it exits and names `microclaw setup` and `microclaw setup --yes`.
+
+### Added
+- **Personality in the first chat:** by default the bot asks its owner, in their first private conversation, what it should be called, what to call them and how it should talk, then writes `<data_dir>/SOUL.md` with the new `complete_onboarding` tool and does not ask again. Only an owner's private chat sees these questions. In step-by-step mode the same three questions can be answered in the terminal, or the default personality kept.
+- **Coding agent in setup:** when Claude Code is installed, setup offers to connect it for a project you name (permission mode `default`, so it asks in the chat before it writes) and suggests the project's test command.
+- **`microclaw setup --yes`:** no questions. It takes `--provider`, `--api-key-env`, `--model`, `--base-url`, `--telegram-token-env`, `--operator <channel>=<id>`, `--web-password-env`, `--data-dir`, `--persona`, the environment and the existing file, runs the same checks (`--no-verify` skips them) and names what is missing. Secrets are read from environment variables, never from the command line.
+- **`--plain`:** one answer per line, for pipes and terminals without cursor control; also used when the input is not a terminal. The end of the input cancels with exit code 130.
+- **Docs:** a [Setup](https://microclaw.org/docs/setup) page.
+
+### Removed
+- The full-screen setup form and its `ratatui` dependency. Settings it exposed that setup no longer asks about (provider presets, several accounts per platform, embeddings, per-bot soul files and the rest) are edited in the config file or the Web console, as before.
+
 ## 1.6.0 - 2026-12-03
 
 External coding agents you manage from the chat: each run on its own git branch, the agent's permission mode set by MicroClaw, several agents at once, ordered merges with tests, and runs that survive a restart. Tested with Claude Code. This release contains what the roadmap had split into 1.6 and 1.7.

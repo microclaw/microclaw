@@ -83,6 +83,7 @@ mod memory_scoping_tests;
 pub mod memory_service;
 pub mod messages;
 pub mod mood;
+pub mod onboarding;
 pub mod persona;
 pub mod plugins;
 pub mod proactive;
