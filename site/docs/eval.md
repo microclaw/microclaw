@@ -11,7 +11,7 @@ sidebar_position: 42
 - `microclaw eval dream`: whether [dreaming](./inner-life#dreaming-off-by-default) tidies memory without losing it (1.2.2).
 - `microclaw eval proactive`: whether the bot [speaks first](./inner-life#proactive-turns-off-by-default) when it should, and only then (1.2.2).
 - `microclaw eval persona`: whether the [persona](./persona) holds up over long conversations without flattering the user, and whether it beats no persona in a blind comparison (1.2.3).
-- `microclaw eval subagent`: whether a background [sub-agent](./subagents) gets through a task that needs many steps (1.5.0).
+- `microclaw eval subagent`: whether a background sub-agent gets through a task that needs many steps (1.5.0).
 - The `Live Eval` workflow (`.github/workflows/eval-live.yml`) runs them against DeepSeek when started by hand and keeps the reports and transcripts as artifacts. It has no schedule, because a full run spends model tokens.
 
 Both suites report the tokens and the estimated cost of every case. This lets a release show what a change costs or saves on the same tasks.
@@ -136,6 +136,10 @@ The worker is not asked to count files: an earlier version asked for "the token 
 
 - **Sub-agent suite:** 3 of 3 runs passed. Each run took 67 requests (2 by the main agent, 65 by the worker), about 970,000 tokens of which about 945,000 were cached, about $0.034, about 90 seconds.
 - **Proactive suite:** 5 full runs in a row passed (useful rate 18 of 18, annoying rate 0 of 21 in each). The `group` trigger's description now says that a question still open (nobody answered, the others do not know, or the person asked again) is a case for speaking, and an answered question, plans, opinions and banter are not.
+
+- **All suites on the release build:** replay, compaction, dream, proactive and sub-agent passed every case (219 requests, about $0.17 in total).
+- **Telegram (private chat with a test bot):** a Chinese chat got the sandbox approval prompt and its buttons in Chinese; a tap on **Stop** under an alert stopped a running sub-agent and left "已停止 1 个后台子任务" in the chat.
+- **Install check:** 1.4.1 installed and answered `/api/v1/health` on Debian 13 and Ubuntu 24.04, and as a `systemd --user` service (install, restart, stop); on Debian 12 it did not start (`GLIBC_2.39 not found`), which 1.5.0 fixes by building on Ubuntu 22.04.
 
 ## 1.2.6 live runs (Telegram group, bot as admin)
 

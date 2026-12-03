@@ -253,7 +253,7 @@ handling without network access:
 
 ```toml
 [dev-dependencies]
-microclaw = { version = "1.4.1", features = ["test-support"] }
+microclaw = { version = "1.5.0", features = ["test-support"] }
 ```
 
 ```rust

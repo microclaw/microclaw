@@ -76,7 +76,7 @@
         packages = {
           microclaw = pkgs.rustPlatform.buildRustPackage {
             pname = "microclaw";
-            version = "1.4.1";
+            version = "1.5.0";
             src = ./.;
             cargoLock = {
               lockFile = ./Cargo.lock;
