@@ -4,6 +4,11 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## Unreleased
+
+### Changed
+- **`install.sh`:** sends `GITHUB_TOKEN` / `GH_TOKEN` to the GitHub API when one is set, and explains a 403 (GitHub's hourly limit for requests without a token, which shared addresses such as cloud servers and CI use up).
+
 ## 1.5.0 - 2026-12-03
 
 Everyday use after the 1.4 live tests: notices in the chat's own language, a record of what Stop did, and two new checks for releases.

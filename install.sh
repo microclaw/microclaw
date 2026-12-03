@@ -46,6 +46,8 @@ Environment:
                           the latest one.
   MICROCLAW_INSTALL_DIR   Directory to install the binary into.
   MICROCLAW_REPO          GitHub repository to install from (default microclaw/microclaw).
+  GITHUB_TOKEN, GH_TOKEN  Sent to the GitHub API when set (avoids the rate limit that
+                          shared addresses run into: "error: 403").
 EOF
 }
 
@@ -126,10 +128,22 @@ detect_install_dir() {
 }
 
 download_release_json() {
+  # GitHub allows 60 unauthenticated API requests an hour per address, which a
+  # shared address (a cloud server, CI) can use up. A token in GITHUB_TOKEN or
+  # GH_TOKEN is sent when present.
+  local token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
   if need_cmd curl; then
-    curl -fsSL "$API_URL"
+    if [ -n "$token" ]; then
+      curl -fsSL -H "Authorization: Bearer $token" "$API_URL"
+    else
+      curl -fsSL "$API_URL"
+    fi
   elif need_cmd wget; then
-    wget -qO- "$API_URL"
+    if [ -n "$token" ]; then
+      wget -qO- --header="Authorization: Bearer $token" "$API_URL"
+    else
+      wget -qO- "$API_URL"
+    fi
   else
     err "Neither curl nor wget is available"
     exit 1
@@ -262,6 +276,7 @@ main() {
   log "Installing ${BIN_NAME} for ${os}/${arch}..."
   if ! release_json="$(download_release_json)"; then
     err "Could not read ${RELEASE_LABEL} of ${REPO} (${API_URL})."
+    err "If the error above is 403, this address has used up GitHub's hourly limit for requests without a token: wait an hour, or set GITHUB_TOKEN and run again."
     if [ -n "$PINNED_VERSION" ]; then
       err "Check that v${PINNED_VERSION} exists: https://github.com/${REPO}/releases"
     fi
