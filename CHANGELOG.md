@@ -4,9 +4,9 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
-## Unreleased
+## 1.8.0 - 2026-12-04
 
-The Feishu / Lark channel is removed.
+The Feishu / Lark channel is removed, and a live test of Slack fixed file sending, approval prompts and setup's token checks. MicroClaw now talks to Telegram, Discord, Slack, the Web console and the generic webhook channel.
 
 ### Removed
 - **The Feishu / Lark channel (`channels.feishu`) is gone.** Nobody on the project could test it against a live Feishu tenant any more, and an adapter that is not tested breaks without anyone noticing. MicroClaw now talks to Telegram, Discord, Slack, the Web console and the generic webhook channel itself; every other platform connects through the webhook channel and a bridge you run.
