@@ -47,14 +47,13 @@ Supported frontmatter fields:
 - `platforms` (optional)
 - `deps` (optional)
 - `compatibility.os` and `compatibility.deps` (optional aliases)
+- `license`, `allowed-tools`, `env_file` (optional; `allowed-tools` never pre-approves a tool)
 
-### 3) Restart and verify
+The skills directory is `<data_dir>/skills` (default `~/.microclaw/skills`); `skills_dir` in the config or the `MICROCLAW_SKILLS_DIR` environment variable changes it. Check a skill against the Agent Skills spec with `microclaw skill validate ~/.microclaw/skills/my-skill`.
 
-```bash
-RUST_LOG=info cargo run -- start
-```
+### 3) Reload and verify
 
-Then in chat:
+In chat, send `/reload-skills` (or restart the Server), then:
 
 ```text
 /skills
@@ -73,7 +72,7 @@ Ask the assistant:
 activate the skill my-skill and summarize its instructions
 ```
 
-If activation fails, the error now includes platform/dependency diagnostics.
+If activation fails, the error names the reason (platform or missing dependency); `microclaw skill available --all` lists every skill with its status.
 
 ## Part 2: Use Built-in `find-skills` (vercel-labs/skills)
 
@@ -115,7 +114,7 @@ Equivalent tool input shape:
 
 The synced `SKILL.md` includes normalized fields:
 
-- `source` (for provenance)
+- `source` (`remote:<repo>`, for provenance)
 - `version` (git ref)
 - `updated_at` (sync time)
 
@@ -165,11 +164,7 @@ You can place this in either:
 - base config: `~/.microclaw/mcp.json`
 - a fragment such as `~/.microclaw/mcp.d/10-remote.json`
 
-For sidecar integrations (for example a bridge process), prefer a dedicated fragment:
-
-```bash
-cp mcp.hapi-bridge.example.json ~/.microclaw/mcp.d/hapi-bridge.json
-```
+For sidecar integrations (for example a bridge process), prefer a dedicated fragment in `mcp.d/`, one file per integration.
 
 Accepted key aliases:
 
@@ -180,8 +175,9 @@ Accepted key aliases:
 Reliability knobs:
 
 - `request_timeout_secs`: per-request timeout
-- `max_retries`: retry count for stdio reconnect paths
-- `health_interval_secs`: periodic health probe interval (`0` disables probing)
+- `max_retries`: retries (with backoff) after a transient error such as a timeout or a closed connection; default `0`
+- `health_interval_secs`: periodic health probe interval (default `60`; `0` disables probing)
+- `trust`: `trusted`, `limited` (default) or `sandboxed`; sets the risk level of the server's tools
 
 ### 3) Restart and verify MCP loading
 
@@ -192,7 +188,8 @@ RUST_LOG=info cargo run -- start
 Look for logs:
 
 - `Connecting to MCP server '...'`
-- `MCP server '...' connected (...)`
+- `MCP server '...' connected (N tools)`
+- `Failed to connect MCP server '...'` when a server could not start (the others still load)
 
 ### 4) Confirm tools are exposed
 
@@ -203,6 +200,8 @@ Tool names are exposed as:
 ```text
 mcp_<server_name>_<tool_name>
 ```
+
+Characters outside letters, digits, `_` and `-` are replaced by `_`, and the name is cut at 64 characters.
 
 Example:
 
@@ -217,7 +216,7 @@ mcp_filesystem_read_file
 - Missing runtime dependency (`npx`, server binary, auth token)
 - Skill appears in repo but not in `/skills`: usually platform/deps filter
 - Remote MCP endpoint responds non-JSON-RPC payload
-- High-risk tools (for example `bash`) can require second confirmation in Web/control-chat contexts; pass `__microclaw_approval.token` from the previous error message when prompted
+- High-risk tools (for example `bash`) ask a person for approval on the channels listed in `approval_channels` (default: web) and in control chats; answer with the buttons or the numbered reply
 
 ## Recommended workflow for teams
 

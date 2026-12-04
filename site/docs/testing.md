@@ -4,42 +4,53 @@ title: Testing Guide
 sidebar_position: 11
 ---
 
-## Unit Tests
+## Automated tests
 
-MicroClaw has 200+ unit tests covering core modules and permission paths. Run them with:
+The workspace has two packages, and `cargo test` at the repository root runs
+only the Server package. Run both:
 
 ```sh
-cargo test
+cargo test                                            # Server (src/, tests/)
+cargo test -p microclaw --features full,test-support  # library crate: engine + public API
 ```
 
-Targeted checks for the recently merged features:
+Other checks CI runs:
+
+```sh
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+scripts/ci/check_sdk_consumers.sh    # builds tests/sdk-consumer once per feature preset
+npm --prefix web run e2e             # Web UI browser test (Playwright); needs `cargo build` first
+```
+
+Targeted runs:
 
 ```sh
 cargo test acp::tests
-cargo test tools::subagents::tests
-cargo test memory_service
-cargo test web::tests::test_send_stream_then_stream_done
+cargo test test_send_stream_then_stream_done
+cargo test -p microclaw --lib tools::subagents::tests
+cargo test -p microclaw --lib memory_service
 ```
 
-### Test coverage by module
+Memory-store tests also run against Postgres when `MICROCLAW_TEST_POSTGRES_URL`
+is set:
 
-| Module | Tests | What's covered |
-|---|---|---|
-| `db.rs` | 13 | Database creation, chat upsert, message CRUD, ordering, catch-up queries, scheduled task CRUD, status lifecycle |
-| `memory.rs` | 8 | Path construction, read/write global and chat memory, build_memory_context with various states |
-| `llm_types.rs` | 11 | Serialization/deserialization of shared API types and request/response round-trips |
-| `config.rs` | 2 | Struct cloning, default values |
-| `error.rs` | 4 | Display formatting, From trait conversions, Debug output |
-| `telegram.rs` | 10 | Message merging, trailing/leading assistant removal, system prompt building, response splitting |
-| `tools/mod.rs` | 4 | ToolResult constructors, schema_object helper |
-| `tools/bash.rs` | 6 | Echo, exit codes, stderr, timeout, missing params, definition |
-| `tools/read_file.rs` | 4 | Normal read, offset+limit, file not found, missing params |
-| `tools/write_file.rs` | 3 | Normal write, auto-create dirs, missing params |
-| `tools/edit_file.rs` | 5 | Successful edit, file not found, string not found, multiple matches, missing params |
-| `tools/glob.rs` | 3 | File matching, no matches, missing params |
-| `tools/grep.rs` | 7 | Content matching, no matches, file glob filter, invalid regex, hidden dir skipping |
-| `tools/memory.rs` | 10+ | Global/chat read and write, missing params, invalid scope, empty files, permission deny/allow paths |
-| `tools/schedule.rs` | 15+ | cron next_run computation, task creation (cron/once), validation, listing, pause/resume/cancel lifecycle, cross-chat authorization |
+```sh
+cargo test -p microclaw --lib --features memory-postgres,sqlite-vec
+```
+
+### Where the tests live
+
+| Location | What's covered |
+|---|---|
+| `crates/microclaw/src/engine/**` (`#[cfg(test)]` modules) | Agent loop, providers, tools, config, storage, memory, skills, MCP |
+| `crates/microclaw/src/engine/internal/storage/db/` | Schema migrations and query modules |
+| `crates/microclaw/tests/` | The SDK's public API (`runs`, `sessions`, `custom_tools`, `budgets`, `workspace`, …) with `microclaw::testing::ScriptedModel` |
+| `tests/sdk-consumer/` | An out-of-workspace application built against each feature preset |
+| `src/**` (`#[cfg(test)]` modules) | Channel adapters, inbound pipeline, Web API, scheduler, setup, ACP |
+| `src/channels/contract_tests.rs` | Contract tests shared by every channel adapter |
+| `tests/` | Server integration tests: `config_validation`, `db_integration`, `tool_permissions`, `media_tools`, `upgrade_from_031` |
+| `web/e2e/` | Playwright tests against the built binary and its embedded Web UI |
 
 ---
 
@@ -49,7 +60,7 @@ These tests require a running bot with valid credentials.
 
 ### Prerequisites
 
-1. A working `microclaw.config.yaml` file with at least one channel configured under `channels.<name>.accounts`, matching bot username overrides when needed (`bot_username`, `channels.<name>.bot_username`, or `channels.<name>.accounts.<id>.bot_username`), and LLM auth (`api_key` for most providers, or OAuth via `codex login` for `openai-codex`)
+1. A working `microclaw.config.yaml` (run `microclaw setup`, or edit by hand) with at least one channel enabled under `channels.<name>` (single account, or several under `channels.<name>.accounts.<id>`), the bot username where the channel needs one (`channels.<name>.bot_username`), and LLM auth (`api_key` for most providers; `openai-codex` also supports OAuth)
 2. Bot is running: `cargo run -- start`
 3. A chat account with a private chat open to the bot
 4. (For group tests) A chat group with the bot added as a member
@@ -88,7 +99,7 @@ You: Run `ls -la /tmp` and tell me the total file count
 You: Create a file /tmp/microclaw_test.txt with the content "MicroClaw test file"
 ```
 
-**Expected**: "Successfully wrote to /tmp/microclaw_test.txt"
+**Expected**: The bot confirms the write (the tool result starts with "Successfully wrote to /tmp/microclaw_test.txt").
 
 ```
 You: Read the file /tmp/microclaw_test.txt
@@ -104,7 +115,7 @@ You: Read the file /tmp/microclaw_test.txt
 You: In /tmp/microclaw_test.txt, change "test file" to "works great"
 ```
 
-**Expected**: "Successfully edited /tmp/microclaw_test.txt". Verify with:
+**Expected**: The bot confirms the edit (the tool result starts with "Successfully edited /tmp/microclaw_test.txt"). Verify with:
 
 ```
 You: Read /tmp/microclaw_test.txt
@@ -140,7 +151,7 @@ You: Search for "fn main" in all .rs files in the src directory
 You: Search the web for "Rust programming language"
 ```
 
-**Expected**: Returns numbered results with titles, URLs, and snippets from DuckDuckGo.
+**Expected**: Returns results with titles, URLs, and snippets (DuckDuckGo is the default search backend).
 
 ---
 
@@ -176,7 +187,7 @@ You: What is my favorite color?
 You: Schedule a task to say "Ping from scheduler!" every 2 minutes
 ```
 
-**Expected**: "Task #N scheduled. Next run: ..."
+**Expected**: The bot confirms the task (tool result: "Task #N scheduled (tz: ...). Next run: ...").
 
 Wait 2 minutes.
 
@@ -192,7 +203,7 @@ You: List my scheduled tasks
 You: Cancel task #N
 ```
 
-**Expected**: "Task #N cancelled."
+**Expected**: The bot confirms the cancellation (tool result: "Task #N cancelled.").
 
 ---
 
@@ -242,7 +253,7 @@ Add current chat to `control_chat_ids`, restart bot, then retry cross-chat opera
 You: Write a 5000-character essay about the history of computing
 ```
 
-**Expected**: Response arrives in multiple chat messages (split at ~4096 char boundaries).
+**Expected**: Response arrives in multiple chat messages, split at newline boundaries (limit 4096 characters on Telegram, 2000 on Discord, 4000 on Slack).
 
 ---
 
@@ -295,7 +306,7 @@ curl -N "http://127.0.0.1:10961/api/v1/runs/<RUN_ID>/events" \
   -H "Authorization: Bearer $MICROCLAW_API_KEY"
 ```
 
-**Expected**: You see `status`, optional `tool_*`, optional `delta`, and final `done` events.
+**Expected**: You see `status`, optional `tool_start` / `tool_result`, optional `delta`, and final `done` events. `$MICROCLAW_API_KEY` here stands for an operator API key you created.
 
 ---
 
@@ -322,7 +333,7 @@ subagents:
 
 ---
 
-### Test 21: Mission Control WebSocket bridge
+### Test 21: WebSocket operator bridge
 
 1. Create or reuse an operator API key with `operator.read` + `operator.write`
 2. Connect to `ws://127.0.0.1:10961/`
@@ -353,15 +364,17 @@ subagents:
 
 1. Send `Remember that the staging Redis endpoint is redis://127.0.0.1:6380`
 2. Ask `What is the staging Redis endpoint?`
-3. Open the Web UI usage or memory observability panels
+3. Open the Web UI System page (Memory section), or send `/memory`
 
-**Expected**: The answer is recalled from memory, and memory observability surfaces show recent memory activity.
+**Expected**: The answer is recalled from memory, and the memory appears in the list.
 
 ---
 
 ## Database Verification
 
-After running tests, verify data was stored correctly:
+After running tests, verify data was stored correctly (default data
+directory `~/.microclaw`; the database is `<data_dir>/runtime/microclaw.db`,
+schema v50):
 
 ```sh
 sqlite3 ~/.microclaw/runtime/microclaw.db "SELECT COUNT(*) FROM messages;"

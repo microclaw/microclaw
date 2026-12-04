@@ -16,7 +16,7 @@ capacity.
 `LocalWorker` executes against an in-process Runtime. It reports active and
 queued work, labels, capacity, health, and draining state. During shutdown:
 
-1. mark the Worker as draining;
+1. mark the Worker as draining with `begin_drain()`;
 2. stop submitting new runs;
 3. call `wait_for_idle()`;
 4. stop the process after active work reaches a terminal state.
@@ -56,11 +56,12 @@ let run = worker.submit(AgentProfile::new("assistant"), RunRequest::new("hello")
 
 `WebSocketWorkerTransport` connects an SDK client to an authenticated
 `WorkerHost`. Both sides exchange versioned `WorkerCommand` and `WorkerFrame`
-messages. Validate `WORKER_PROTOCOL_VERSION` during connection setup and reject
-incompatible peers explicitly.
+messages. Every message carries `WORKER_PROTOCOL_VERSION`; both sides check it
+and answer a message from an incompatible peer with an error.
 
-Configure bounded reconnect behavior when the default three attempts and
-incremental 250 ms backoff do not fit the host:
+Configure bounded reconnect behavior when the default (three attempts, waiting
+250 ms before the first, 500 ms before the second, 750 ms before the third)
+does not fit the host:
 
 ```rust
 use std::time::Duration;
@@ -87,7 +88,8 @@ the missing event range was delivered.
 ## Deployment checklist
 
 - authenticate every Worker connection;
-- use TLS at the deployment edge;
+- use TLS at the deployment edge: `WorkerHost` serves plain WebSocket, and the
+  client transport accepts `wss://` URLs;
 - set capacity based on model and tool workload, not socket count;
 - propagate cancellation and approval decisions;
 - monitor health, queue depth, reconnects, and expired replay requests;

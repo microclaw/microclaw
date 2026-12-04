@@ -51,12 +51,16 @@ start with the list of keys and their fixes.
 
 ### Database migration {#database-migration}
 
-`[database-migration] Database schema v44 -> v45`
+`[database-migration] Database schema v44 -> v50`
 
-0.31.0 wrote schema v44. 1.0 adds v45 (scheduled-task kinds, a state for
-every run, delivery status, token counts, failure-notice counters). The
-migration runs in `upgrade --migrate` or at the first start, always after an
-automatic backup. Nothing to do by hand.
+0.31.0 wrote schema v44. 1.0 added v45 (scheduled-task kinds, a state for
+every run, delivery status, token counts, failure-notice counters); later
+releases added v46 (usage and audit, 1.1), v47 (memory owners, 1.1), v48
+(dreams, agenda, proactive logs, 1.2), v49 (alerts, memory store, linked
+identities, pending approvals, 1.4) and v50 (agent workspaces, 1.6). The
+current release writes v50; the finding names the version your database is
+at. The migration runs in `upgrade --migrate` or at the first start, always
+after an automatic backup. Nothing to do by hand.
 
 ### Data directory older than 0.31 {#below-baseline}
 
@@ -94,10 +98,10 @@ fails with a message naming the key and its replacement.
 | `channels.web.auth_token` | removed | Comments the line out (same as above). |
 | `interjection` (removed in 1.3) | `proactive.group_interjection` | Nothing: loading fails until you delete the section. Set `proactive.enabled: true` and `proactive.group_interjection: true` for the same behaviour behind a motive check and a cost cap. |
 | `idle_checkin` (removed in 1.3) | `proactive.idle_checkin_hours` | Nothing: loading fails until you delete the section. Set `proactive.enabled: true` and `proactive.idle_checkin_hours: <hours>`. |
-| `subagents.run_timeout_secs` (removed in 1.4) | `subagents.stall_timeout_secs` | Nothing: loading fails until you delete the key. A sub-agent now runs until it is done; it is stopped only when it makes no progress for `stall_timeout_secs` (default 600). |
-| `subagents.max_tokens_per_run` (removed in 1.4) | `token_budget` on `sessions_spawn`, `budgets.*` | Nothing: loading fails until you delete the key. Sub-agents have no token cap; watchdog alerts (`alerts.*`) report fast spending, and `budgets.*` stays an optional hard limit. |
-| `subagents.max_children_per_run` (removed in 1.4) | `subagents.max_concurrent` | Nothing: loading fails until you delete the key. Concurrency is bounded by `max_concurrent` / `max_active_per_chat`. |
-| `subagents.orchestrate_max_workers` (removed in 1.4) | `subagents.max_active_per_chat` | Nothing: loading fails until you delete the key. `subagents_orchestrate` runs up to `max_active_per_chat` workers. |
+| `subagents.run_timeout_secs` (removed in 1.4) | `subagents.stall_timeout_secs` | Comments the line out (until then loading fails). A sub-agent now runs until it is done; it is stopped only when it makes no progress for `stall_timeout_secs` (default 600; an alert first, cancelled after twice that). |
+| `subagents.max_tokens_per_run` (removed in 1.4) | `token_budget` on `sessions_spawn`, `budgets.*` | Comments the line out. Sub-agents have no token cap; watchdog alerts (`alerts.*`) report fast spending, and `budgets.*` stays an optional hard limit. |
+| `subagents.max_children_per_run` (removed in 1.4) | `subagents.max_concurrent` | Comments the line out. Concurrency is bounded by `max_concurrent` / `max_active_per_chat`. |
+| `subagents.orchestrate_max_workers` (removed in 1.4) | `subagents.max_active_per_chat` | Comments the line out. `subagents_orchestrate` runs up to `max_active_per_chat` workers. |
 | `channels.<name>.model: <provider preset alias>` (also under `accounts.<id>`) | `channels.<name>.provider_preset: <alias>` | Rewrites the key. 0.31 guessed this at load time; 1.0 reads `model` as a model name only. |
 
 In-code migrations older than 0.31 that are gone with them:
@@ -110,7 +114,7 @@ In-code migrations older than 0.31 that are gone with them:
 The 0.31 flat channel keys moved into their sections. A file **without**
 `version` (a 0.31 file) still loads them, so an unmigrated install keeps
 running; a `version: 1` file that has one is refused with the replacement
-named. `--migrate` moves them, and the setup wizard, the Web console and
+named. `--migrate` moves them, and `microclaw setup`, the Web console and
 `PUT /api/v1/config` read and write only the nested form (the API answers
 `400` for a flat field and names the nested one):
 
@@ -138,12 +142,12 @@ telegram_bot_token: "123:abc"
 bot_username: "my_bot"
 allowed_groups: [-1001234567890]
 llm_providers:
-  fast: { provider: openai, model: gpt-4o-mini }
+  fast: { provider: openai, default_model: gpt-4o-mini }
 
 # 1.0 (after `microclaw upgrade --migrate`)
 version: 1
 provider_presets:
-  fast: { provider: openai, model: gpt-4o-mini }
+  fast: { provider: openai, default_model: gpt-4o-mini }
 channels:
   telegram:
     enabled: true
@@ -176,7 +180,7 @@ channel itself.
 `[config-version] Config has no version (0.31-style file)`
 
 1.0 configs carry `version: 1` at the top. A file without it still loads
-(with the same key checks). `--migrate` adds the line; the setup wizard and
+(with the same key checks). `--migrate` adds the line; `microclaw setup` and
 the example file write it. A `version` this binary does not know is refused.
 
 ### Removed channels {#removed-channels}
@@ -294,8 +298,13 @@ once at `http://127.0.0.1:10961`. From 1.0 it is accepted **only from the
 machine itself**:
 
 - the TCP peer must be a loopback address, **and**
-- the request must carry none of `X-Forwarded-For`, `Forwarded`, `X-Real-IP`
-  (a reverse proxy on the same host looks like loopback otherwise).
+- the request must carry no proxy forwarding header (`X-Forwarded-For`,
+  `Forwarded`, `X-Real-IP`, `X-Forwarded-Host`, `Via`, `CF-Connecting-IP` and
+  the like; a reverse proxy on the same host looks like loopback
+  otherwise), **and**
+- a `Host` or `Origin` header, when present, must name a loopback host
+  (`localhost`, `127.0.0.1`, `[::1]`), so a page on another site cannot use
+  it through the browser.
 
 Any other login while the default password is in effect is refused with
 `403` and `"error": "default_password_local_only"`. A password you set
@@ -307,7 +316,7 @@ NAS, VPS), informational otherwise. Set a password in one of three ways:
 | Way | When |
 |---|---|
 | `microclaw web password <new>` (or `microclaw web password-generate`) | On the server. Min 8 characters; revokes Web sessions. |
-| `microclaw setup` → "Web operator password" | While (re)configuring. |
+| `microclaw setup` → Storage section, "Web console password" (or `microclaw setup --yes --web-password-env <VAR>`) | While (re)configuring. |
 | `MICROCLAW_WEB_PASSWORD=<new>` in the environment | Containers. Read at startup and stored only while no password of your own is stored (none, or still the default); it never overrides a password set later. |
 
 At startup one log line says which case applies; with a non-loopback

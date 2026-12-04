@@ -34,7 +34,7 @@ not a second or simplified agent loop.
 | `minimal` | The protocol types only: requests, results, events, controls, and Worker wire frames. No async runtime. | A client or service that exchanges MicroClaw run data |
 | `runtime` | `Runtime`, `RunExecutor`, Agent and Run handles, `LocalWorker`, `RemoteWorker`: MicroClaw's run lifecycle around an executor you write. Needs Tokio; does not compile the Agent Engine. | An application that owns execution but wants MicroClaw's orchestration semantics |
 | `standard` (default) | The Agent Engine: `MicroClaw::builder()`, providers, built-in and custom tools, sessions, Skills, MCP, approvals, checkpoints, the OS shell sandbox | A product embedding a complete agent |
-| `full` | `standard` plus `remote-worker` (WebSocket Worker client and host), `document-tools` (PDF rendering), `otel` (OTLP export), and `acp` (sub-agents that run an external ACP agent) | A host that needs every optional subsystem |
+| `full` | `standard` plus `remote-worker` (WebSocket Worker client and host), `document-tools` (PDF rendering), `otel` (OTLP export), `acp` (sub-agents that run an external ACP agent), `sqlite-vec` (vector search for memory), and `memory-postgres` (long-term memory in Postgres) | A host that needs every optional subsystem |
 
 For a first integration, use the default (`standard`). `RunExecutor` and
 `Runtime` are not part of `minimal`; they need `runtime` or above.
@@ -46,7 +46,7 @@ preset.
 - `MicroClaw` and `MicroClawBuilder` configure a runtime in code: provider,
   storage, working directory, tools, approvals, sandbox, limits.
 - `Tool` registers your own functions as tools; `ToolGate` filters every tool
-  call.
+  call; `Budget` sets token and cost limits.
 - `AgentBuilder` and `Agent` describe reusable agents with a prompt, Skills,
   and tool access.
 - `RunHandle` streams ordered `RuntimeEventEnvelope` values and resolves to one
@@ -91,7 +91,8 @@ MicroClaw Server and are exempt):
 The repository contains
 [compiling examples](https://github.com/microclaw/microclaw/tree/main/crates/microclaw/examples)
 (custom tool, event streaming, approvals, cancellation, workspace and sandbox,
-an axum web service, sessions, checkpoints) and a standalone downstream-consumer
+an axum web service, sessions, checkpoints, the
+[refund desk](./sdk-governed-agent)) and a standalone downstream-consumer
 fixture used by CI.
 
 ## Migrating from `microclaw-sdk` 0.31
@@ -117,7 +118,7 @@ item of the 0.31 `microclaw-sdk` API.
 | 0.31 | 1.0 |
 |---|---|
 | `standard`: `Runtime` + `RunExecutor` (compiled the whole engine anyway) | `runtime` for that; `standard` is now the Agent Engine |
-| `full`: the configured Agent Engine | `standard` (default). `full` adds `remote-worker`, `document-tools`, `otel`, `acp` |
+| `full`: the configured Agent Engine | `standard` (default). `full` adds the optional features (`remote-worker`, `document-tools`, `otel`, `acp`, …) |
 | `remote-worker` implied `standard` | `remote-worker` implies only `runtime` |
 | OpenTelemetry, ACP sub-agents and PDF rendering always compiled | opt in with `otel`, `acp`, `document-tools` (or `full`) |
 

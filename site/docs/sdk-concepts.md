@@ -13,7 +13,7 @@ This keeps identity and policy stable while allowing many independent runs.
 
 ```text
 MicroClaw runtime
-  └─ AgentProfile / AgentHandle
+  └─ Agent (an AgentProfile)
        └─ RunRequest
             ├─ ordered RuntimeEventEnvelope stream
             ├─ RunController commands
@@ -99,8 +99,9 @@ Approval requests and their answers are described in
 Builder, Agent and session methods return `microclaw::Error`, a
 `#[non_exhaustive]` enum with one variant per kind of failure:
 `Configuration`, `Provider { status, retryable, .. }`, `Tool`,
-`SandboxUnavailable`, `Storage`, `Cancelled`, `Timeout`, `ApprovalDenied`,
-`InvalidRequest`, `SkillUnavailable`, `Unavailable`, and `Internal`.
+`SandboxUnavailable`, `Storage`, `Cancelled`, `Timeout`, `BudgetExceeded`,
+`ApprovalDenied`, `InvalidRequest`, `SkillUnavailable`, `Unavailable`, and
+`Internal`.
 `Error::kind()` gives a coarse `ErrorKind`, `is_retryable()` says whether
 trying again can help, and `source()` exposes the underlying cause.
 

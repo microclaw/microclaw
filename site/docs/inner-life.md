@@ -48,7 +48,7 @@ The model only proposes. Fixed guardrails check the plan before anything is writ
 - a close must repeat the loop's text (a mixed-up id is rejected) and is dropped when its reason says the loop stays open; ids written as strings and text after the plan are tolerated;
 - the run is skipped when the estimated prompt exceeds `max_input_tokens` or a [budget](./usage-and-budgets.md) is used up, and its tokens count toward the budgets.
 
-An accepted plan is applied in one transaction. Touched memories carry `origin_detail = dream:<run>`, and a snapshot of what the dream read is kept with the run. `/dream undo <run>` (or `POST /api/v1/memory/dreams/:id/undo`) reverses it; a memory edited since keeps the newer edit.
+An accepted plan is applied in one transaction. Touched memories carry `origin_detail = dream:<run>`, and a snapshot of what the dream read is kept with the run. `/dream undo <run>` (or `POST /api/v1/memory/dreams/:id/undo`) reverses it; a memory edited since keeps the newer edit. `/dream` shows the chat's switch, `/dream on|off` sets it and `/dream now` runs a dream at once; where the channel has an operator list, only operators switch, run and undo.
 
 ```yaml
 dreaming:
@@ -73,7 +73,7 @@ Each chat has an agenda of things the bot means to do:
 - **intents** the bot added with the `agenda` tool ("ask how the launch went", due Friday 09:00);
 - **watches**: "when *release* comes up, remind them of the checklist".
 
-People see and edit it: `/agenda`, `/agenda done <id>`, `/agenda drop <id>`, the Web System page, `GET/PATCH /api/v1/agenda`. Where the channel has an operator list, only operators close items from chat.
+People see and edit it: `/agenda` (`/agenda all` includes closed items), `/agenda done <id>`, `/agenda drop <id>`, the Web System page, `GET/PATCH /api/v1/agenda`. Where the channel has an operator list, only operators close items from chat.
 
 A reminder the user asked for at a set time is a scheduled task, not an agenda item: the `agenda` tool refuses an intent due within 15 minutes of an active scheduled task in the same chat, so nobody is pinged twice.
 
@@ -91,7 +91,7 @@ With `proactive.enabled` and `/proactive on` in a chat (or `all_chats`), the bot
 
 Silence is the default. Each trigger first runs a **motive check**: a small model call (`evaluator_model`, else `aux_models.reflector`) with the chat's local time, the trigger and the last dozen messages (each with its age, so an earlier "tomorrow" reads as today), answering whether a message would be clearly welcome and how strongly (0–1). Only a motive at or above the threshold leads to a full agent turn, which may still decide to say nothing. That turn is offered only `agenda`, `read_memory`, `structured_memory_search` and `list_scheduled_tasks`, which keeps it at a third to a half of a normal turn's tokens. The threshold starts at `threshold` (0.7), drops a little for an extraverted SOUL persona and rises when the bot's own mood is low.
 
-Cost is capped per chat per day (`daily_token_cap_per_chat`, motive checks and turns together) on top of the normal budgets. Unprompted messages are at least `min_interval_mins` apart (due agenda items and watches are exempt: someone asked for them), never in `quiet_hours`, and never in chats that did not opt in.
+Cost is capped per chat per day (`daily_token_cap_per_chat`, motive checks and turns together) on top of the normal budgets. Unprompted messages are at least `min_interval_mins` apart (due agenda items and watches are exempt: someone asked for them), never in `quiet_hours` (when set), and never in chats that did not opt in.
 
 Every decision is logged, including why the bot stayed quiet: `/proactive log`, the Web System page, `GET /api/v1/proactive/logs`.
 
@@ -102,7 +102,7 @@ proactive:
   threshold: 0.7
   daily_token_cap_per_chat: 60000
   min_interval_mins: 60
-  quiet_hours: "22:00-08:00"
+  # quiet_hours: "22:00-08:00"   # not set by default; the chat's local time
   group_interjection: false
   idle_checkin_hours: 0
   # evaluator_model: ...

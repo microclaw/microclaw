@@ -77,7 +77,8 @@ made to the old store after the copy are not included.
 
 Memories are never deleted automatically: expired memories (TTL) and
 capacity overflow are archived, not deleted. Only an explicit delete
-(`/memory forget`, the console, the API, deleting a chat) removes rows.
+(`/memory forget`, `/reset memory`, the console, the API, deleting a chat)
+removes rows.
 
 ## Memory documents (AGENTS.md)
 
@@ -102,7 +103,8 @@ memory store under a scope:
 Older versions kept these documents as files under `DATA_DIR/runtime/groups/`
 (`AGENTS.md`, `{channel}/AGENTS.md`, `{channel}/{chat_id}/AGENTS.md`). A file
 that is still there is imported into the store the first time it is read and
-renamed to `AGENTS.md.imported`. `/reset memory` clears the chat's document.
+renamed to `AGENTS.md.imported`. `/reset memory` deletes the chat's document
+and the chat's structured memories.
 
 ## Chat identity mapping
 
@@ -145,6 +147,7 @@ As sessions grow longer, the model tends to deprioritize voluntary `write_memory
 | `PROFILE` | User attributes and preferences |
 | `KNOWLEDGE` | Facts and areas of expertise |
 | `EVENT` | Significant things that happened |
+| `RAPPORT` | Running jokes and nicknames the chat shares (see [Persona](./persona.md)) |
 
 ## Layered Structured-Memory Injection
 
@@ -161,7 +164,9 @@ This keeps identity and durable facts stable while preserving room for query-spe
 
 ```
 <structured_memories>
+# Identity
 [PROFILE] [chat] User is a Rust developer based in Tokyo
+# Essential
 [KNOWLEDGE] [chat] User prefers functional programming style
 </structured_memories>
 ```
@@ -177,7 +182,7 @@ memory_l1_essential_pct: 30     # L1 essential share of budget
 memory_max_entries_per_chat: 200
 memory_max_global_entries: 500
 kg_max_triples_per_chat: 1000
-skill_review_min_tool_calls: 0  # >0 enables post-reflector autonomous skill review
+skill_review_min_tool_calls: 5  # review a turn for a reusable skill once it used this many tool calls; 0 turns it off
 
 # optional semantic memory runtime config (vector search: sqlite-vec or pgvector)
 # embedding_provider: "openai"  # openai | ollama
@@ -330,8 +335,7 @@ MicroClaw records memory operations for diagnostics:
 
 You can inspect these from:
 
-- `/usage` output (text summary)
-- Web UI → **System** → **Usage** card (memory pool counts and the same text summary)
+- `/usage detail` output (text summary for the chat and globally)
 - `GET /api/v1/memory/observability` (time series)
 
 The API series cover:

@@ -12,8 +12,9 @@ project than MicroClaw. This page compares the two for one use only: putting
 an agent inside a Rust program you own. It does not compare them as chat bots
 or assistants.
 
-Facts are as of 2026-12-02: MicroClaw 1.3.0 and ZeroClaw 0.9.0 (released
-2026-11-12, repository at commit `cdb3e93e`). ZeroClaw moves fast. If
+The ZeroClaw facts are as of 2026-12-02: ZeroClaw 0.9.0 (released
+2026-11-12, repository at commit `cdb3e93e`). The MicroClaw column was written
+for 1.3.0 and checked again against 1.8.1. ZeroClaw moves fast. If
 something here is out of date, please
 [open an issue](https://github.com/microclaw/microclaw/issues).
 

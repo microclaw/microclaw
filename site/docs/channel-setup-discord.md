@@ -14,10 +14,19 @@ title: Channel Setup - Discord
 1. Create a Discord application.
 2. Add a Bot under **Bot**.
 3. Copy bot token (**Reset Token** if needed).
-4. In **OAuth2 -> URL Generator**, select scopes `bot` and `applications.commands`.
-5. Grant minimum permissions: `View Channels`, `Send Messages`, `Read Message History`.
+4. In **OAuth2 -> URL Generator**, select the scope `bot`. MicroClaw registers no Discord application commands, so `applications.commands` is not needed.
+5. Grant minimum permissions: `View Channels`, `Send Messages`, `Read Message History`, plus `Attach Files` if the bot should send files.
 6. Open generated URL and invite bot to your target server.
 7. Enable **Message Content Intent** under **Bot -> Privileged Gateway Intents**.
+
+`microclaw setup` checks the token with Discord and shows the bot's name. It also warns when Message Content Intent is off, prints an invite link when the bot is in no server yet, and looks up the owner's user id you type so a mistyped id is caught.
+
+## Using the bot in Discord
+
+- **Direct message:** write to the bot; it answers every message.
+- **Server channel:** mention the bot (`@YourBot hello`). Messages that do not mention it are stored for context and not answered, unless the account sets `no_mention: true`.
+- **Commands:** MicroClaw commands are plain messages, not Discord application commands. In a DM send `/skills`; in a server channel mention the bot first (`@YourBot /skills`).
+- **Approval prompts** come with three buttons (message components): approve once, always for this chat, deny.
 
 ## Account-based Setup
 
@@ -35,14 +44,17 @@ channels:
         bot_token: "DISCORD_TOKEN_OPS"
         # Optional: reply without mention in guild channels
         no_mention: true
-        # Optional per-account channel allowlist
+        # Optional per-account channel allowlist. Messages in any other
+        # channel are ignored, direct messages included (a DM has its own
+        # channel id).
         # allowed_channels: [123456789012345678]
 ```
 
 Notes:
 
 - Each token maps to one Discord bot application.
-- If `MESSAGE_CONTENT` is disabled, guild message handling will be limited.
+- With Message Content Intent off, Discord refuses the connection (`4014`). MicroClaw logs a warning and connects again without the intent; server messages can then arrive with empty text and are skipped. Turn the intent on.
+- A Discord thread has its own channel id, so it is a separate chat with its own session.
 
 ## Verify
 
@@ -52,5 +64,5 @@ Notes:
 
 ## Quick Troubleshooting
 
-- Online but silent: verify bot permissions and mention behavior.
-- `4014 Disallowed intent(s)`: enable Message Content Intent and restart.
+- Online but silent: verify bot permissions, that you mentioned the bot, and `allowed_channels` if set.
+- `4014 Disallowed intent(s)` or "message content is empty" in the log: enable Message Content Intent and restart.

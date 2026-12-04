@@ -369,7 +369,7 @@ channels:
   # Inbound:  POST /api/v1/channels/webhook/<account>/messages  (Bearer token)
   # Outbound: POST to outbound_url, or run outbound_command.
   # Needs channels.web (the route is served by the web server).
-  # Protocol: https://microclaw.ai/docs/channel-setup-webhook
+  # Protocol: https://microclaw.org/docs/channel-setup-webhook
   # webhook:
   #   accounts:
   #     dingtalk:
@@ -385,8 +385,8 @@ channels:
   #       outbound_command: ["/usr/local/bin/send-signal"]
   #
   # Removed in 1.0.0: dingtalk, qq, whatsapp, signal, nostr, email, imessage;
-  # removed in 1.1.1: weixin, irc. A section with one of those names fails at
-  # load; move it to channels.webhook.accounts.<name> (`microclaw upgrade
+  # removed in 1.1.1: weixin, irc; removed in 1.8.0: feishu. A section with
+  # one of those names fails at load; move it to channels.webhook.accounts.<name> (`microclaw upgrade
   # --dry-run` prints the block for your settings).
 
 # Agent-to-agent HTTP integration (optional)
@@ -418,9 +418,6 @@ channels:
 web_host: "127.0.0.1"
 # Port for local web UI
 web_port: 10961
-# Optional bearer token for Web API/UI.
-# If set, requests must send Authorization: Bearer <token>
-# web_auth_token: ""
 # Max in-flight requests per session
 web_max_inflight_per_session: 2
 # Max requests allowed per session in rate window

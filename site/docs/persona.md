@@ -16,7 +16,7 @@ None of this adds model calls. It only shapes wording: tools, approvals and risk
 
 ## SOUL.md frontmatter
 
-Put an optional YAML block at the top of `SOUL.md` (global or per-chat). The numbers steer the runtime and are never shown to the model as numbers. Everything is optional; missing values use the defaults shown.
+Put an optional YAML block at the top of `SOUL.md` (global or per-chat). The numbers steer the runtime and are never shown to the model as numbers. Everything is optional; the comments give the default of each value.
 
 ```markdown
 ---
@@ -33,7 +33,7 @@ persona:
   verbal_tics: ["on it"]  # phrases that are "its own", used now and then
   avoid_phrases: ["Great question"]
   emoji: 0.15             # tendency to use emoji (default 0.1)
-  baseline_affect: { pleasure: 0.3, arousal: 0.0, dominance: 0.3 }   # -1.0–1.0
+  baseline_affect: { pleasure: 0.3, arousal: 0.0, dominance: 0.3 }   # -1.0–1.0 (default 0.2 / 0.0 / 0.2)
 ---
 # Soul
 ...

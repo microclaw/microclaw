@@ -10,12 +10,16 @@ Yes. Review the security model and run it on a locked-down host for production d
 
 ## Does it support images, voice, or files?
 
-Telegram supports text + images + document uploads. Voice messages are transcribed when `openai_api_key` is configured.  
-For tool-driven outbound attachments, `send_message` supports Telegram / Discord / Slack via `attachment_path` (+ optional `caption`).
+Telegram accepts text, images and document uploads. Voice messages on Telegram, Discord and Slack are transcribed when `openai_api_key` is set (`voice_provider: "openai"`, the default) or when `voice_provider: "local"` has a `voice_transcription_command`.  
+For tool-driven outbound attachments, `send_message` supports Telegram / Discord / Slack via `attachment_path` (+ optional `caption`). On Slack the bot token needs the `files:write` scope.
 
 ## Can I restrict who can run commands?
 
-Yes. Configure `control_chat_ids` in `microclaw.config.yaml`:
+Yes, in two ways in `microclaw.config.yaml`:
+
+`operators` (or `channels.<name>.operators`) lists the sender ids who own the bot on a channel. On a channel with a list, only operators can trigger shell commands, file writes and other high-risk tools; everyone else gets a short refusal. A channel without a list is open to everyone who can message the bot, and `microclaw doctor` warns about it. `microclaw setup` asks for the owner.
+
+`control_chat_ids` decides which chats may act across chats:
 
 - non-control chats can only operate on their own `chat_id`
 - control chats can perform cross-chat actions
@@ -23,7 +27,9 @@ Yes. Configure `control_chat_ids` in `microclaw.config.yaml`:
 
 ## How does memory work?
 
-Memory is stored in `AGENTS.md` files under `~/.microclaw/runtime/groups/` by default (or under your configured `data_dir`) and injected into the system prompt for every request. There are three scopes: global (`groups/AGENTS.md`), bot/account (`groups/{channel}/AGENTS.md`), and chat (`groups/{channel}/{chat_id}/AGENTS.md`).
+There are two layers. `AGENTS.md` documents hold notes in three scopes: global, bot/account (per channel) and chat; they are injected into the system prompt for every request. Structured memories are single facts that a background reflector extracts from conversations and that are recalled when relevant.
+
+Since 1.4 both live in the memory store: the local SQLite database by default, or Postgres with `memory.backend: postgres`. `AGENTS.md` files from older versions under `<data_dir>/runtime/groups/` are imported once and renamed to `.imported`. See [Memory](./memory).
 
 ## How do scheduled tasks work?
 
@@ -31,9 +37,13 @@ The scheduler polls every 60 seconds for due tasks, runs the same agent loop as 
 
 ## Can I add custom tools?
 
-Yes. Implement the `Tool` trait (`microclaw::engine::tool_runtime::runtime::Tool`) under `crates/microclaw/src/engine/tools/`, register it in `ToolRegistry::new()`, and it becomes available to the LLM automatically.
+Yes, in three ways:
+
+- Without code: connect an MCP server, or add a skill.
+- In a Rust application that embeds the `microclaw` crate: build a tool with `microclaw::Tool::builder(...)` and register it with `MicroClawBuilder::tool`. See [SDK tools](./sdk-tools).
+- In the Server itself: implement the engine's `Tool` trait in a new file under `crates/microclaw/src/engine/tools/`, add the module to `tools/mod.rs`, and register it in `ToolRegistry::new()`.
 
 ## What model is used by default?
 
-`model` defaults to a provider-specific value (`claude-sonnet-4-5-20250929` for `anthropic`, `gpt-5.2` for `openai`, `gpt-5.3-codex` for `openai-codex`, `llama3.2` for `ollama`).  
-You can override it in `microclaw.config.yaml`.
+With `model` empty, the config falls back to a provider-specific value: `claude-sonnet-4-5-20250929` for `anthropic`, `gpt-5.3-codex` for `openai-codex`, `llama3.2` for `ollama`, and `gpt-5.2` for every other provider.  
+`microclaw setup` writes the model you pick; set `model` in `microclaw.config.yaml` to change it.

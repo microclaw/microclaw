@@ -24,10 +24,12 @@ const config = {
   // https://microclaw.org/docs/upgrade-1.0#default-password, so the anchors must not
   // depend on the wording of a heading.
   markdown: {
+    mermaid: true,
     mdx1Compat: {
       headingIds: true,
     },
   },
+  themes: ['@docusaurus/theme-mermaid'],
 
   url: 'https://microclaw.org',
   baseUrl: '/',

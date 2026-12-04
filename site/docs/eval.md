@@ -4,7 +4,7 @@ title: Replay Evaluation
 sidebar_position: 42
 ---
 
-`microclaw eval` has replay suites that run realistic conversations through a fresh MicroClaw Server and score the result with machine-checked expectations. Each release attaches their score tables next to the [provider matrix](./provider-matrix).
+`microclaw eval` has replay suites that run realistic conversations through a fresh MicroClaw Server and score the result with machine-checked expectations. The live runs recorded for releases are at the end of this page.
 
 - `microclaw eval replay`: everyday behaviour. It covers memory recall across sessions, scheduling from chat, group-chat etiquette, a multi-step tool chain, the approval flow, the persona style line, the safety rules and two long mixed conversations.
 - `microclaw eval compaction`: whether a compaction keeps the facts that matter.
@@ -14,7 +14,7 @@ sidebar_position: 42
 - `microclaw eval subagent`: whether a background sub-agent gets through a task that needs many steps (1.5.0).
 - The `Live Eval` workflow (`.github/workflows/eval-live.yml`) runs them against DeepSeek when started by hand and keeps the reports and transcripts as artifacts. It has no schedule, because a full run spends model tokens.
 
-Both suites report the tokens and the estimated cost of every case. This lets a release show what a change costs or saves on the same tasks.
+Every suite reports the tokens and the estimated cost of every case. This lets a release show what a change costs or saves on the same tasks.
 
 The older `microclaw eval <file|dir>` checks recorded session trajectories without calling a model and works as before.
 
@@ -39,7 +39,7 @@ MICROCLAW_EVAL_TRANSCRIPTS=./transcripts microclaw eval replay   # also write fu
 
 `MICROCLAW_EVAL_TRANSCRIPTS` writes one Markdown transcript per case (what the user said, what the bot sent, and for the proactive suite each decision with its reason), for people reviewing a live run.
 
-`--row` picks a row of the provider matrix (`deepseek-chat` by default). Each row has its own key variable, the same one `microclaw canary providers` reads. `--offline` replaces the model with a deterministic scripted one. `cargo test` runs both suites this way, which checks the harness, the inbound pipeline and the expectations, though not the quality of a model. The exit code is 0 only when every case passed.
+`--row` picks a row of the provider matrix (`deepseek-chat` by default). Each row has its own key variable, the same one `microclaw canary providers` reads. `--offline` replaces the model with a deterministic scripted one. `cargo test` runs the suites this way, which checks the harness, the inbound pipeline and the expectations, though not the quality of a model. The exit code is 0 only when every case passed.
 
 ## The replay suite
 

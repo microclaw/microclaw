@@ -26,35 +26,24 @@ production deployments; `main` is the active development branch.
 
 - One shared agent loop across Server channels, Web, protocols, and embedded applications
 - Humanlike chat surface: short-first / multi-bubble replies, mood-adaptive tone, group etiquette
-- Bounded, observable **Subagents** with named tasks, cancellation, native or ACP workers, and colleague-style progress reports
-- Long-lived memory backed by `AGENTS.md` files plus structured SQLite memory, with graph-augmented recall over a temporal knowledge graph
+- Observable background **Subagents** with named tasks, cancellation, native or ACP workers, and colleague-style progress reports; limited by concurrency and depth, watched by a stall watchdog
+- Long-lived memory: `AGENTS.md` documents plus structured memory in one store (SQLite by default, Postgres optional), with graph-augmented recall over a temporal knowledge graph
 - Built-in scheduler for cron and one-time tasks
-- Multi-chat permission model (`control_chat_ids`) for cross-chat tool authorization
+- Permission model: per-channel `operators` for high-risk tools, `control_chat_ids` for cross-chat tool authorization
 - Skills, MCP tool federation, and a local web operator API
 - Config self-check and observability surfaces for operational drift
 - Customizable personality via `SOUL.md` files (global + per-chat)
 
 ## How it works
 
-```
-chat message
-    |
-    v
- Store in SQLite --> Load chat history + memory
-                         |
-                         v
-                   LLM API (with tools)
-                         |
-                    stop_reason?
-                   /            \
-              end_turn        tool_use
-                 |               |
-                 v               v
-           Send reply      Execute tool(s)
-                              |
-                              v
-                        Feed results back
-                        to LLM (loop)
+```mermaid
+flowchart TB
+  msg["Chat message<br/>Telegram, Discord, Slack, Web, webhook"] --> store["Store in SQLite"]
+  store --> load["Load chat history and memory"]
+  load --> llm["LLM API (with tools)"]
+  llm -- "end_turn" --> reply["Send reply"]
+  llm -- "tool_use" --> tool["Execute tool(s)"]
+  tool -- "results back to the LLM" --> llm
 ```
 
 MicroClaw enters an agentic loop for every message. LLM can call tools, inspect results, call more tools, and reason through multi-step tasks before responding. The same loop also powers resumed sessions, background subagents, and ACP-connected clients. The loop has no fixed step cap by default (`max_tool_iterations: 0`); the watchdog alerts on runaway loops and token burn, and `/stop` ends a run.
@@ -63,7 +52,7 @@ MicroClaw enters an agentic loop for every message. LLM can call tools, inspect 
 
 - Agentic tool use (bash, file I/O, glob, grep)
 - Humanlike chat: short-first / BLUF replies, multi-bubble sends, zero-cost mood detection (`<conversation_mood>`), group etiquette
-- Bounded Subagents with named tasks (`label`), mid-run `report_progress`, cancellation, native or ACP workers, opt-in standup + fan-in summaries, and specialist-to-specialist `consult_specialist`
+- Background Subagents with named tasks (`label`), mid-run `report_progress`, cancellation, native or ACP workers, opt-in standup + fan-in summaries, and specialist-to-specialist `consult_specialist`
 - 45 factory-ready built-in skills (compute, coding, research, planning, writing, diagrams, documents)
 - Web search, fetch, and browser automation (with default-on SSRF guard against private/loopback/cloud-metadata IPs)
 - Multimedia tools: image generation, vision, text-to-speech, speech-to-text
@@ -83,4 +72,4 @@ MicroClaw enters an agentic loop for every message. LLM can call tools, inspect 
 - Typing indicator that stays active during tool use
 - Local Web operator console with chat, session controls, task history, configuration, governance, usage, skills, and diagnostics
 
-Continue with the Quickstart to get a bot running in minutes.
+Continue with the [Quickstart](./quickstart) to get a bot running in minutes.

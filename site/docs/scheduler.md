@@ -8,8 +8,13 @@ MicroClaw includes a background scheduler that runs every 60 seconds and execute
 
 ## Task types
 
-- Recurring tasks via cron expressions
-- One-time tasks at a specific timestamp
+- Recurring tasks via cron expressions (`schedule_type: cron`)
+- One-time tasks at a specific timestamp (`once`)
+- Tasks that fire at a random moment inside a window after each run (`random`, for example `2h..3d`)
+
+Any task can also carry `max_runs` (retire after that many runs) or `not_after`
+(retire once the next firing would pass that time). A task uses the chat's
+timezone unless `timezone` is given.
 
 ## Cron format
 
@@ -30,7 +35,9 @@ Example: every 5 minutes
 1. Poll `scheduled_tasks` where `status = 'active'` and `next_run <= now`
 2. For each due task, call the agent loop with the stored prompt
 3. Send the response to the original chat
-4. Update `next_run` (cron) or mark as `completed` (one-time)
+4. Update `next_run` (cron, random) or mark as `completed` (one-time, or a task that reached `max_runs` / `not_after`)
+
+Tasks of different chats run side by side; a run that takes longer than 10 minutes is stopped and recorded as failed.
 
 `next_run` is normalized and stored as UTC RFC3339 timestamps for both cron and one-time tasks.
 
@@ -57,6 +64,12 @@ happens when a reply cannot be delivered after all retries, and when the
 server restarted in the middle of a run. If the task's chat cannot be
 reached, the notice goes to `task_failure_fallback_chat_id` (default: the
 first entry of `control_chat_ids`).
+
+Failed runs also go to a dead-letter queue. `list_scheduled_task_dlq` shows
+them and `replay_scheduled_task_dlq` queues them to run again; with
+`dlq_replay_enabled` (default on) failed one-time tasks are replayed
+automatically every `dlq_replay_interval_secs` (300), up to
+`dlq_max_replay_attempts` (3) times.
 
 After downtime an overdue task runs once at startup, not once per missed
 firing; its next run is computed from that moment.

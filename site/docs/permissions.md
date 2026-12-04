@@ -90,7 +90,8 @@ nobody is an operator.
 - background-process control: `bash_input`, `bash_kill`,
 - exec scheduling: `schedule_task` with `kind: exec` (rated like `bash`),
 - `a2a_send` (delegation to peer agents) and `sync_skills`,
-- a sub-agent on the ACP runtime (`sessions_spawn` with `runtime: acp`).
+- a sub-agent on the ACP runtime (`sessions_spawn` with `runtime: acp`),
+- operator actions in the chat: `/sandbox on|off`, the `/agents` actions (`merge`, `tell`, `stop`, `discard`), the **Stop** / **Mute today** buttons on alerts, and answers to an external agent's permission request.
 
 Sensitive paths (`.ssh`, `.aws`, `.env`, credentials) are blocked for every
 sender by the path guard. The refused call does not run; the model gets a
@@ -115,7 +116,7 @@ The same sender follows the work it starts:
 | Web console and `/api/v1` | Authenticated operators; `channels.web` has no operator list. |
 | Restart recovery | A resumed turn on a channel with an operator list runs without high-risk tools (the sender is not known). |
 
-Without any operator list nothing changes, but `microclaw doctor` and the
+Without any operator list everyone who can message the bot may use every tool, but `microclaw doctor` and the
 Web config self-check (`channel_operators_missing`) warn about every enabled
 channel that has none.
 
@@ -150,5 +151,5 @@ response carries `next_before_id` for the next page.
 ## Notes
 
 - This is authorization at tool execution time, using trusted caller context from runtime.
-- It does not sandbox host command/file access by itself. Keep host deployment locked down.
-- To inspect sandbox posture and execution policy state in Web UI, open Settings and run config self-check (Security posture card).
+- It does not sandbox host command/file access by itself. Shell commands run in the OS sandbox by default (`sandbox.mode: auto`, see [Configuration](./configuration#sandbox)); keep the host deployment locked down all the same.
+- To inspect sandbox posture and execution policy state in Web UI, open the **System** page (config check, **Security posture**); the same data is `GET /api/v1/config/self_check`.

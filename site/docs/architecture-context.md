@@ -11,16 +11,29 @@ Context quality determines agent quality. MicroClaw uses layered context managem
 - **Live turn context:** latest user input + immediate tool outputs.
 - **Session history:** persisted conversation blocks (including tool_use/tool_result).
 - **Compacted summary context:** when session grows beyond threshold.
-- **File memory:** `AGENTS.md` global + bot + per-chat memory (written by `write_memory` tool).
-- **Structured memories:** rows extracted from the `memories` table by the background Reflector.
+- **Memory documents:** `AGENTS.md` / `USER.md` text at global, bot, chat and user scope (written by the `write_memory` tool; stored as `memory_documents` rows in the memory store).
+- **Structured memories:** rows in the `memories` table, extracted by the background Reflector or saved on an explicit "remember". In a shared chat a turn sees only chat-wide memories and those owned by the member it answers.
 
 ## Lifecycle
 
-1. Load session from `sessions` table when available.
-2. Append new user messages since `updated_at`.
-3. Inject memory context: file memory (`AGENTS.md`) + structured memories from DB.
-4. If message count exceeds `max_session_messages`, compact older blocks.
-5. Run tool loop, then persist updated session state.
+```mermaid
+flowchart TB
+  sessions[("sessions table")] --> load["Load saved messages"]
+  messages[("messages table")] --> append["Append user messages newer than<br/>the session's updated_at"]
+  load --> append
+  memory[("memory store")] --> prompt["Build the system prompt:<br/>memory documents + recalled memories"]
+  append --> prompt
+  prompt --> compact["Compact if over the token budget<br/>or max_session_messages"]
+  compact --> loop["Tool loop: provider call and tool execution<br/>(may compact again under context pressure or on overflow)"]
+  loop --> save["Save messages (images stripped)"]
+  save --> sessions
+```
+
+1. Load the session from the `sessions` table when one exists (`run_agent_turn` in `crates/microclaw/src/engine/agent_engine.rs`).
+2. Append user messages stored since the session's `updated_at`.
+3. Inject memory context: memory documents (`AGENTS.md`) and structured memories from the memory store.
+4. Compact older messages when the conversation is over the model's token budget, or over `max_session_messages` (default `40`; `0` turns the count trigger off).
+5. Run the tool loop, then persist the updated session.
 
 Structured memory injection is budgeted by `memory_token_budget` (default `1500`, estimated as `content.len()/4 + 10` per memory). When budget is hit, remaining rows are omitted and a summary suffix is appended.
 
@@ -30,7 +43,7 @@ Runs independently of the main chat loop every `reflector_interval_mins` (defaul
 
 Dedup mode:
 
-- semantic mode: `sqlite-vec` feature + runtime embedding config
+- semantic mode: `sqlite-vec` cargo feature (on by default in the Server) + a configured embedding provider
 - fallback mode: Jaccard similarity
 
 See [Memory System](./memory) for details.
@@ -79,17 +92,12 @@ reply goes on without recalled memories (see [Memory](memory.md#memory-store)).
 
 ## Sub-agent inheritance and isolation
 
-Current model:
-
 - Sub-agent runs use a restricted tool registry via `ToolRegistry::new_sub_agent`.
 - Session-native async runs are created with `sessions_spawn` and managed with `subagents_*` tools.
-- Spawn depth is bounded by `subagents.max_spawn_depth` and defaults to `1`, so nested delegation is opt-in and capped.
+- Spawn depth is bounded by `subagents.max_spawn_depth` and defaults to `2`.
 - Child runs do not receive the full side-effect surface from the main agent registry.
 
-Recommended next step:
-
-- Explicit inheritance policy by field (`history`, `memory`, `tool results`, `working_dir`).
-- Context provenance markers in debug output.
+- A child run inherits the parent's `sender_id` and `restricted` flag, so operator-only tools stay refused for non-operators.
 
 ## Debugging context behavior
 

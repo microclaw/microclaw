@@ -41,11 +41,17 @@ the text length limit. It is generated from the declarations in
 Three features follow from those capabilities on every channel:
 
 - **Progress heartbeat**: on channels that can edit a message, opt in with
-  `channels.<name>.progress_updates.enabled: true`.
-- **Approval prompts**: buttons where the channel has them, otherwise a text
-  prompt answered with `1`, `2` or `3`.
+  `channels.<name>.progress_updates.enabled: true`. That covers private
+  chats; add `groups: true` under `progress_updates` for group chats too.
+- **Approval prompts**: the prompt offers three choices: approve once, always
+  for this chat, or deny. They are buttons where the channel has them
+  (Telegram, Discord, Slack, Web); on the webhook channel the prompt is text
+  answered with `1`, `2` or `3`. A typed `1`, `2` or `3` also works on the
+  channels with buttons. When the channel has an `operators` list, only an
+  operator's answer counts.
 - **File-diff messages**: sent as ```` ```diff ```` messages when
-  `file_diffs_in_chat` is on and the channel's `progress_updates` is enabled.
+  `file_diffs_in_chat` is on (the default) and the chat gets the progress
+  heartbeat (`progress_updates` as above).
 
 ## Web UI
 
@@ -64,8 +70,9 @@ Default local address:
 
 Web password notes:
 
-- If no operator password exists, MicroClaw initializes a temporary default password: `helloworld`.
-- After signing in, the UI prompts you to change the default password (you can skip temporarily).
+- If no operator password exists, the temporary default password is `helloworld`. It only works from the same machine (a loopback connection without proxy forwarding headers).
+- To set a password at startup instead, set the `MICROCLAW_WEB_PASSWORD` environment variable; it is used while you have not stored a password of your own.
+- After signing in with the default password, the UI prompts you to change it (you can skip for now).
 - CLI helpers:
   - `microclaw web` (show usage)
   - `microclaw web password <value>`
@@ -74,7 +81,7 @@ Web password notes:
 
 ## Before You Start
 
-1. Prepare `microclaw.config.yaml`.
+1. Prepare `microclaw.config.yaml`. `microclaw setup` writes it for you and checks Telegram, Discord and Slack credentials with the platform while you answer; see [Setup](./setup).
 2. Configure LLM keys (`llm_provider`, `api_key`, `model`).
 3. If channel/bot-specific LLM routing is needed, define reusable `provider_presets` profiles and point `channels.<name>.provider_preset` or `channels.<name>.accounts.<id>.provider_preset` at them.
 4. Restart MicroClaw after channel config changes.

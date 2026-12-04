@@ -1,5 +1,4 @@
 {
-  "defaultProtocolVersion": "2025-11-05",
   "mcpServers": {
     "peekaboo": {
       "transport": "stdio",

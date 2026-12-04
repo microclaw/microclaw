@@ -15,7 +15,7 @@ const en = {
       title: 'Rust SDK',
       audience: 'For Rust product and platform teams',
       description: 'Embed the complete Agent Engine—or only its stable lifecycle contracts—inside your own application.',
-      benefits: ['Agents, Skills, events, and controls', 'Local and authenticated remote Workers', 'No Server, channel, or desktop UI dependency'],
+      benefits: ['Agents, Skills, events, and controls', 'Local and authenticated remote Workers', 'No Server, channel, or UI dependency'],
       commandLabel: 'Add to your Rust project',
       action: 'Start integrating',
     },
@@ -83,7 +83,7 @@ const translations = {
     installLabels: {script: 'Server 安装脚本', brew: 'Server Homebrew', cargo: 'Cargo', powershell: 'PowerShell 脚本'}, installHints: {macScript: '在 macOS 上安装 MicroClaw Server', brew: '通过 Homebrew 安装 MicroClaw Server', source: '使用 Rust 工具链从源码构建 Server', windowsScript: '在 Windows 上安装 MicroClaw Server', linuxScript: '在 Linux 上安装 MicroClaw Server'},
     systemLabels: {macos: 'macOS', windows: 'Windows', linux: 'Linux'},
     paths: {
-      sdk: {badge: '集成开发', title: 'Rust SDK', audience: '适合 Rust 产品与平台团队', description: '把完整 Agent Engine，或仅稳定的执行生命周期契约，嵌入自己的应用。', benefits: ['Agent、Skills、事件与控制', '本地与认证远程 Worker', '不依赖 Server、渠道或桌面 UI'], commandLabel: '加入你的 Rust 项目', action: '开始集成'},
+      sdk: {badge: '集成开发', title: 'Rust SDK', audience: '适合 Rust 产品与平台团队', description: '把完整 Agent Engine，或仅稳定的执行生命周期契约，嵌入自己的应用。', benefits: ['Agent、Skills、事件与控制', '本地与认证远程 Worker', '不依赖 Server、渠道或 UI'], commandLabel: '加入你的 Rust 项目', action: '开始集成'},
       server: {badge: '持续在线', title: 'MicroClaw Server', audience: '适合服务、聊天渠道与自动化', description: '运行持久化智能体服务，承载聊天渠道、Web 与 Agent API、调度和后台任务。', benefits: ['支持 macOS、Linux 与 Windows', 'Web 控制台与多渠道适配器', '调度、恢复与可靠投递'], commandLabel: '安装 Server', action: '部署 Server'},
     },
     proof: [['架构', 'Server 与嵌入式应用共享同一 Engine'], ['记忆', 'AGENTS.md 与可观测的 SQLite 结构化记忆'], ['执行', '工具循环、有界 Subagent、调度和后台任务'], ['扩展', '技能目录与 MCP 工具联邦']], productsTitle: '两个使用入口，一套执行模型', productsText: '直接运行 MicroClaw，或者嵌入自己的产品，底层智能体行为始终一致。', products: [['MicroClaw Server', '持续运行', '承载聊天渠道、Web 与智能体 API、调度、后台任务和远程自动化。', '支持 macOS、Linux 和 Windows。', '/docs/quickstart'], ['microclaw crate', 'Rust 库', '无需引入 Server 或 UI，即可嵌入 Agent、Skills、有序事件、控制以及本地或远程 Worker。', '支持 Rust 1.93+，提供 minimal、standard、full 和 remote-worker feature。', '/docs/sdk']], productAction: '了解这个入口', whyTitle: '为什么团队选择 MicroClaw', whyText: '以运行时为中心，让渠道、模型和工具变化时核心逻辑依然稳定。',

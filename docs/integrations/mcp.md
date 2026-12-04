@@ -33,13 +33,12 @@ cp mcp.peekaboo.example.json <data_dir>/mcp.d/peekaboo.json
 - `stdio`
 - `streamable_http`
 
-The default protocol version is `2025-11-05` and can be overridden globally or per server. SSE-only servers require a protocol bridge.
+The protocol version is negotiated during initialize; when unset, the MCP client library's default is used. It can be set for all servers (`defaultProtocolVersion`) or per server (`protocol_version`). SSE-only servers require a protocol bridge.
 
 Minimal example:
 
 ```json
 {
-  "defaultProtocolVersion": "2025-11-05",
   "mcpServers": {
     "filesystem": {
       "transport": "stdio",

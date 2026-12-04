@@ -14,7 +14,10 @@ two plain HTTP calls:
 A message from this channel goes through the same pipeline as Telegram or
 Slack: duplicate drop, slash commands, group mention gating, the agent run,
 the delivery outbox. What the channel cannot do (edit a message, buttons,
-files) is listed in the [capability matrix](./generated-channel-capabilities).
+sending files) is listed in the
+[capability matrix](./generated-channel-capabilities). An approval prompt is
+a text message here; the user answers `1` (approve once), `2` (always for
+this chat) or `3` (deny).
 
 It replaces the DingTalk, QQ, WhatsApp, Signal, Nostr and Email channels
 removed in 1.0.0, the Weixin and IRC channels removed in 1.1.1, and the
@@ -47,6 +50,8 @@ channels:
 Each account is its own channel, named `webhook.<account>`, with its own
 chats and sessions. An account needs a `token` and exactly one of
 `outbound_url` / `outbound_command`; MicroClaw refuses to start otherwise.
+`channels.web` must be enabled too, because the web server serves the inbound
+route. `enabled: false` on an account switches that account off.
 
 ## Inbound
 
@@ -251,8 +256,6 @@ To migrate:
 4. Existing chats of a removed channel stay in the database for history, but
    the new account starts new chats: the channel name changed from
    `dingtalk` to `webhook.dingtalk`.
-
-A native DingTalk adapter (Stream mode) is planned after 1.0.
 
 ## What is not covered by tests against a real platform
 

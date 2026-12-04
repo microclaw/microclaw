@@ -8,13 +8,13 @@ Get MicroClaw running in a few minutes.
 
 ## 1. Prerequisites
 
-- Rust 1.70+ (2021 edition)
+- macOS, Linux (glibc 2.35+) or Windows; Rust 1.93+ and Node.js 22+ only when building from source
 - at least one channel entry point:
   - Telegram `channels.telegram.accounts`, or
   - Discord `channels.discord.accounts`, or
   - Slack `channels.slack.accounts`, or
   - a generic webhook account `channels.webhook.accounts.<name>`, or
-  - local Web UI mode (`web_enabled: true`)
+  - local Web UI mode (`web_enabled: true`, the default)
 - LLM API key (Anthropic/OpenAI/OpenRouter/DeepSeek/etc.)
   - `openai-codex` supports OAuth (`codex login`) or `api_key` (for OpenAI-compatible proxy endpoints)
 
@@ -27,6 +27,8 @@ curl -fsSL https://microclaw.org/install.sh | bash
 ```
 
 This installer only installs prebuilt GitHub release binaries.
+
+On Windows, use the PowerShell installer: `iwr https://microclaw.org/install.ps1 -UseBasicParsing | iex`. See [Installation](./installation) for Docker and the other options.
 
 ### Homebrew (macOS)
 
@@ -44,6 +46,8 @@ cargo build --release
 cp target/release/microclaw /usr/local/bin/
 ```
 
+A source build needs Rust 1.93+ and Node.js 22+ with npm (the build compiles the Web console).
+
 ## 3. Configure (recommended)
 
 ```sh
@@ -54,27 +58,26 @@ Setup asks a few questions one at a time: which model (it offers a provider whos
 
 Run `microclaw setup` again to change one answer; comments and other settings in the file are kept, and the previous file goes to `microclaw.config.backups/`. For servers and scripts there is `microclaw setup --yes` with flags. All of it is described in [Setup](./setup).
 
-Built-in provider profiles:
-- `openai`, `openai-codex`, `openrouter`, `anthropic`, `ollama`, `google`, `alibaba`
-- `aliyun-bailian`, `nvidia`
-- `qwen-code`
-- `deepseek`, `moonshot`, `mistral`, `azure`, `bedrock`
-- `zhipu`, `minimax`, `cohere`, `tencent`
-- `xai`, `huggingface`, `together`
-- `custom` (manual provider/model/base URL)
+Built-in provider ids:
+- `anthropic`, `openai`, `openai-codex`, `openrouter`, `deepseek`, `google`, `ollama`
+- `alibaba`, `aliyun-bailian`, `qwen-portal`, `moonshot`, `zhipu`, `minimax`, `tencent`, `qianfan`, `volcengine`, `stepfun`, `xiaomi`
+- `azure`, `bedrock`, `mistral`, `cohere`, `xai`, `groq`, `cerebras`, `nvidia`, `huggingface`, `together`, `fireworks`, `deepinfra`, `venice`, `chutes`, `arcee`, `kilocode`, `synthetic`
+- `litellm`, `lmstudio`, `vllm`, `sglang`, `inferrs`, `cloudflare-ai-gateway`, `vercel-ai-gateway`
+- `custom` (your own base URL and model)
 
-For `ollama`, `llm_base_url` defaults to `http://127.0.0.1:11434/v1`, `api_key` is optional, and the config flow attempts to detect local models.
+For `ollama`, `llm_base_url` defaults to `http://127.0.0.1:11434/v1` and `api_key` is optional.
 For `openai-codex`, you can run `codex login` first (OAuth from `~/.codex/auth.json` or `$CODEX_HOME/auth.json`), or use `api_key` with an OpenAI-compatible proxy endpoint.
-For `aliyun-bailian`, the setup flow fills `https://coding.dashscope.aliyuncs.com/v1` by default.
-For `nvidia`, the setup flow fills `https://integrate.api.nvidia.com/v1` by default and links to `https://build.nvidia.com/models`.
+For `aliyun-bailian`, the base URL defaults to `https://coding.dashscope.aliyuncs.com/v1`.
+For `nvidia`, the base URL defaults to `https://integrate.api.nvidia.com/v1`.
 
-These are also the valid values for `llm_provider` in `microclaw.config.yaml`.
+These ids are the values of `llm_provider` in `microclaw.config.yaml` and of `microclaw setup --provider`.
 
 You can define reusable `provider_presets` profiles, then point `channels.<name>.provider_preset` or `channels.<name>.accounts.<id>.provider_preset` at them. The global `llm_provider` + `api_key` + `model` still acts as the `main` profile.
 
 Manual `microclaw.config.yaml` configuration is also supported:
 
-```
+```yaml
+version: 1
 llm_provider: "anthropic"
 api_key: "sk-ant-..."
 model: "claude-sonnet-4-5-20250929"
@@ -128,38 +131,46 @@ channels:
 web_enabled: true
 ```
 
-### Optional: run `bash` tool in container sandbox
+### Optional: require a sandbox for shell commands
 
-Default behavior is host execution (`sandbox.mode: "off"`).  
-To enable sandbox quickly:
+Shell commands run in a sandbox by default (`sandbox.mode: "auto"`): the local OS sandbox (Seatbelt on macOS, bubblewrap or Landlock on Linux) when the machine has one, otherwise on the host with a warning at startup. Windows has no local OS sandbox; use Docker or WSL2.
+
+To require a sandbox for every command and refuse commands when none works:
 
 ```sh
 microclaw setup --enable-sandbox
 microclaw doctor sandbox
 ```
 
-Or set it manually to route `bash` tool calls into sandbox containers:
+This sets the following in `microclaw.config.yaml`:
 
 ```yaml
 sandbox:
   mode: "all"
-  backend: "auto" # auto|docker|podman
-  security_profile: "hardened" # optional; hardened|standard|privileged (default hardened)
+  backend: "auto" # auto|docker|podman|local
+  no_network: true
+  require_runtime: true
+```
+
+Optional keys for the container backends:
+
+```yaml
+sandbox:
+  security_profile: "hardened" # hardened|standard|privileged (default hardened)
   # cap_add: ["SETUID", "SETGID", "CHOWN"]
   image: "ubuntu:25.10"
   container_prefix: "microclaw-sandbox"
-  no_network: true
-  require_runtime: true
   # optional external allowlist file (one allowed root per line)
   # mount_allowlist_path: "~/.microclaw/sandbox-mount-allowlist.txt"
 ```
 
-Runtime backend behavior:
-- `backend: "auto"` uses Docker only (keeps existing behavior).
-- `backend: "docker"` requires Docker runtime.
-- `backend: "podman"` requires Podman runtime.
+Backend behavior:
+- `backend: "auto"` uses Docker when `docker info` works, otherwise the local OS sandbox.
+- `backend: "docker"` requires the Docker runtime.
+- `backend: "podman"` requires the Podman runtime.
+- `backend: "local"` uses the local OS sandbox, without containers.
 
-Quick verification:
+Quick verification for the Docker backend:
 
 ```sh
 docker info
@@ -200,10 +211,11 @@ For support tickets, attach JSON output:
 microclaw doctor --json
 ```
 
-Text output includes clear status markers:
+Text output includes clear status markers (`MISS` is an optional dependency that is not installed):
 
 ```text
 [✅ PASS] ...
+[🌿 MISS] ...
 [⚠️ WARN] ...
 [❌ FAIL] ...
 ```
@@ -214,14 +226,16 @@ Text output includes clear status markers:
 microclaw start
 ```
 
-That is it. On first launch, if required config is missing, `start` will auto-open the config flow.
-After setup, the runtime initializes SQLite, starts scheduler, and boots configured adapters (Telegram/Discord/Slack/webhook/Web).
+That is it. With no config file, `start` starts setup when it runs in a terminal; otherwise it exits and names `microclaw setup`.
+The runtime initializes SQLite, starts the scheduler, and boots the configured adapters (Telegram/Discord/Slack/webhook/Web).
 
 If `web_enabled: true` (default), local Web UI is available at:
 
 ```text
 http://127.0.0.1:10961
 ```
+
+Until you set your own password, the default password `helloworld` logs in, and only from the same machine. Set one with `microclaw web password <new-password>` or the `MICROCLAW_WEB_PASSWORD` environment variable.
 
 If you want to expose MicroClaw to another local tool over stdio instead of a chat channel, you can run:
 

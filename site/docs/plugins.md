@@ -12,6 +12,8 @@ By default, plugin manifests are loaded from:
 
 `<data_dir>/plugins`
 
+Each manifest is one `.yaml`, `.yml` or `.json` file in that directory.
+
 You can override this in `microclaw.config.yaml`:
 
 ```yaml
@@ -81,6 +83,8 @@ context_providers:
 - `permissions.allowed_channels` restricts plugin execution by runtime channel.
 - `permissions.require_control_chat: true` requires chat ID to be in `control_chat_ids`.
 - Templates are strict: missing placeholders fail with a clear error.
+- A command without `execution_policy` runs on the host (`host_only`).
+- Command templates can use `{{channel}}`, `{{chat_id}}`, `{{command}}` and `{{args}}`.
 
 Control-chat plugin admin commands:
 

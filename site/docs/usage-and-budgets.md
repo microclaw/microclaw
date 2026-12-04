@@ -88,7 +88,7 @@ budgets:
 ```
 
 `0` turns a limit off (the default for all of them). A day is a calendar day
-in the configured `timezone`. Cost limits count only usage of priced models.
+in the configured timezone (`override_timezone`, else the system timezone). Cost limits count only usage of priced models.
 
 - **Before a turn** the limits are checked; a turn over a limit is not
   started and the chat gets one line saying which limit and how far usage

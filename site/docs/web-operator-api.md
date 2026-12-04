@@ -26,8 +26,8 @@ Unversioned `/api/...` paths from 0.31 answer `410 Gone` with a pointer to
 open when a tool call needs a human, instead of ending it with a text prompt.
 
 - `GET /api/v1/approvals` (scope `operator.read`) — pending approvals:
-  `id`, `session_key`, `chat_id`, `tool`, `summary`, `preview`, `created_at`,
-  `options` (`value`/`label`).
+  `id`, `session_key`, `chat_id`, `channel`, `tool`, `summary`, `preview`,
+  `created_at`, `options` (`value`/`label`).
 - `POST /api/v1/approvals/:id` (scope `operator.write`) — body
   `{"decision": "approve" | "always" | "deny"}`. `404` when it was already
   answered or the run ended.
@@ -65,12 +65,12 @@ MicroClaw Web supports:
 
 Password bootstrap behavior:
 
-- If no operator password exists at startup, MicroClaw initializes the default password `helloworld`. It is accepted only from a loopback peer without `X-Forwarded-For` / `Forwarded` / `X-Real-IP`; any other login is refused with `403` `default_password_local_only` until you set your own (`microclaw web password <new>`, `microclaw setup`, or `MICROCLAW_WEB_PASSWORD` at startup). See [Upgrading to 1.0](./upgrade-1.0.md#default-password).
+- If no operator password exists at startup, MicroClaw initializes the default password `helloworld`. It is accepted only from the machine itself: a loopback peer, no proxy forwarding header (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `Via`, …) and, when the request has a `Host` or `Origin` header, a loopback name in it; any other login is refused with `403` `default_password_local_only` until you set your own (`microclaw web password <new>`, `microclaw setup`, or `MICROCLAW_WEB_PASSWORD` at startup). See [Upgrading to 1.0](./upgrade-1.0.md#default-password).
 - `GET /api/v1/auth/status` includes `has_password`, `authenticated`, and `using_default_password`.
-- Web UI prompts the operator to replace the default password after sign-in (skip is allowed for testing).
+- Login attempts are throttled per client: after 5 within a minute the answer is `429`.
 - CLI helpers:
   - `microclaw web` (show usage)
-  - `microclaw web password <value>`
+  - `microclaw web password <value>` (min 8 characters)
   - `microclaw web password-generate`
   - `microclaw web password-clear`
 
@@ -104,7 +104,10 @@ For request payloads, session key policy, and examples, see
 ## Streaming Chat APIs
 
 - `POST /api/v1/chat/stream`
-- `GET /api/v1/runs/<id>/events`
+- `GET /api/v1/runs/<id>` (run status)
+- `GET /api/v1/runs/<id>/events` (SSE; `?last_event_id=<n>` replays from there)
+- `POST /api/v1/runs/<id>/cancel`
+- `POST /api/v1/chat` (waits for the reply instead of streaming)
 - `GET /` with WebSocket upgrade (Mission Control-compatible bridge)
 
 `POST /api/v1/chat/stream` starts an async run and returns a `run_id`. Consume progress, tool events, deltas, and final output with SSE from `GET /api/v1/runs/:run_id/events`.
@@ -136,8 +139,11 @@ Typical SSE event types:
 - `tool_start`
 - `tool_result`
 - `delta`
-- `done`
+- `done` (carries `response` and `usage`)
+- `aborted` (the run was cancelled; carries the partial `text`)
 - `error`
+
+A run can be read by the actor that started it, or with the `operator.admin` scope.
 
 ## Mission Control WebSocket Bridge
 
@@ -160,18 +166,25 @@ Current hello payload advertises these methods:
 - `status`
 - `chat.send`
 - `chat.history`
-- `session_delete`
-- `sessions_send`
-- `sessions_kill`
-- `sessions_spawn`
-- `session_setThinking`
-- `session_setVerbose`
-- `session_setReasoning`
-- `session_setLabel`
+- `chat.abort`
+- `sessions.delete`
+- `sessions.send`
+- `sessions.kill`
+- `sessions.spawn`
+- `sessions.setThinking`
+- `sessions.setVerbose`
+- `sessions.setReasoning`
+- `sessions.setLabel`
+- `sessions.list`
 - `agents.list`
 - `models.list`
 - `config.get`
 - `node.list`
+
+The underscore names used in the examples below (`session_delete`,
+`sessions_send`, `sessions_kill`, `sessions_spawn`, `session_setThinking`,
+`session_setVerbose`, `session_setReasoning`, `session_setLabel`) are accepted
+as aliases of the dotted ones.
 
 Example connect frame:
 
@@ -296,29 +309,32 @@ If no explicit URL is set, the CLI falls back to `ws://127.0.0.1:<web_port>/`.
 - `GET /api/v1/metrics/summary`
 - `GET /api/v1/metrics/history?minutes=1440&limit=2000`
 
-Metrics history is persisted in SQLite and trimmed by `channels.web.metrics_history_retention_days`.
+Metrics history is persisted in SQLite and trimmed by `channels.web.metrics_history_retention_days` (default 30).
 
 ## OTLP Export
 
-Optional OTLP/HTTP protobuf export:
+Optional OTLP/HTTP protobuf export. The settings are a top-level
+`observability` section (not under `channels`):
 
 ```yaml
-channels:
-  observability:
-    otlp_enabled: true
-    otlp_endpoint: "http://127.0.0.1:4318/v1/metrics"
-    service_name: "microclaw"
-    otlp_export_interval_seconds: 15
-    otlp_queue_capacity: 256
-    otlp_retry_max_attempts: 3
-    otlp_retry_base_ms: 500
-    otlp_retry_max_ms: 8000
+observability:
+  service_name: "microclaw"
+  # otlp_headers:                # optional headers sent with every export
+  #   authorization: "Bearer <token>"
+  otlp_enabled: true             # metrics
+  otlp_endpoint: "http://127.0.0.1:4318/v1/metrics"
+  otlp_export_interval_seconds: 15   # 1-300
+  otlp_tracing_enabled: true     # traces
+  otlp_tracing_endpoint: "http://127.0.0.1:4318/v1/traces"
+  otlp_logs_enabled: true        # logs
+  otlp_logs_endpoint: "http://127.0.0.1:4318/v1/logs"
 ```
 
-Exporter behavior:
-
-- bounded queue with drop-on-full
-- retry with exponential backoff
+Metrics are exported by a periodic reader every
+`otlp_export_interval_seconds`. Traces are batched; the queue can be tuned
+with `otlp_tracing_max_queue_size`, `otlp_tracing_max_export_batch_size` and
+`otlp_tracing_scheduled_delay_ms`. Langfuse and AgentOps adapters
+(`langfuse_*`, `agentops_*` keys) are described in the example config.
 
 ## Config Self-check
 
@@ -326,8 +342,10 @@ Exporter behavior:
 
 Current checks include:
 
+- enabled channels without an operator list (`channel_operators_missing`), no operator password, a non-loopback `web_host`
 - sandbox posture and runtime availability
 - high-risk tool confirmation posture
-- ACP subagent runtime issues such as bad `default_target`, missing worker commands, and enabled `auto_approve`
+- ACP subagent runtime issues such as bad `default_target`, missing worker commands, enabled `auto_approve`, and a target without `permission_mode`
 - web fetch validation posture
 - web request-rate settings that drift above typical safe defaults
+- memory store reachability, reflector and scheduler health

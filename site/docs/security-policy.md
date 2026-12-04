@@ -20,14 +20,12 @@ If a vulnerability requires coordinated disclosure, maintainers may patch `main`
 
 Do not open a public GitHub issue for suspected security vulnerabilities.
 
-Report privately by email to `atomsprout@gmail.com` with:
+Report privately by email to `atomsprout@gmail.com`, or open a GitHub Security Advisory draft, with:
 
 - affected version or commit SHA
 - impact summary
 - reproduction steps or proof of concept
 - any known mitigations
-
-If email is unavailable, open a GitHub Security Advisory draft instead.
 
 ## Response Targets
 
@@ -48,10 +46,12 @@ These are targets, not guarantees, but they define the expected maintainer opera
 
 Security-sensitive areas for this repository include:
 
-- tool execution and sandbox routing
-- auth, API keys, and web session handling
+- tool execution, approvals, and sandbox routing
+- operator checks on shared chat channels
+- auth, API keys, device pairing, and web session handling
 - file/path guard enforcement
 - scheduler replay and cross-chat authorization
 - MCP transport and remote tool integration
+- the generic webhook channel (inbound token, outbound command)
 
 Changes in these areas should include tests, rollback notes, and user-visible documentation updates.

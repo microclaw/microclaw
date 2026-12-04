@@ -83,7 +83,7 @@ MicroClaw supports manifest-based plugins for slash commands, dynamic tools, and
 
 MicroClaw can archive full conversations to markdown files for later reference.
 
-**Automatic**: When context compaction triggers (session exceeds `max_session_messages`), the full conversation is automatically archived before being summarized.
+**Automatic**: When context compaction triggers (the session exceeds `max_session_messages`, or nears the model's context window), the full conversation is automatically archived before being summarized.
 
 **Manual**: Send `/archive` to save the current session on demand, without clearing or compacting it.
 
@@ -104,7 +104,7 @@ Bot: Archived 42 messages.
 
 ## Shell Commands (bash)
 
-Run any shell command on the host machine. The bot returns stdout, stderr, and exit code.
+Run a shell command on the machine MicroClaw runs on. By default (`sandbox.mode: auto`) the command runs in the local OS sandbox when the machine has one; see [Configuration](./configuration#sandbox). The bot returns stdout, stderr, and exit code. On channels with an operator list only operators can trigger it (see [Permissions](./permissions#operators-per-sender-tool-policy)).
 
 ```
 You: Run `uname -a` for me
@@ -122,7 +122,7 @@ Bot: hello
      done
 ```
 
-**Timeout**: Default 120 seconds. LLM can set a custom timeout for long-running commands.
+**Timeout**: `default_tool_timeout_secs` (30 seconds by default; `tool_timeout_overrides.bash` sets one for `bash` alone). The model can ask for a longer timeout for a long-running command, up to `max_bash_timeout_secs` (600).
 
 **Output truncation**: Output longer than 30,000 characters is truncated.
 
@@ -208,7 +208,7 @@ Bot: [searches with glob filter *.rs]
 
 ## Web Search
 
-Searches the web via DuckDuckGo. Returns titles, URLs, and snippets for the top 8 results.
+Searches the web (DuckDuckGo by default; another provider can be set under `web_search`). Returns titles, URLs, and snippets for the top 8 results.
 
 ```
 You: Search the web for "Rust async programming best practices"
@@ -245,13 +245,15 @@ Bot: [fetches and displays the JSON response]
 
 ## Memory System
 
-MicroClaw has persistent memory stored in `AGENTS.md` files, plus structured memory rows in SQLite.
+MicroClaw has persistent memory: `AGENTS.md` documents plus structured memory rows. Both live in the memory store (the local SQLite database by default, or Postgres with `memory.backend: postgres`); see [Memory System](./memory).
 
 AGENTS.md scopes:
 
-- **Global memory**: Shared across all chats (`~/.microclaw/runtime/groups/AGENTS.md`)
-- **Bot memory**: Shared by one bot/account within a channel (`~/.microclaw/runtime/groups/{channel}/AGENTS.md`)
-- **Chat memory**: Specific to one chat, namespaced by channel (`~/.microclaw/runtime/groups/{channel}/{chat_id}/AGENTS.md`)
+- **Global memory**: shared across all chats
+- **Bot memory**: shared by one bot/account within a channel
+- **Chat memory**: specific to one chat, namespaced by channel
+
+Since 1.4 these documents are rows in the memory store, not files. An `AGENTS.md` file left under `~/.microclaw/runtime/groups/` by an older version is imported the first time it is read and renamed `AGENTS.md.imported`.
 
 Memory is automatically injected into the system prompt on every request.
 Structured memory is also injected with a token budget and relevance ranking.
@@ -354,7 +356,7 @@ Bot: The deploy key is in /home/deploy/.ssh/id_ed25519
 
 Open **System** in the Web UI. The **Usage** card shows the `/usage` report for the current chat session and the memory pool (active / archived / total).
 
-The detailed series — average confidence, reflector throughput (inserted / updated / skipped) and injection coverage (selected / candidate memories) — are available from `GET /api/usage` and `GET /api/memory_observability`.
+The detailed series — average confidence, reflector throughput (inserted / updated / skipped) and injection coverage (selected / candidate memories) — are available from `GET /api/v1/usage` and `GET /api/v1/memory/observability`.
 
 Use them to tune `reflector_interval_mins`, `memory_token_budget`, and semantic-memory config.
 
@@ -397,6 +399,7 @@ A default `SOUL.md` ships with the repo.
 Notes:
 - For bare channel callers (for example `telegram`), MicroClaw first checks that channel's `default_account` (if configured) for account-level `soul_path`.
 - Per-chat soul override still has highest priority and fully overrides all global/channel/account soul settings.
+- A chat that has a [role](./roles) (`/role use <name>`) uses the role's persona instead of the soul file.
 
 ### Per-chat personality
 
@@ -525,11 +528,11 @@ Bot: [has full context of Alice, Bob, and Charlie's messages]
 
 ## Long Response Splitting
 
-chat has a 4096-character message limit. MicroClaw automatically splits long responses at newline boundaries.
+Chat platforms limit message length. MicroClaw splits long responses at newline boundaries: above 4096 characters on Telegram, 2000 on Discord and 4000 on Slack.
 
 ```
 You: Give me a detailed explanation of the Rust ownership system with examples
-Bot: [message 1 — first ~4096 chars, split at a newline]
+Bot: [message 1 — up to the platform limit, split at a newline]
 Bot: [message 2 — remaining content]
 ```
 
@@ -588,7 +591,9 @@ microclaw gateway restart # Restart gateway service
 microclaw gateway stop    # Stop gateway service
 microclaw gateway logs 200 # Show recent runtime logs
 microclaw gateway uninstall # Remove gateway service
-microclaw help        # Show help and all configuration options
+microclaw help        # Show help
+microclaw config check # Validate the config file (syntax, unknown keys, values)
+microclaw upgrade --dry-run # Report what upgrading changes for this config and data directory
 ```
 
 ### Config Keys
@@ -599,8 +604,7 @@ microclaw help        # Show help and all configuration options
 | `channels.discord.accounts.<id>.bot_token` | Yes (when Discord enabled) | - | Discord bot token per account |
 | `channels.slack.accounts.<id>.bot_token` | Yes (when Slack enabled) | - | Slack bot token per account |
 | `channels.slack.accounts.<id>.app_token` | Yes (when Slack enabled) | - | Slack app token (Socket Mode) per account |
-| `api_key` | Yes* | - | LLM API key (`ollama` can leave this empty; `openai-codex` supports OAuth or `api_key`) |
-| `bot_username` | Yes* | - | Global default bot username |
+| `api_key` | Yes | - | LLM API key (`ollama` can leave this empty; `openai-codex` supports OAuth or `api_key`) |
 | `channels.telegram.default_account` | No | unset | Default Telegram account ID in multi-account mode |
 | `channels.telegram.accounts.<id>.bot_username` | No | unset | Per-account Telegram username (without `@`) |
 | `channels.telegram.topic_routing.enabled` | No | `false` | Route Telegram forum topics as isolated chats (`external_chat_id=<chat_id>:<thread_id>`) |
@@ -610,7 +614,8 @@ microclaw help        # Show help and all configuration options
 | `working_dir` | No | `~/.microclaw/working_dir` | Default working directory for `bash/read_file/write_file/edit_file/glob/grep`; relative paths resolve from here |
 | `override_timezone` | No | unset | Optional IANA timezone override. By default MicroClaw uses detected system timezone; when set, this value takes precedence. |
 | `max_tokens` | No | `8192` | Max tokens per response |
-| `max_tool_iterations` | No | `100` | Max tool loop iterations |
+| `max_tool_iterations` | No | `0` | Most model calls in one turn; `0` = no limit |
 | `max_document_size_mb` | No | `100` | Max inbound Telegram document size (MB); larger files are rejected |
 | `max_history_messages` | No | `50` | Chat history context size |
-`*` `bot_username` can be overridden per channel with optional `channels.<name>.bot_username` and, in multi-account mode, `channels.<name>.accounts.<id>.bot_username`.
+
+The bot username is set per channel with optional `channels.<name>.bot_username` and, in multi-account mode, `channels.<name>.accounts.<id>.bot_username`; the 0.31 top-level `bot_username` is no longer a `version: 1` key. The full list of keys is in [Configuration](./configuration).

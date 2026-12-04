@@ -4,9 +4,9 @@ title: Provider Regression Matrix
 sidebar_position: 41
 ---
 
-Every MicroClaw release ships a table that shows, per model provider, whether tool calling, the reasoning round trip and prompt-cache hits work. The table is produced by one command, `microclaw canary providers`, which sends real requests through the same provider and agent-loop code the Server runs.
+MicroClaw has a table that shows, per model provider, whether tool calling, the reasoning round trip and prompt-cache hits work, and a release attaches it when the Provider Matrix workflow has run for its tag. The table is produced by one command, `microclaw canary providers`, which sends real requests through the same provider and agent-loop code the Server runs.
 
-This page covers what the suite tests, how to run it with your own key, how to read the table, and the results recorded for 1.0.0.
+This page covers what the suite tests, how to run it with your own key, how to read the table, and the results recorded for 1.0.0. The recorded tables have not been replaced since; for a later release, read the `provider-matrix-<tag>.md` file attached to it or run the command yourself.
 
 This is not the [Generated Provider Matrix](./generated-provider-matrix), which lists the provider presets (base URLs and default models) and makes no claim about behaviour.
 
@@ -52,7 +52,7 @@ Progress is printed on stderr, one line per case. The exit code is `0` when no c
 
 "Preset default" is the first model of the provider preset, the one `microclaw setup` proposes; base URLs come from the same preset. Both are listed in the [Generated Provider Matrix](./generated-provider-matrix). Use the base URL override for a regional endpoint (for example Moonshot's or MiniMax's international host).
 
-Two more variables tune the run:
+Three more variables tune the run:
 
 | Variable | Default | Effect |
 | --- | --- | --- |
@@ -186,7 +186,7 @@ To add a provider that has no row yet, add a `RowSpec` to `row_specs()` in `src/
 
 ## In CI
 
-The workflow `.github/workflows/provider-matrix.yml` runs on every release tag and on manual dispatch. It reads the keys from repository secrets, runs the suite, and uploads `provider-matrix-<tag>.md` and `provider-matrix-<tag>.json` as workflow artifacts. For a release tag it also attaches both files to the GitHub release, next to the reliability scorecard.
+The workflow `.github/workflows/provider-matrix.yml` runs when a `v*` tag is pushed and on manual dispatch (inputs `tag` and `rows`). Release tags are created by the Tag Release workflow, and a tag pushed by a workflow does not start other workflows, so for a release it is normally dispatched by hand with the tag. It reads the keys from repository secrets, runs the suite, and uploads `provider-matrix-<tag>.md` and `provider-matrix-<tag>.json` as workflow artifacts. For a release tag it also attaches both files to the GitHub release, next to the reliability scorecard.
 
 A provider whose secret is missing produces `not run` cells and does not fail the job. A failing cell fails the job, after the reports have been uploaded.
 

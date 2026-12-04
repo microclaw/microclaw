@@ -4,7 +4,9 @@ title: Configuration
 sidebar_position: 4
 ---
 
-All configuration is via `microclaw.config.yaml`.
+All configuration is via `microclaw.config.yaml` (or `.yml`; `MICROCLAW_CONFIG` or `--config <path>` names another file).
+
+The file starts with `version: 1`. A key MicroClaw does not know, top-level or nested, is a load error that names the key and the closest valid one; `microclaw config check` validates a file without starting anything. Channel settings live under `channels.<name>.*`. The 0.31 flat keys (`telegram_bot_token`, `bot_username`, `allowed_groups`, `discord_bot_token`, `discord_allowed_channels`, `discord_no_mention`, `llm_providers`) load only from a file without `version` and are moved by `microclaw upgrade --migrate` (see [Upgrading to 1.0](./upgrade-1.0#config-keys)).
 
 For anti-drift defaults, use [Generated Config Defaults](./generated-config-defaults) and [Generated Provider Matrix](./generated-provider-matrix), produced from code by `scripts/generate_docs_artifacts.mjs`.
 
@@ -21,7 +23,9 @@ At runtime, at least one channel must be enabled:
 - Discord (`channels.discord.accounts.<id>.bot_token`)
 - Slack (per-account tokens under `channels.slack.accounts.<id>`)
 - Generic webhook (`channels.webhook.accounts.<name>` with `token` and `outbound_url` or `outbound_command`)
-- Web UI (`web_enabled: true`)
+- Web UI (`web_enabled: true`, the default, or a `channels.web` section)
+
+A config that still has a removed channel section (`feishu`, `weixin`, `irc`, `dingtalk`, `qq`, `whatsapp`, `signal`, `nostr`, `email`, `imessage`, `matrix`) does not load; `microclaw upgrade --dry-run` prints the `channels.webhook.accounts.<name>` block to start from.
 
 ## Optional
 
@@ -54,8 +58,10 @@ At runtime, at least one channel must be enabled:
 | `channels.slack.accounts.<id>.allowed_channels` | `[]` | Optional Slack channel allowlist scoped to that account |
 | `channels.slack.accounts.<id>.model` | unset | Optional per-bot model override for this Slack account |
 | `channels.slack.accounts.<id>.soul_path` | unset | Optional per-bot SOUL file path for this Slack account |
-| `bot_username` | `""` | Global default bot username (used by all channels unless overridden) |
+| `channels.<name>.bot_username` | unset | Bot username on that channel (also `channels.<name>.accounts.<id>.bot_username`). There is no global `bot_username` any more |
 | `web_enabled` | `true` | Enable local Web UI channel |
+| `web_host` | `127.0.0.1` | Address the Web UI and HTTP API bind to |
+| `web_port` | `10961` | Port of the Web UI and HTTP API |
 | `llm_provider` | `anthropic` | Global main LLM provider profile. Built-ins include `anthropic`, `openai`, `google`, `aliyun-bailian`, `nvidia`, `openrouter`, `ollama`, and `custom` |
 | `model` | provider-specific | Model name |
 | `provider_presets.<id>` | `{}` | Optional reusable provider profiles for channel/bot overrides. Each profile can define `provider`, `api_key`, `llm_base_url`, `llm_user_agent`, `default_model`, and `show_thinking` |
@@ -74,6 +80,9 @@ At runtime, at least one channel must be enabled:
 | `override_timezone` | unset | Optional IANA timezone override (for example `Asia/Shanghai`). Default behavior uses detected system timezone; override is applied only when this field is set. |
 | `working_dir_isolation` | `chat` | Working directory isolation mode for `bash/read_file/write_file/edit_file/glob/grep`: `shared` uses `working_dir/shared`, `chat` isolates each chat under `working_dir/chat/<channel>/<chat_id>` |
 | `high_risk_tool_user_confirmation_required` | `true` | Require explicit user confirmation before high-risk tool execution (for example `bash`) |
+| `approval_channels` | `["web"]` | Channels whose callers need a person to approve high-risk tools (control chats always do) |
+| `read_only_subagent_channels` | `[]` | Channels whose sub-agents are limited to read-only tools |
+| `user_message_language` | `auto` | Language of approval prompts, alerts and other notices: `auto` (Chinese in a chat whose people write Chinese, English elsewhere), `en`, `zh`, `bilingual` |
 | `sandbox.mode` | `auto` | Bash execution mode: `auto` uses the local OS sandbox when this machine has one, else runs on the host with a startup warning; `all` always sandboxes (container or local OS sandbox); `off` runs on the host |
 | `sandbox.unsandboxed_requests` | `approval` | What happens when the model asks to run one command outside the sandbox (bash `sandbox: false`): `approval` (a person approves each), `allow`, `deny` |
 | `sandbox.backend` | `auto` | Sandbox backend: `auto` (Docker when it runs, else the local OS sandbox), `docker`, `podman`, `local` (bubblewrap/Landlock on Linux, Seatbelt on macOS; see [Sandbox](#sandbox)) |
@@ -91,7 +100,7 @@ At runtime, at least one channel must be enabled:
 | `max_document_size_mb` | `100` | Maximum allowed inbound Telegram document size (files above limit are rejected with a hint message) |
 | `max_history_messages` | `50` | Number of recent messages sent as context |
 | `control_chat_ids` | `[]` | Chat IDs allowed to perform cross-chat tool actions |
-| `plugins.enabled` | `false` | Enable plugin manifest loading and plugin command/tool/context runtime |
+| `plugins.enabled` | `true` | Enable plugin manifest loading and plugin command/tool/context runtime |
 | `plugins.dir` | `<data_dir>/plugins` | Optional plugin manifest directory override |
 | `max_session_messages` | `40` | Message threshold that triggers context compaction (`0`: compact by tokens only) |
 | `compact_keep_recent` | `20` | Number of recent messages kept verbatim during compaction |
@@ -120,7 +129,7 @@ At runtime, at least one channel must be enabled:
 | `memory_max_entries_per_chat` | `200` | Max active structured memories per chat (`0` = unlimited) |
 | `memory_max_global_entries` | `500` | Max active global structured memories (`0` = unlimited) |
 | `kg_max_triples_per_chat` | `1000` | Max active knowledge-graph triples per chat (`0` = unlimited) |
-| `skill_review_min_tool_calls` | `0` | Enables post-reflector autonomous skill review when tool-call count threshold is met (`0` disables) |
+| `skill_review_min_tool_calls` | `5` | Enables post-reflector autonomous skill review when tool-call count threshold is met (`0` disables) |
 | `subagents.max_concurrent` | `8` | Maximum number of active sub-agent runs across the runtime |
 | `subagents.max_active_per_chat` | `8` | Maximum number of active sub-agent runs allowed per chat |
 | `subagents.stall_timeout_secs` | `600` | A run with no model reply and no finished tool call for this long is stalled: an alert goes out, and after twice this long the run is cancelled. `0` disables the check. There is no limit on steps, tokens or total time (`run_timeout_secs`, `max_tokens_per_run`, `max_children_per_run` and `orchestrate_max_workers` were removed in 1.4) |
@@ -344,7 +353,7 @@ To run `bash` tool calls in containers, set:
 ```yaml
 sandbox:
   mode: "all"
-  backend: "auto" # auto|docker|podman
+  backend: "auto" # auto|docker|podman|local
   security_profile: "hardened" # hardened|standard|privileged
   # cap_add: ["SETUID", "SETGID", "CHOWN"]
   image: "ubuntu:25.10"
@@ -402,10 +411,10 @@ What a sandboxed command can and cannot do:
 - Environment: the command does not inherit credential-like variables (the names above, plus every `MICROCLAW_*` variable) from the MicroClaw process, unless the exact name is in `credential_env_allowlist`. `PATH`, `HOME`, locale and other variables are kept.
 - Landlock cannot hide files: with it, hidden paths are readable; install bubblewrap for the full sandbox. `microclaw doctor sandbox` says which mechanism is active.
 
-Quick opt-in:
+To switch from the default `auto` to `mode: all` (always sandboxed, fail when no sandbox can run) and check the result:
 
 ```sh
-microclaw setup --enable-sandbox
+microclaw setup --enable-sandbox   # writes sandbox.mode: all, backend: auto, no_network: true, require_runtime: true
 microclaw doctor sandbox
 ```
 
@@ -417,8 +426,7 @@ Each file supports one absolute path per line (`#` comments allowed).
 
 ## Channel-specific required fields
 
-`channels.<name>.bot_username` is optional for all channels.  
-If set, it overrides global `bot_username` for that channel.
+`channels.<name>.bot_username` is optional for all channels; an account can set its own with `channels.<name>.accounts.<id>.bot_username`.
 
 - Telegram enabled:
   - At least one enabled `channels.telegram.accounts.<id>.bot_token`
@@ -426,11 +434,13 @@ If set, it overrides global `bot_username` for that channel.
   - At least one enabled `channels.discord.accounts.<id>.bot_token`
 - Slack enabled:
   - At least one enabled `channels.slack.accounts.<id>` with both `bot_token` and `app_token`
+- Webhook enabled:
+  - At least one `channels.webhook.accounts.<name>` with `token` and `outbound_url` or `outbound_command` (the route is served by the web server, so the Web channel must be on)
 - Web-only mode is valid: keep `web_enabled: true` (default) and leave other channel tokens empty.
 
 ## Supported `llm_provider` values
 
-`openai`, `openai-codex`, `openrouter`, `anthropic`, `ollama`, `google`, `alibaba`, `aliyun-bailian`, `nvidia`, `qwen-code`, `deepseek`, `moonshot`, `mistral`, `azure`, `bedrock`, `zhipu`, `minimax`, `cohere`, `tencent`, `xai`, `huggingface`, `together`, `custom`.
+The built-in provider ids, with their default base URL and models, are listed in the [Generated Provider Matrix](./generated-provider-matrix). They include `anthropic`, `openai`, `openai-codex`, `openrouter`, `ollama`, `google`, `alibaba`, `aliyun-bailian`, `nvidia`, `deepseek`, `moonshot`, `mistral`, `azure`, `bedrock`, `zhipu`, `minimax`, `cohere`, `tencent`, `xai`, `huggingface`, `together`, `groq`, `fireworks`, `lmstudio`, `vllm`, `litellm` and `custom` (any OpenAI-compatible endpoint with `llm_base_url`).
 
 `ollama` is supported as a local OpenAI-compatible provider. Recommended defaults:
 - `llm_base_url`: `http://127.0.0.1:11434/v1`
@@ -439,7 +449,7 @@ If set, it overrides global `bot_username` for that channel.
 
 `aliyun-bailian` is an OpenAI-compatible preset with recommended defaults:
 - `llm_base_url`: `https://coding.dashscope.aliyuncs.com/v1`
-- `model`: `qwen3.5-plus`
+- `model`: `qwen3.8-max`
 
 `nvidia` is an OpenAI-compatible preset with recommended defaults:
 - `llm_base_url`: `https://integrate.api.nvidia.com/v1`
@@ -459,7 +469,7 @@ If set, it overrides global `bot_username` for that channel.
 | `channels.<name>.usage_footer` | inherit | Per-channel override (also `channels.<name>.accounts.<id>.usage_footer`) |
 | `model_prices[].provider` | unset | Limit a price entry to one provider name or profile alias |
 | `model_prices[].cached_input_per_million_usd` | unset | Price of prompt tokens served from the provider cache; unset = normal input price |
-| `budgets.daily_tokens` / `budgets.daily_cost_usd` | `0` (off) | All chats together, per calendar day in `timezone` |
+| `budgets.daily_tokens` / `budgets.daily_cost_usd` | `0` (off) | All chats together, per calendar day in the configured timezone (`override_timezone`, else the system's) |
 | `budgets.per_chat_daily_tokens` / `budgets.per_chat_daily_cost_usd` | `0` (off) | One chat, per day |
 | `budgets.per_session_tokens` / `budgets.per_session_cost_usd` | `0` (off) | One chat session, until `/reset` |
 | `budgets.per_turn_tokens` / `budgets.per_turn_cost_usd` | `0` (off) | One interactive turn (one SDK run), checked between model calls (1.3) |
@@ -487,29 +497,23 @@ See [Multi-Chat Permissions](./permissions) for setup and verification steps.
 
 Semantic memory is intentionally guarded by two independent switches:
 
-1. **Compile-time switch (default off):** build with `--features sqlite-vec`
+1. **Compile-time switch (default on):** the `sqlite-vec` cargo feature. It is in the default feature set, so release binaries and a plain `cargo build` have it; a `--no-default-features` build has it only when the feature is named
 2. **Runtime switch (default off):** set `embedding_provider` in config
 
 If either switch is off, MicroClaw degrades gracefully to keyword retrieval + Jaccard dedup.
 
 ### Build examples
 
-Default build (every channel, MCP included, no sqlite-vec):
+Default build (embedded Web UI, every channel, sqlite-vec):
 
 ```sh
 cargo build --release
 ```
 
-Enable sqlite-vec explicitly:
+A smaller build names the features it wants; add `sqlite-vec` to keep semantic memory:
 
 ```sh
-cargo build --release --features sqlite-vec
-```
-
-Combine features as needed:
-
-```sh
-cargo build --release --features "full,sqlite-vec"
+cargo build --release --no-default-features --features "embedded-web-ui,channel-telegram,sqlite-vec"
 ```
 
 ### Runtime example
@@ -517,7 +521,7 @@ cargo build --release --features "full,sqlite-vec"
 ```yaml
 memory_token_budget: 1500
 
-# optional semantic memory runtime config (requires --features sqlite-vec build)
+# optional semantic memory runtime config (needs a build with the sqlite-vec feature, the default)
 embedding_provider: "openai"      # openai | ollama
 embedding_api_key: "sk-..."
 # embedding_base_url: "http://127.0.0.1:11434/v1"
@@ -525,43 +529,20 @@ embedding_model: "text-embedding-3-small"
 # embedding_dim: 1536
 ```
 
-## Setup Wizard
+## Setup
 
-Run the recommended interactive Q&A flow:
+`microclaw setup` creates or edits the config by asking a few questions, one at a time:
 
 ```sh
 microclaw setup
 ```
 
-Features:
-- interactive terminal UI
-- provider/model list pickers (visible choices, not blind cycling)
-- local + online validation
-- safe `microclaw.config.yaml` write with backup in `microclaw.config.backups/` (latest 50 kept)
-- supports multi-account JSON editing (`channels.<name>.accounts`) for Telegram/Discord/dynamic channels
-- supports per-bot `soul_path` picker (Telegram + dynamic channels): choose from discovered `souls/*.md` or manual filename/path input
-- the Web UI's **Channels & Model** page supports the same per-bot `soul_path` picker and account editing for Telegram, Discord and Slack
+- It asks which model to use and where you want to chat; each answer is checked against the real service (the model gets one small request; Telegram, Discord and Slack credentials are checked with the platform).
+- With a config file present it opens on a review of what is set; pick a line to go through that section again. Secrets are shown masked and Enter keeps them.
+- Comments and settings setup does not ask about are kept. The previous file goes to `microclaw.config.backups/` (latest 50 kept). A file that does not load is never overwritten.
+- `microclaw setup --yes` asks nothing: it takes `--provider`, `--api-key-env`, `--model`, `--base-url`, `--telegram-token-env`, `--discord-token-env`, `--slack-bot-token-env`, `--slack-app-token-env`, `--operator <channel>=<id>`, `--web-password-env`, `--data-dir`, `--persona`, the environment and the existing file. `--no-verify` skips the live checks, `--plain` reads one answer per line, `--lang en|zh` picks the language.
 
-Preset providers:
-- `openai`
-- `openrouter`
-- `anthropic`
-- `ollama`
-- `google`
-- `alibaba`
-- `deepseek`
-- `moonshot`
-- `mistral`
-- `azure`
-- `bedrock`
-- `zhipu`
-- `minimax`
-- `cohere`
-- `tencent`
-- `xai`
-- `huggingface`
-- `together`
-- `custom`
+Provider presets, several accounts per platform, embeddings and per-bot soul files are not asked about: edit them in the config file or on the Web UI's **Channels & Model** page. See [Setup](./setup) for the full walk-through.
 
 ## Logging
 

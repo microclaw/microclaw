@@ -1,6 +1,6 @@
 ---
 id: acp
-title: ACP Stdio Mode
+title: "ACP: Server Mode and External Coding Agents"
 sidebar_position: 8
 ---
 
@@ -8,7 +8,7 @@ MicroClaw can run as an Agent Client Protocol (ACP) server over stdio.
 
 Use this mode when you want a local tool or editor integration to talk to MicroClaw as a sessioned chat runtime without going through Telegram, Discord, Slack, or the Web UI.
 
-This page covers the **ACP server** entry point. It is different from the ACP-backed **subagent runtime** used by `sessions_spawn(runtime="acp")`.
+This page covers both uses of ACP: MicroClaw as an **ACP server** (`microclaw acp`), and external coding agents such as Claude Code run as **ACP sub-agents** through `sessions_spawn(runtime="acp")` (from [ACP-backed Subagents](#acp-backed-subagents) on). The two are independent.
 
 ## Start ACP mode
 
@@ -23,7 +23,10 @@ The process stays attached to stdio and serves ACP until the client disconnects 
 - One shared MicroClaw runtime behind ACP stdio transport
 - Sessioned chat behavior, including resumed context by session key
 - The same tool loop used by normal chat surfaces
-- Slash command support for `/stop` to cancel the current in-flight run
+- Cancelling the current run with ACP `session/cancel` or the `/stop` command
+- Loading an earlier session with its history (`session/load`)
+- A `plan` session mode (`session/set_mode`): read-only tools and a plan to approve, like `/plan` in a chat
+- Chat commands such as `/status`, `/usage`, `/model`, `/skills`, `/reset`
 
 ## Typical use cases
 
@@ -36,7 +39,8 @@ The process stays attached to stdio and serves ACP until the client disconnects 
 - ACP mode uses the normal MicroClaw config file and provider setup
 - conversations are persisted like other channels
 - each ACP session is mapped into MicroClaw chat/session storage
-- cancellation is supported through `/stop`
+- cancellation is supported through `session/cancel` and `/stop`
+- there is no stable sender id, so memories written here are chat-wide and the session cannot be [linked](./identity-link.md) to other accounts
 
 ## ACP-backed Subagents
 
@@ -48,9 +52,11 @@ Enable it in config:
 subagents:
   acp:
     enabled: true
-    command: codex
-    args: ["--model", "gpt-5.4"]
+    command: npx
+    args: ["-y", "@agentclientprotocol/claude-agent-acp"]
 ```
+
+`command` must start a program that speaks ACP on stdio (an ACP adapter of the agent, not the agent's normal CLI).
 
 Then use `sessions_spawn` with `runtime="acp"` to run one background subagent through that external ACP agent process.
 
@@ -64,12 +70,14 @@ subagents:
     targets:
       reviewer:
         enabled: true
-        command: codex
-        args: ["--model", "gpt-5.4"]
+        command: npx
+        args: ["-y", "@agentclientprotocol/claude-agent-acp"]
+        permission_mode: plan
       fast-fix:
         enabled: true
-        command: codex
-        args: ["--model", "gpt-5.3-codex"]
+        command: npx
+        args: ["-y", "@agentclientprotocol/claude-agent-acp"]
+        permission_mode: default
         auto_approve: false
 ```
 
@@ -79,13 +87,15 @@ Selection rules:
 - otherwise it uses the inline `subagents.acp.command` worker when configured
 - if neither exists and only one named target is enabled, that target is selected automatically
 - if multiple named targets are enabled, pass `runtime_target`
+- an explicit `runtime_target` always wins
 
 Current behavior:
 
-- the parent chat still uses the normal MicroClaw lifecycle (`sessions_spawn`, `subagents_list`, `subagents_info`, `subagents_kill`, `subagents_log`)
-- each ACP run gets the chat working directory as its session workspace
+- the parent chat still uses the normal MicroClaw lifecycle (`sessions_spawn`, `subagents_list`, `subagents_info`, `subagents_kill`, `subagents_log`); when the run ends its result goes back to the main agent, which writes the reply
+- each ACP run gets the chat working directory as its session workspace, or its own git worktree when the target has a `repo` (see below)
+- like other sub-agents, a run has no step, token or time cap by default; a run with no progress for `subagents.stall_timeout_secs` (600) raises an alert and, after twice that long, is cancelled
 - ACP file read/write and terminal methods are exposed to the external agent inside that workspace
-- `subagents_send` inherits the runtime and `runtime_target` from the focused ACP run
+- `subagents_send` steers a running ACP run (see [Steering](#steering-a-running-agent)); for a finished one it starts a continuation run with the same runtime and `runtime_target`
 - `subagents_log` records ACP permission, plan, tool-call, file, and terminal events
 - ACP permission requests go to the chat unless the target sets `auto_approve: true` (default `false`, see below)
 - the external agent is not put in MicroClaw's shell sandbox by default: it brings its own, and nesting them often breaks it. Set `sandbox: true` on a target to run it under the OS sandbox anyway (the `sandbox.*` policy: write the working directory, temp and `sandbox.writable_roots`, credential directories hidden, network allowed so it can reach its model API). Inherited credential variables are withheld, so put the agent's API key in the target's `env` or `sandbox.credential_env_allowlist`, and add its own state directory (for example `~/.claude`) to `sandbox.writable_roots`. Without an OS sandbox on the machine such a target refuses to start
@@ -280,7 +290,7 @@ For ACP-backed subagents, also validate:
 1. run one `sessions_spawn` with `runtime="acp"`
 2. if you use named workers, run one with `runtime_target`
 3. inspect the run with `subagents_info` or `subagents_log`
-4. focus the run, then continue it with `subagents_send` and confirm the target is preserved
+4. send it a follow-up with `subagents_send` and confirm the target is preserved
 
 ## When not to use ACP mode
 
@@ -288,6 +298,5 @@ Use `microclaw start` instead if you want:
 
 - Telegram / Discord / Slack / webhook / Web adapters
 - Web UI and Web operator APIs
-- webhook-triggered automation endpoints
 
-ACP mode is specifically the stdio server entry point.
+`microclaw acp` is specifically the stdio server entry point. ACP sub-agents work under `microclaw start`.

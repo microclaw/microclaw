@@ -52,7 +52,11 @@ Tool::builder("refund_payment")
 ```
 
 Arguments that do not match the schema never reach the handler. The model
-gets an `invalid_arguments` error and can try again.
+gets an `invalid_arguments` error and can try again. The runtime enforces
+`type`, `properties`, `required`, `items`, `enum` and
+`additionalProperties: false`. Other keywords, such as `exclusiveMinimum`
+here, are sent to the model as a hint and are not enforced, so the handler
+and the gate still check the amount.
 
 ## 2. The policy, before any tool runs
 
