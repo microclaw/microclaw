@@ -6,6 +6,7 @@ use serde_json::json;
 use tracing::{info, warn};
 
 use super::{authorize_chat_access, schema_object, Tool, ToolResult};
+use crate::engine::config::WorkingDirIsolation;
 use crate::engine::internal::channels::channel::{
     deliver_and_store_bot_message, enforce_channel_policy, get_required_chat_routing,
 };
@@ -18,6 +19,9 @@ pub struct SendMessageTool {
     db: Arc<Database>,
     default_bot_username: String,
     channel_bot_usernames: std::collections::HashMap<String, String>,
+    /// Where the chat's file tools work; `None` keeps relative attachment
+    /// paths relative to the process.
+    workspace: Option<(PathBuf, WorkingDirIsolation)>,
 }
 
 impl SendMessageTool {
@@ -32,6 +36,37 @@ impl SendMessageTool {
             db,
             default_bot_username,
             channel_bot_usernames,
+            workspace: None,
+        }
+    }
+
+    /// Resolve relative attachment paths the way the chat's file tools do.
+    pub fn with_working_dir(mut self, working_dir: &str, isolation: WorkingDirIsolation) -> Self {
+        self.workspace = Some((PathBuf::from(working_dir), isolation));
+        self
+    }
+
+    /// The file an `attachment_path` names. A relative path is looked up in
+    /// the chat's workspace and then in its `tmp/` folder, where `bash`
+    /// commands run.
+    fn attachment_file(&self, path: &str, input: &serde_json::Value) -> PathBuf {
+        let given = PathBuf::from(path);
+        if given.is_absolute() {
+            return given;
+        }
+        let Some((root, isolation)) = self.workspace.as_ref() else {
+            return given;
+        };
+        let base = super::resolve_tool_working_dir(root, *isolation, input);
+        let direct = base.join(&given);
+        if direct.is_file() {
+            return direct;
+        }
+        let scratch = base.join("tmp").join(&given);
+        if scratch.is_file() {
+            scratch
+        } else {
+            direct
         }
     }
 
@@ -157,7 +192,12 @@ impl Tool for SendMessageTool {
                 chat_id, routing.channel_name, path
             );
 
-            let file_path = PathBuf::from(&path);
+            let file_path = self.attachment_file(&path, &input);
+            if let Err(msg) = crate::engine::internal::tool_runtime::path_guard::check_path(
+                &file_path.to_string_lossy(),
+            ) {
+                return ToolResult::error(msg);
+            }
             if !file_path.is_file() {
                 warn!(
                     "send_message attachment missing: chat_id={}, path={}, current_dir={}",
@@ -497,6 +537,67 @@ mod tests {
             .await;
         assert!(result.is_error);
         assert!(result.content.contains("not supported for web"));
+        cleanup(&dir);
+    }
+    fn registry_with(name: &str) -> Arc<ChannelRegistry> {
+        let mut registry = ChannelRegistry::new();
+        registry.register(Arc::new(LocalOnlyAdapter { name: name.into() }));
+        Arc::new(registry)
+    }
+
+    #[tokio::test]
+    async fn a_relative_attachment_is_found_in_the_chat_workspace_and_its_tmp_folder() {
+        let (db, dir) = test_db();
+        db.upsert_chat(7, Some("tg-7"), "private").unwrap();
+        let work = dir.join("work");
+        let tool = SendMessageTool::new(
+            registry_with("telegram"),
+            db,
+            "bot".into(),
+            std::collections::HashMap::new(),
+        )
+        .with_working_dir(&work.to_string_lossy(), WorkingDirIsolation::Shared);
+
+        let base = crate::engine::tools::resolve_tool_working_dir(
+            &work,
+            WorkingDirIsolation::Shared,
+            &json!({}),
+        );
+        std::fs::create_dir_all(base.join("tmp")).unwrap();
+        std::fs::write(base.join("report.txt"), "a").unwrap();
+        std::fs::write(base.join("tmp").join("scratch.txt"), "b").unwrap();
+
+        for name in ["report.txt", "scratch.txt"] {
+            let result = tool
+                .execute(json!({ "chat_id": 7, "attachment_path": name }))
+                .await;
+            assert!(!result.is_error, "{name}: {}", result.content);
+        }
+        let missing = tool
+            .execute(json!({ "chat_id": 7, "attachment_path": "nope.txt" }))
+            .await;
+        assert!(missing.is_error);
+        assert!(missing.content.contains("not found"), "{}", missing.content);
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_sensitive_file_is_not_sent_as_an_attachment() {
+        let (db, dir) = test_db();
+        db.upsert_chat(7, Some("tg-7"), "private").unwrap();
+        let secret = dir.join(".ssh").join("id_rsa");
+        std::fs::create_dir_all(secret.parent().unwrap()).unwrap();
+        std::fs::write(&secret, "key").unwrap();
+        let tool = SendMessageTool::new(
+            registry_with("telegram"),
+            db,
+            "bot".into(),
+            std::collections::HashMap::new(),
+        );
+        let result = tool
+            .execute(json!({ "chat_id": 7, "attachment_path": secret.to_string_lossy() }))
+            .await;
+        assert!(result.is_error, "{}", result.content);
         cleanup(&dir);
     }
 }

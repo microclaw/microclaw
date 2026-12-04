@@ -355,16 +355,19 @@ impl ToolRegistry {
             Box::new(time_math::GetCurrentTimeTool::new(config.timezone.clone())),
             Box::new(time_math::CompareTimeTool::new(config.timezone.clone())),
             Box::new(time_math::CalculateTool::new()),
-            Box::new(send_message::SendMessageTool::new(
-                channel_registry.clone(),
-                db.clone(),
-                if config.bot_username.trim().is_empty() {
-                    "bot".to_string()
-                } else {
-                    config.bot_username.clone()
-                },
-                config.bot_username_overrides(),
-            )),
+            Box::new(
+                send_message::SendMessageTool::new(
+                    channel_registry.clone(),
+                    db.clone(),
+                    if config.bot_username.trim().is_empty() {
+                        "bot".to_string()
+                    } else {
+                        config.bot_username.clone()
+                    },
+                    config.bot_username_overrides(),
+                )
+                .with_working_dir(&config.working_dir, config.working_dir_isolation),
+            ),
             Box::new(a2a::A2AListPeersTool::new(config)),
             Box::new(a2a::A2ASendTool::new(config)),
             Box::new(schedule::ScheduleTaskTool::new(

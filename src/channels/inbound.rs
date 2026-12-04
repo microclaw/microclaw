@@ -1063,7 +1063,9 @@ async fn run_turn_and_deliver(
 
             let outcome = if streamed {
                 InboundOutcome::Replied
-            } else if tap_result.used_send_message_tool {
+            // An approval prompt is the turn's question to the person: it is
+            // shown even when `send_message` already delivered something.
+            } else if tap_result.used_send_message_tool && !tap_result.approval_requested {
                 info!(
                     "{}: suppressing final response for chat {chat_id} because send_message already delivered output",
                     out.channel
@@ -1622,7 +1624,9 @@ pub async fn process_button_tap(state: Arc<AppState>, tap: ButtonTap) -> bool {
 
     match result {
         Ok(response) => {
-            if !tap_result.used_send_message_tool && !response.is_empty() {
+            if (!tap_result.used_send_message_tool || tap_result.approval_requested)
+                && !response.is_empty()
+            {
                 let footer = microclaw::engine::budget::turn_footer(
                     &state.config,
                     state.db.clone(),

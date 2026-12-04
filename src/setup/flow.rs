@@ -607,14 +607,66 @@ fn field_check(platform: &Platform, key: &str, lang: Lang) -> impl Fn(&str) -> R
 }
 
 /// Check the platform credentials. `Ok(identity)` or the platform's reason.
-fn check_platform(platform: &Platform, draft: &Draft, world: &World<'_>) -> Result<String, String> {
+fn check_platform(
+    platform: &Platform,
+    draft: &Draft,
+    world: &World<'_>,
+    lang: Lang,
+) -> Result<String, String> {
     let channel = draft.channel(platform.name);
     match platform.name {
         "telegram" => verify::telegram_me(&world.endpoints, channel.field("bot_token"))
             .map(|name| format!("@{name}")),
         "discord" => verify::discord_me(&world.endpoints, channel.field("bot_token")),
-        "slack" => verify::slack_me(&world.endpoints, channel.field("bot_token")),
+        "slack" => {
+            let bot = verify::slack_bot(&world.endpoints, channel.field("bot_token"))
+                .map_err(|reason| format!("bot token: {reason}"))?;
+            verify::slack_socket(&world.endpoints, channel.field("app_token"))
+                .map_err(|reason| slack_app_token_reason(&reason, lang))?;
+            Ok(bot.identity)
+        }
         _ => Ok(String::new()),
+    }
+}
+
+/// Slack's reason for refusing the app-level token, with what to do.
+pub(crate) fn slack_app_token_reason(reason: &str, lang: Lang) -> String {
+    let hint = match reason {
+        "not_allowed_token_type" => lang.pick(
+            " (this is not an app-level token; it starts with xapp- and is under Basic Information → App-Level Tokens)",
+            "（这不是应用级 token；应用级 token 以 xapp- 开头，在 Basic Information → App-Level Tokens 里）",
+        ),
+        "missing_scope" => lang.pick(
+            " (the app-level token needs the connections:write scope)",
+            "（应用级 token 需要 connections:write 权限）",
+        ),
+        _ => "",
+    };
+    format!("app-level token: {reason}{hint}")
+}
+
+/// Scopes a working Slack bot token still lacks. Best effort; a failed
+/// lookup says nothing.
+fn slack_readiness<U: Ui>(ui: &mut U, draft: &Draft, world: &World<'_>) {
+    let l = ui.lang();
+    let token = draft.channel("slack").field("bot_token").to_string();
+    let Ok(bot) = verify::slack_bot(&world.endpoints, &token) else {
+        return;
+    };
+    let missing = bot.missing_scopes();
+    if !missing.is_empty() {
+        ui.warn(&format!(
+            "{} {}. {}",
+            l.pick(
+                "The bot token lacks these scopes:",
+                "bot token 缺少这些权限："
+            ),
+            missing.join(", "),
+            l.pick(
+                "Add them at api.slack.com/apps → your app → OAuth & Permissions → Bot Token Scopes, then reinstall the app.",
+                "请到 api.slack.com/apps → 你的应用 → OAuth & Permissions → Bot Token Scopes 里添加，然后重新安装应用。",
+            )
+        ));
     }
 }
 
@@ -962,7 +1014,7 @@ fn platform_step<U: Ui>(
                     l.pick("Checking", "正在检查"),
                     platform.label
                 ));
-                check_platform(platform, draft, world)
+                check_platform(platform, draft, world, l)
             };
             match result {
                 Ok(identity) => {
@@ -979,8 +1031,10 @@ fn platform_step<U: Ui>(
                             l.pick(": ", "：")
                         ));
                     }
-                    if platform.name == "discord" {
-                        discord_readiness(ui, draft, world);
+                    match platform.name {
+                        "discord" => discord_readiness(ui, draft, world),
+                        "slack" => slack_readiness(ui, draft, world),
+                        _ => {}
                     }
                 }
                 Err(reason) => {

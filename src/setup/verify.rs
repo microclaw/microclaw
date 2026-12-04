@@ -544,24 +544,89 @@ pub(crate) fn discord_user(
     Ok(Some(name.to_string()))
 }
 
-/// The Slack bot user and workspace for this bot token.
-pub(crate) fn slack_me(endpoints: &Endpoints, bot_token: &str) -> Result<String, String> {
-    let body: serde_json::Value = platform_client(20)?
+/// What Slack says about a bot token.
+pub(crate) struct SlackBot {
+    /// `<bot user> @ <workspace>`.
+    pub identity: String,
+    /// The token's scopes; empty when Slack did not list them.
+    pub scopes: Vec<String>,
+}
+
+/// Scopes the bot needs: to answer, to hear a mention, to read a direct
+/// message and a channel, and to send a file.
+const SLACK_SCOPES: &[&str] = &[
+    "chat:write",
+    "app_mentions:read",
+    "im:history",
+    "channels:history",
+    "files:write",
+];
+
+impl SlackBot {
+    /// The needed scopes this token lacks. Nothing when Slack listed none.
+    pub(crate) fn missing_scopes(&self) -> Vec<&'static str> {
+        if self.scopes.is_empty() {
+            return Vec::new();
+        }
+        SLACK_SCOPES
+            .iter()
+            .copied()
+            .filter(|scope| !self.scopes.iter().any(|have| have == scope))
+            .collect()
+    }
+}
+
+fn slack_error(body: &serde_json::Value) -> String {
+    body.get("error")
+        .and_then(|e| e.as_str())
+        .unwrap_or("Slack refused the token")
+        .to_string()
+}
+
+/// The Slack bot user, workspace and scopes for this bot token.
+pub(crate) fn slack_bot(endpoints: &Endpoints, bot_token: &str) -> Result<SlackBot, String> {
+    let response = platform_client(20)?
         .post(format!("{}/auth.test", endpoints.slack))
         .bearer_auth(bot_token.trim())
+        .send()
+        .map_err(net_error)?;
+    let scopes = response
+        .headers()
+        .get("x-oauth-scopes")
+        .and_then(|v| v.to_str().ok())
+        .map(|list| {
+            list.split(',')
+                .map(|scope| scope.trim().to_string())
+                .filter(|scope| !scope.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let body: serde_json::Value = response.json().map_err(net_error)?;
+    if body.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let text = |key: &str| body.get(key).and_then(|v| v.as_str()).unwrap_or_default();
+        Ok(SlackBot {
+            identity: format!("{} @ {}", text("user"), text("team")),
+            scopes,
+        })
+    } else {
+        Err(slack_error(&body))
+    }
+}
+
+/// Whether this app-level token can open a Socket Mode connection, which
+/// is how the bot receives messages.
+pub(crate) fn slack_socket(endpoints: &Endpoints, app_token: &str) -> Result<(), String> {
+    let body: serde_json::Value = platform_client(20)?
+        .post(format!("{}/apps.connections.open", endpoints.slack))
+        .bearer_auth(app_token.trim())
         .send()
         .map_err(net_error)?
         .json()
         .map_err(net_error)?;
     if body.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-        let text = |key: &str| body.get(key).and_then(|v| v.as_str()).unwrap_or_default();
-        Ok(format!("{} @ {}", text("user"), text("team")))
+        Ok(())
     } else {
-        Err(body
-            .get("error")
-            .and_then(|e| e.as_str())
-            .unwrap_or("Slack refused the token")
-            .to_string())
+        Err(slack_error(&body))
     }
 }
 

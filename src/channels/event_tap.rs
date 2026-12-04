@@ -19,7 +19,7 @@ use tokio::task::JoinHandle;
 /// Outcome of consuming the agent's event stream.
 #[derive(Default, Clone, Copy, Debug)]
 pub struct EventTapResult {
-    /// `true` if any `ToolStart` for the `send_message` tool was observed.
+    /// `true` if a `send_message` tool call finished without an error.
     /// Channel adapters use this to suppress the duplicate final reply when
     /// the agent already delivered output via the `send_message` tool.
     pub used_send_message_tool: bool,
@@ -189,6 +189,7 @@ impl EventTap {
             let mut explicit_percent: Option<u8> = None;
             let mut percent_floor: u8 = 0;
             let mut subagents_running: usize = 0;
+            let mut send_message_calls = std::collections::HashSet::new();
             while let Some(event) = event_rx.recv().await {
                 match &event {
                     AgentEvent::MidTurnInjection { count } => {
@@ -196,9 +197,14 @@ impl EventTap {
                             cb(*count).await;
                         }
                     }
-                    AgentEvent::ToolStart { name, input, .. } => {
+                    AgentEvent::ToolStart {
+                        call_id,
+                        name,
+                        input,
+                        ..
+                    } => {
                         if name == "send_message" {
-                            result.used_send_message_tool = true;
+                            send_message_calls.insert(call_id.clone());
                         }
                         // The agent's own progress reports double as the
                         // explicit percent source for the heartbeat bar.
@@ -208,6 +214,15 @@ impl EventTap {
                             }
                         }
                         last_tool = Some(name.clone());
+                    }
+                    // Only a `send_message` call that went out counts: a failed
+                    // one delivered nothing, so the final reply must be shown.
+                    AgentEvent::ToolResult {
+                        call_id, is_error, ..
+                    } => {
+                        if send_message_calls.remove(call_id) && !*is_error {
+                            result.used_send_message_tool = true;
+                        }
                     }
                     AgentEvent::Iteration { iteration: i } => {
                         iteration = *i;
@@ -426,12 +441,52 @@ mod tests {
             input: serde_json::json!({}),
         })
         .unwrap();
+        tx.send(AgentEvent::ToolResult {
+            call_id: "send-1".into(),
+            name: "send_message".into(),
+            is_error: false,
+            preview: "sent".into(),
+            duration_ms: 1,
+            status_code: None,
+            bytes: 0,
+            error_type: None,
+        })
+        .unwrap();
         drop(tx);
 
         // Drain to keep the forwarder unblocked.
         while tap.replay_rx.recv().await.is_some() {}
         let result = tap.join.await.unwrap();
         assert!(result.used_send_message_tool);
+    }
+
+    #[tokio::test]
+    async fn a_failed_send_message_call_does_not_count_as_delivered() {
+        let (tx, rx) = make_event_channel();
+        let mut tap = EventTap::spawn(rx, None);
+
+        tx.send(AgentEvent::ToolStart {
+            call_id: "send-1".into(),
+            name: "send_message".into(),
+            input: serde_json::json!({}),
+        })
+        .unwrap();
+        tx.send(AgentEvent::ToolResult {
+            call_id: "send-1".into(),
+            name: "send_message".into(),
+            is_error: true,
+            preview: "upload failed".into(),
+            duration_ms: 1,
+            status_code: None,
+            bytes: 0,
+            error_type: Some("tool_error".into()),
+        })
+        .unwrap();
+        drop(tx);
+
+        while tap.replay_rx.recv().await.is_some() {}
+        let result = tap.join.await.unwrap();
+        assert!(!result.used_send_message_tool);
     }
 
     #[tokio::test]

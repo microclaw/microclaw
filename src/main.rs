@@ -317,6 +317,13 @@ struct SetupCommand {
     /// Environment variable that holds a Discord bot token (turns Discord on)
     #[arg(long, value_name = "VAR")]
     discord_token_env: Option<String>,
+    /// Environment variable that holds a Slack bot token, xoxb-… (turns
+    /// Slack on; needs --slack-app-token-env too)
+    #[arg(long, value_name = "VAR")]
+    slack_bot_token_env: Option<String>,
+    /// Environment variable that holds a Slack app-level token, xapp-…
+    #[arg(long, value_name = "VAR")]
+    slack_app_token_env: Option<String>,
     /// Owner of the bot on a channel, as <channel>=<id> (repeatable)
     #[arg(long = "operator", value_name = "CHANNEL=ID")]
     operators: Vec<String>,
@@ -345,6 +352,8 @@ impl SetupCommand {
             base_url: self.base_url.clone(),
             telegram_token_env: self.telegram_token_env.clone(),
             discord_token_env: self.discord_token_env.clone(),
+            slack_bot_token_env: self.slack_bot_token_env.clone(),
+            slack_app_token_env: self.slack_app_token_env.clone(),
             operators: self.operators.clone(),
             web_password_env: self.web_password_env.clone(),
             data_dir: self.data_dir.clone(),
