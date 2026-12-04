@@ -1,6 +1,6 @@
 # RFC 0003: Session Forking Model
 
-- Status: Draft
+- Status: Implemented
 - Owner: storage/web/agent
 - Target Phase: Phase 3
 - Last Updated: 2026-02-19

@@ -1,6 +1,6 @@
 # RFC 0001: Web Authentication and Authorization Model
 
-- Status: Draft
+- Status: Implemented
 - Owner: runtime/web
 - Target Phase: Phase 1
 - Last Updated: 2026-02-19

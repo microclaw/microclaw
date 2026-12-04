@@ -5338,7 +5338,6 @@ mod tests {
         Message, MessagesResponse, ResponseContentBlock, ToolDefinition, Usage,
     };
     use serde_json::json;
-    use std::path::Path;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
 

@@ -1,6 +1,6 @@
 # RFC 0004: Metrics and Tracing Naming Standard
 
-- Status: Draft
+- Status: Implemented
 - Owner: runtime/observability
 - Target Phase: Phase 4
 - Last Updated: 2026-02-19

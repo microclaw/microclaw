@@ -1,6 +1,6 @@
 # RFC 0002: Hooks Platform MVP
 
-- Status: Draft
+- Status: Implemented
 - Owner: agent runtime/tools
 - Target Phase: Phase 2
 - Last Updated: 2026-02-19
