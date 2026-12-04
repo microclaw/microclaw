@@ -19,7 +19,8 @@ use tokio::task::JoinHandle;
 /// Outcome of consuming the agent's event stream.
 #[derive(Default, Clone, Copy, Debug)]
 pub struct EventTapResult {
-    /// `true` if a `send_message` tool call finished without an error.
+    /// `true` if a `send_message` tool call that carried text finished
+    /// without an error.
     /// Channel adapters use this to suppress the duplicate final reply when
     /// the agent already delivered output via the `send_message` tool.
     pub used_send_message_tool: bool,
@@ -203,7 +204,14 @@ impl EventTap {
                         input,
                         ..
                     } => {
-                        if name == "send_message" {
+                        // A `send_message` call that carries text is the
+                        // answer itself. One that only sends a file is not:
+                        // the final reply still has to be shown.
+                        let has_text = input
+                            .get("text")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|text| !text.trim().is_empty());
+                        if name == "send_message" && has_text {
                             send_message_calls.insert(call_id.clone());
                         }
                         // The agent's own progress reports double as the
@@ -438,7 +446,7 @@ mod tests {
         tx.send(AgentEvent::ToolStart {
             call_id: "send-1".into(),
             name: "send_message".into(),
-            input: serde_json::json!({}),
+            input: serde_json::json!({ "text": "hi" }),
         })
         .unwrap();
         tx.send(AgentEvent::ToolResult {
@@ -461,6 +469,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_file_only_send_message_call_keeps_the_final_reply() {
+        let (tx, rx) = make_event_channel();
+        let mut tap = EventTap::spawn(rx, None);
+
+        tx.send(AgentEvent::ToolStart {
+            call_id: "send-1".into(),
+            name: "send_message".into(),
+            input: serde_json::json!({ "attachment_path": "a.txt", "caption": "a.txt" }),
+        })
+        .unwrap();
+        tx.send(AgentEvent::ToolResult {
+            call_id: "send-1".into(),
+            name: "send_message".into(),
+            is_error: false,
+            preview: "sent".into(),
+            duration_ms: 1,
+            status_code: None,
+            bytes: 0,
+            error_type: None,
+        })
+        .unwrap();
+        drop(tx);
+
+        while tap.replay_rx.recv().await.is_some() {}
+        let result = tap.join.await.unwrap();
+        assert!(!result.used_send_message_tool);
+    }
+
+    #[tokio::test]
     async fn a_failed_send_message_call_does_not_count_as_delivered() {
         let (tx, rx) = make_event_channel();
         let mut tap = EventTap::spawn(rx, None);
@@ -468,7 +505,7 @@ mod tests {
         tx.send(AgentEvent::ToolStart {
             call_id: "send-1".into(),
             name: "send_message".into(),
-            input: serde_json::json!({}),
+            input: serde_json::json!({ "text": "hi" }),
         })
         .unwrap();
         tx.send(AgentEvent::ToolResult {

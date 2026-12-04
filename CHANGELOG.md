@@ -4,6 +4,13 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## 1.8.1 - 2026-12-04
+
+A patch from live tests of Telegram and Discord in a real client: private chat, first-chat onboarding, commands, approval buttons, group mentions and file sending all work on both; one bug turned up.
+
+### Fixed
+- **A reply could be lost when the bot also sent a file.** Asked for an answer and a file in one message ("say who you are, then send me hello.txt"), the bot sent the file and nothing else: the final reply was held back as a duplicate of the `send_message` call that carried the file. Only a `send_message` call that carries text counts as the answer now; after a file-only call the final reply is shown. Found in a live Telegram group test.
+
 ## 1.8.0 - 2026-12-04
 
 The Feishu / Lark channel is removed, and a live test of Slack fixed file sending, approval prompts and setup's token checks. MicroClaw now talks to Telegram, Discord, Slack, the Web console and the generic webhook channel.
