@@ -48,6 +48,10 @@ pub struct SetupOptions {
     pub telegram_token_env: Option<String>,
     /// Name of the environment variable that holds the Discord bot token.
     pub discord_token_env: Option<String>,
+    /// Names of the environment variables that hold the Slack bot token
+    /// (`xoxb-…`) and app-level token (`xapp-…`).
+    pub slack_bot_token_env: Option<String>,
+    pub slack_app_token_env: Option<String>,
     /// `<channel>=<id>`, repeatable.
     pub operators: Vec<String>,
     /// Name of the environment variable that holds a new Web console password.
@@ -177,6 +181,28 @@ fn apply_flags(draft: &mut Draft, options: &SetupOptions) -> Result<(), MicroCla
         }
         channel.set("bot_token", token);
     }
+    match (
+        options.slack_bot_token_env.as_deref(),
+        options.slack_app_token_env.as_deref(),
+    ) {
+        (Some(bot), Some(app)) => {
+            let bot = env_value(bot)?;
+            let app = env_value(app)?;
+            let channel = draft.channel_mut("slack");
+            channel.enabled = true;
+            if channel.field("bot_token") != bot || channel.field("app_token") != app {
+                channel.identity.clear();
+            }
+            channel.set("bot_token", bot);
+            channel.set("app_token", app);
+        }
+        (None, None) => {}
+        _ => {
+            return Err(config_error(
+                "Slack needs both tokens: --slack-bot-token-env and --slack-app-token-env.",
+            ))
+        }
+    }
     for entry in &options.operators {
         let Some((channel, id)) = entry.split_once('=') else {
             return Err(config_error(format!(
@@ -286,6 +312,26 @@ fn unattended(draft: &mut Draft, world: &World<'_>, lang: Lang) -> Result<(), Mi
                     println!("Add the bot to a server: {}", app.invite_url());
                 }
             }
+        }
+        let slack = draft.channel("slack").clone();
+        if slack.enabled && !slack.multi_account && slack.identity.is_empty() {
+            let bot = verify::slack_bot(&world.endpoints, slack.field("bot_token"))
+                .map_err(|reason| config_error(format!("Slack refused the bot token: {reason}")))?;
+            verify::slack_socket(&world.endpoints, slack.field("app_token")).map_err(|reason| {
+                config_error(format!(
+                    "Slack refused the {}",
+                    flow::slack_app_token_reason(&reason, lang)
+                ))
+            })?;
+            println!("Slack bot {}.", bot.identity);
+            let missing = bot.missing_scopes();
+            if !missing.is_empty() {
+                println!(
+                    "Warning: the Slack bot token lacks these scopes: {} (api.slack.com/apps → OAuth & Permissions).",
+                    missing.join(", ")
+                );
+            }
+            draft.channel_mut("slack").identity = bot.identity;
         }
     }
     Ok(())

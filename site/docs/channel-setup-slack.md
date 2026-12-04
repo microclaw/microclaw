@@ -22,6 +22,8 @@ title: Channel Setup - Slack
    - `im:history`
    - `mpim:history`
    - `app_mentions:read`
+   - `files:write` (the bot sends files)
+   - `files:read` (the bot reads files you send it)
 5. Install app to workspace and copy bot token (`xoxb-...`).
 6. Enable events and add bot events:
    - `message.channels`
@@ -29,6 +31,15 @@ title: Channel Setup - Slack
    - `message.im`
    - `message.mpim`
    - `app_mention`
+
+## Using the bot in Slack
+
+- **Direct message:** open the app under **Apps** and write to it.
+- **Channel:** invite it first (`/invite @YourBot`), then mention it: `@YourBot hello`.
+- **Commands:** Slack keeps every message that starts with `/` for its own commands and answers "not a valid command". Put a space before the slash (` /usage`, ` /skills`), or in a channel mention the bot first (`@YourBot /usage`).
+- **Files:** the bot uploads with Slack's current upload calls (`files.getUploadURLExternal` and `files.completeUploadExternal`), which need the `files:write` scope. An empty file cannot be sent.
+
+`microclaw setup` checks both tokens with Slack (the bot token with `auth.test`, the app-level token by opening a Socket Mode connection) and names the scopes above that the bot token lacks.
 
 ## Account-based Setup
 

@@ -264,6 +264,8 @@ pub struct SlackAdapter {
     name: String,
     bot_token: String,
     http_client: reqwest::Client,
+    /// Web API root; only tests point it elsewhere.
+    api_base: String,
 }
 
 static SLACK_ASSISTANT_THREADS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
@@ -537,6 +539,7 @@ impl SlackAdapter {
             name,
             bot_token,
             http_client: reqwest::Client::new(),
+            api_base: "https://slack.com/api".to_string(),
         }
     }
 
@@ -568,7 +571,7 @@ impl SlackAdapter {
     ) -> Result<serde_json::Value, String> {
         let resp = self
             .http_client
-            .post(format!("https://slack.com/api/{method}"))
+            .post(format!("{}/{method}", self.api_base))
             .header(
                 reqwest::header::AUTHORIZATION,
                 format!("Bearer {}", self.bot_token),
@@ -606,7 +609,9 @@ impl SlackAdapter {
         Ok(ts.filter(|_| single))
     }
 
-    /// Upload a file to a channel or thread with `files.upload`.
+    /// Upload a file to a channel or thread. Slack retired `files.upload`;
+    /// this is its replacement: ask for an upload URL, send the bytes there,
+    /// then complete the upload into the channel.
     async fn upload_file(
         &self,
         channel: &str,
@@ -623,32 +628,62 @@ impl SlackAdapter {
         let bytes = tokio::fs::read(file_path)
             .await
             .map_err(|e| format!("Failed to read file to upload: {e}"))?;
-
-        let mut form = reqwest::multipart::Form::new()
-            .text("channels", channel.to_string())
-            .part(
-                "file",
-                reqwest::multipart::Part::bytes(bytes).file_name(filename),
-            );
-        if let Some(comment) = initial_comment {
-            form = form.text("initial_comment", comment.to_string());
-        }
-        if let Some(ts) = thread_ts {
-            form = form.text("thread_ts", ts.to_string());
+        if bytes.is_empty() {
+            return Err(format!("Slack does not accept an empty file: {filename}"));
         }
 
+        let length = bytes.len().to_string();
         let resp = self
             .http_client
-            .post("https://slack.com/api/files.upload")
+            .get(format!("{}/files.getUploadURLExternal", self.api_base))
             .header(
                 reqwest::header::AUTHORIZATION,
                 format!("Bearer {}", self.bot_token),
             )
-            .multipart(form)
+            .query(&[("filename", filename.as_str()), ("length", length.as_str())])
+            .send()
+            .await
+            .map_err(|e| format!("Slack files.getUploadURLExternal request failed: {e}"))?;
+        let ticket = Self::api_result("files.getUploadURLExternal", resp).await?;
+        let field = |key: &str| {
+            ticket
+                .get(key)
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.is_empty())
+                .map(ToOwned::to_owned)
+                .ok_or_else(|| format!("Slack files.getUploadURLExternal returned no {key}"))
+        };
+        let upload_url = field("upload_url")?;
+        let file_id = field("file_id")?;
+
+        let sent = self
+            .http_client
+            .post(&upload_url)
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .body(bytes)
             .send()
             .await
             .map_err(|e| format!("Failed to upload Slack file: {e}"))?;
-        Self::api_result("files.upload", resp).await.map(|_| ())
+        if !sent.status().is_success() {
+            return Err(format!(
+                "Failed to upload Slack file: HTTP {}",
+                sent.status()
+            ));
+        }
+
+        let mut body = serde_json::json!({
+            "files": [{ "id": file_id, "title": filename }],
+            "channel_id": channel,
+        });
+        if let Some(comment) = initial_comment.filter(|c| !c.trim().is_empty()) {
+            body["initial_comment"] = serde_json::json!(comment);
+        }
+        if let Some(ts) = thread_ts {
+            body["thread_ts"] = serde_json::json!(ts);
+        }
+        self.call("files.completeUploadExternal", &body)
+            .await
+            .map(|_| ())
     }
 }
 
@@ -2006,5 +2041,113 @@ inbound_image_max_mb: 0
             extract_assistant_event_channel_user(&event),
             Some(("D123".to_string(), "U456".to_string()))
         );
+    }
+    /// A stand-in Slack Web API for the three upload calls.
+    async fn upload_stand_in() -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    ) {
+        use axum::routing::{get, post};
+        type Seen = std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>;
+        let seen: Seen = Default::default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let upload_url = format!("{base}/upload/F123");
+        let app = axum::Router::new()
+            .route(
+                "/api/files.getUploadURLExternal",
+                get({
+                    let seen = seen.clone();
+                    move |axum::extract::RawQuery(q): axum::extract::RawQuery| {
+                        let seen = seen.clone();
+                        let upload_url = upload_url.clone();
+                        async move {
+                            seen.lock()
+                                .unwrap()
+                                .push(("ticket".into(), q.unwrap_or_default()));
+                            axum::Json(serde_json::json!({
+                                "ok": true, "upload_url": upload_url, "file_id": "F123"
+                            }))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/upload/F123",
+                post({
+                    let seen = seen.clone();
+                    move |body: String| {
+                        let seen = seen.clone();
+                        async move {
+                            seen.lock().unwrap().push(("bytes".into(), body));
+                            "OK"
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/api/files.completeUploadExternal",
+                post({
+                    let seen = seen.clone();
+                    move |body: String| {
+                        let seen = seen.clone();
+                        async move {
+                            seen.lock().unwrap().push(("complete".into(), body));
+                            axum::Json(serde_json::json!({ "ok": true }))
+                        }
+                    }
+                }),
+            );
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("{base}/api"), seen)
+    }
+
+    #[tokio::test]
+    async fn an_attachment_goes_through_the_external_upload_calls() {
+        let (api_base, seen) = upload_stand_in().await;
+        let mut adapter = SlackAdapter::new("slack".into(), "xoxb-test".into());
+        adapter.api_base = api_base;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("hello.txt");
+        std::fs::write(&file, "hello").unwrap();
+
+        adapter
+            .send_attachment("C1:1700000000.000100", &file, Some("a note"))
+            .await
+            .expect("upload");
+
+        let seen = seen.lock().unwrap().clone();
+        let steps: Vec<&str> = seen.iter().map(|(step, _)| step.as_str()).collect();
+        assert_eq!(steps, ["ticket", "bytes", "complete"]);
+        assert!(seen[0].1.contains("filename=hello.txt"), "{}", seen[0].1);
+        assert!(seen[0].1.contains("length=5"), "{}", seen[0].1);
+        assert_eq!(seen[1].1, "hello");
+        let complete: serde_json::Value = serde_json::from_str(&seen[2].1).unwrap();
+        assert_eq!(complete["files"][0]["id"], "F123");
+        assert_eq!(complete["files"][0]["title"], "hello.txt");
+        assert_eq!(complete["channel_id"], "C1");
+        assert_eq!(complete["thread_ts"], "1700000000.000100");
+        assert_eq!(complete["initial_comment"], "a note");
+    }
+
+    #[tokio::test]
+    async fn an_empty_file_is_refused_before_any_call() {
+        let (api_base, seen) = upload_stand_in().await;
+        let mut adapter = SlackAdapter::new("slack".into(), "xoxb-test".into());
+        adapter.api_base = api_base;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("empty.txt");
+        std::fs::write(&file, "").unwrap();
+
+        let err = adapter
+            .send_attachment("C1", &file, None)
+            .await
+            .expect_err("empty file");
+        assert!(err.contains("empty file"), "{err}");
+        assert!(seen.lock().unwrap().is_empty());
     }
 }

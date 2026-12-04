@@ -33,6 +33,10 @@ After a Telegram token is accepted, setup asks you to send any message to the bo
 
 After a Discord token is accepted, setup checks two things that stop a new bot from answering: it warns when **Message Content Intent** is off in the developer portal (Discord then refuses the bot's connection), and when the bot is in no server yet it prints the link that adds it to one.
 
+### Slack
+
+Setup checks both Slack tokens: the bot token (`xoxb-…`) and the app-level token (`xapp-…`), which the bot needs to receive messages. A refused app-level token is named as such, so a pasted bot token in its place is caught here. When the bot token works but lacks a scope the bot needs (to post, to hear a mention, to read a direct message or a channel, to send a file), setup lists the missing scopes.
+
 ### Personality in the first chat
 
 By default the bot settles its personality in its first private conversation with the owner: it asks what it should be called, what to call you, and how it should talk, then writes `<data_dir>/SOUL.md` and does not ask again. In step-by-step mode you can answer the same three questions in the terminal instead, or keep the default personality. See [Persona](./persona) for what `SOUL.md` can hold.
@@ -90,6 +94,7 @@ microclaw setup --yes \
 | `--model <name>`, `--base-url <url>` | model name; base URL for `custom` and self-hosted providers |
 | `--telegram-token-env <VAR>` | turns Telegram on with the token in that variable |
 | `--discord-token-env <VAR>` | turns Discord on with the token in that variable |
+| `--slack-bot-token-env <VAR>`, `--slack-app-token-env <VAR>` | turn Slack on with the bot token (`xoxb-…`) and the app-level token (`xapp-…`) in those variables; both are needed |
 | `--operator <channel>=<id>` | owner of the bot on a channel (repeatable) |
 | `--web-password-env <VAR>` | sets the Web console password |
 | `--data-dir <dir>` | where the bot keeps its data |

@@ -15,7 +15,13 @@ The Feishu / Lark channel is removed.
   - **What a bridged Feishu loses:** a reply is one text message. Approval prompts are text (reply `1` / `2` / `3`) instead of card buttons; there is no edit-in-place progress message, no pinning, no reaction replies, no file sending or receiving, no topic mode, and the long-connection mode is the bridge's job.
   - **Also removed with it:** the Feishu step in `microclaw setup`, the Feishu section of the Web console's channel settings, the `channel-feishu` cargo feature, the `feishu_bot_username` field of `PUT /api/v1/config`, the legacy `show_progress` switch, and the Feishu-only rules around `send_message` (the reaction protocol in the system prompt and the text-reply restriction).
   - **Existing data stays:** Feishu chats, messages and memories already in the database are kept and stay visible in the Web console; nothing is deleted.
+### Added
+- **`microclaw setup` checks Slack fully.** The app-level token (`xapp-…`) is now checked too, by opening a Socket Mode connection; before, only the bot token was checked and a wrong app-level token showed up later as a bot that never answers. Setup also lists the scopes the bot token lacks. `--yes` runs can set Slack up with `--slack-bot-token-env` and `--slack-app-token-env`.
+
 ### Fixed
+- **Slack: the bot could not send files.** Slack retired the `files.upload` call, so every attachment and voice reply failed with `method_deprecated`. The bot now uses Slack's current upload calls (`files.getUploadURLExternal`, `files.completeUploadExternal`); the bot token needs the `files:write` scope.
+- **An approval prompt could arrive as buttons with no text.** When a `send_message` call had run earlier in the same turn, the final reply was held back as a duplicate, including the text that says which tool and command wait for approval. An approval prompt is now always shown. A `send_message` call that failed no longer counts as a delivered reply either, so the answer is not swallowed after a failed upload.
+- **`send_message` attachments:** a relative `attachment_path` was looked up in the server's start folder, not in the chat's workspace where the bot's file tools and shell commands write. It is now looked up in the chat's workspace and its `tmp/` folder. Sensitive paths (`.ssh`, `.env`, credentials) are refused as attachments, as they already were in the file tools.
 - **Web console, role picker:** a role chosen right after typing a chat id could snap back to "Default persona" and leave Apply disabled, because the answer to an earlier keystroke's request arrived late and replaced the choice. Only the newest answer counts now, and it never replaces a role picked in the meantime.
 
 ## 1.7.1 - 2026-12-03

@@ -54,6 +54,8 @@ impl Stand {
                     .route("/users/@me/guilds", get(discord_guilds))
                     .route("/users/:id", get(discord_user))
                     .route("/applications/@me", get(discord_app))
+                    .route("/auth.test", post(slack_auth_test))
+                    .route("/apps.connections.open", post(slack_connections_open))
                     .with_state(state);
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 tx.send(listener.local_addr().unwrap()).unwrap();
@@ -159,6 +161,51 @@ fn discord_token(headers: &HeaderMap) -> Result<&'static str, (StatusCode, Json<
 }
 
 type DiscordReply = Result<Json<Value>, (StatusCode, Json<Value>)>;
+
+/// A Slack bot token with every scope the bot needs.
+const SLACK_BOT_TOKEN: &str = "xoxb-full-scopes";
+/// A Slack bot token that can only post.
+const THIN_SLACK_BOT_TOKEN: &str = "xoxb-thin-scopes";
+const SLACK_APP_TOKEN: &str = "xapp-good";
+
+fn bearer(headers: &HeaderMap) -> String {
+    headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or_default()
+        .to_string()
+}
+
+async fn slack_auth_test(headers: HeaderMap) -> ([(&'static str, &'static str); 1], Json<Value>) {
+    let scopes = match bearer(&headers).as_str() {
+        SLACK_BOT_TOKEN => {
+            "chat:write,app_mentions:read,files:write,channels:history,groups:history,im:history"
+        }
+        THIN_SLACK_BOT_TOKEN => "chat:write",
+        _ => {
+            return (
+                [("x-oauth-scopes", "")],
+                Json(json!({"ok": false, "error": "invalid_auth"})),
+            )
+        }
+    };
+    (
+        [("x-oauth-scopes", scopes)],
+        Json(json!({"ok": true, "user": "clawbot", "team": "Test Team"})),
+    )
+}
+
+async fn slack_connections_open(headers: HeaderMap) -> Json<Value> {
+    let token = bearer(&headers);
+    Json(if token == SLACK_APP_TOKEN {
+        json!({"ok": true, "url": "wss://example.invalid/link"})
+    } else if token.starts_with("xoxb-") {
+        json!({"ok": false, "error": "not_allowed_token_type"})
+    } else {
+        json!({"ok": false, "error": "invalid_auth"})
+    })
+}
 
 async fn discord_me(headers: HeaderMap) -> DiscordReply {
     discord_token(&headers)?;
@@ -700,6 +747,118 @@ fn unattended_run_with_a_discord_token() {
         "{error}"
     );
     assert!(!other.exists());
+}
+
+#[test]
+fn slack_tokens_are_both_checked_and_missing_scopes_are_named() {
+    let stand = Stand::start();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("microclaw.config.yaml");
+    let mut world = world(&stand, &checked);
+    let script = [
+        "",                             // quick start
+        "custom",                       // provider
+        GOOD_KEY,                       // key
+        &format!("{}/v1", stand.url()), // base URL
+        "test-model",                   // model
+        "4",                            // slack only
+        THIN_SLACK_BOT_TOKEN,           // accepted by Slack
+        "xapp-revoked",                 // refused
+        "1",                            // enter them again
+        THIN_SLACK_BOT_TOKEN,
+        SLACK_APP_TOKEN,
+        "U0OWNER", // the owner
+        "",        // review: save and finish
+        "3",       // what next: not now
+    ]
+    .join("\n")
+        + "\n";
+    let mut ui = scripted(&script);
+    let result = setup_with(&mut ui, &options_in(dir.path()), &path, &mut world);
+    let text = out(ui);
+    let result = result.unwrap_or_else(|e| panic!("{e}\n{text}"));
+    assert!(result.saved, "{text}");
+
+    assert!(
+        text.contains("Slack refused the credentials: app-level token: invalid_auth"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Slack accepted the credentials: clawbot @ Test Team"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "lacks these scopes: app_mentions:read, im:history, channels:history, files:write"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains(SLACK_APP_TOKEN), "{text}");
+    let config = Config::load_from_path(&path).unwrap();
+    assert_eq!(
+        config.operators_for("slack"),
+        Some(vec!["U0OWNER".to_string()])
+    );
+}
+
+#[test]
+fn unattended_run_with_slack_tokens() {
+    let stand = Stand::start();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("microclaw.config.yaml");
+    let mut world = world(&stand, &checked);
+    let key_var = "MICROCLAW_SETUP_TEST_KEY_S";
+    let bot_var = "MICROCLAW_SETUP_TEST_SLACK_BOT";
+    let app_var = "MICROCLAW_SETUP_TEST_SLACK_APP";
+    std::env::set_var(key_var, GOOD_KEY);
+    std::env::set_var(bot_var, SLACK_BOT_TOKEN);
+    std::env::set_var(app_var, SLACK_APP_TOKEN);
+    let options = SetupOptions {
+        yes: true,
+        provider: Some("custom".into()),
+        api_key_env: Some(key_var.into()),
+        base_url: Some(format!("{}/v1", stand.url())),
+        model: Some("test-model".into()),
+        slack_bot_token_env: Some(bot_var.into()),
+        slack_app_token_env: Some(app_var.into()),
+        operators: vec!["slack=U0OWNER".into()],
+        ..options_in(dir.path())
+    };
+    let mut ui = scripted("");
+    let result = setup_with(&mut ui, &options, &path, &mut world).unwrap();
+    assert!(result.saved);
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains(SLACK_BOT_TOKEN) && saved.contains(SLACK_APP_TOKEN));
+    let config = Config::load_from_path(&path).unwrap();
+    assert_eq!(
+        config.operators_for("slack"),
+        Some(vec!["U0OWNER".to_string()])
+    );
+
+    // The bot token in place of the app-level token stops the run.
+    std::env::set_var(app_var, SLACK_BOT_TOKEN);
+    let other = dir.path().join("other.config.yaml");
+    let mut ui = scripted("");
+    let error = setup_with(&mut ui, &options, &other, &mut world).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Slack refused the app-level token: not_allowed_token_type"),
+        "{error}"
+    );
+    assert!(!other.exists());
+
+    // One token without the other is a usage error.
+    let half = SetupOptions {
+        slack_app_token_env: None,
+        ..options
+    };
+    let mut ui = scripted("");
+    let error = setup_with(&mut ui, &half, &other, &mut world).unwrap_err();
+    assert!(
+        error.to_string().contains("Slack needs both tokens"),
+        "{error}"
+    );
 }
 
 #[test]
