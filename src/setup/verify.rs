@@ -258,8 +258,6 @@ pub(crate) struct Endpoints {
     pub telegram: String,
     pub discord: String,
     pub slack: String,
-    /// Empty = derive from the Feishu `domain` answer.
-    pub feishu: String,
 }
 
 impl Default for Endpoints {
@@ -275,7 +273,6 @@ impl Default for Endpoints {
             telegram: from_env("MICROCLAW_SETUP_TELEGRAM_API", "https://api.telegram.org"),
             discord: from_env("MICROCLAW_SETUP_DISCORD_API", "https://discord.com/api/v10"),
             slack: from_env("MICROCLAW_SETUP_SLACK_API", "https://slack.com/api"),
-            feishu: from_env("MICROCLAW_SETUP_FEISHU_API", ""),
         }
     }
 }
@@ -564,46 +561,6 @@ pub(crate) fn slack_me(endpoints: &Endpoints, bot_token: &str) -> Result<String,
             .get("error")
             .and_then(|e| e.as_str())
             .unwrap_or("Slack refused the token")
-            .to_string())
-    }
-}
-
-/// The Open Platform base URL for a Feishu `domain` answer.
-pub(crate) fn feishu_base(endpoints: &Endpoints, domain: &str) -> String {
-    if !endpoints.feishu.is_empty() {
-        return endpoints.feishu.clone();
-    }
-    match domain.trim() {
-        "" | "feishu" => "https://open.feishu.cn".to_string(),
-        "lark" => "https://open.larksuite.com".to_string(),
-        custom => custom.trim_end_matches('/').to_string(),
-    }
-}
-
-/// Check a Feishu / Lark app id and secret by asking for a tenant token.
-pub(crate) fn feishu_check(
-    endpoints: &Endpoints,
-    app_id: &str,
-    app_secret: &str,
-    domain: &str,
-) -> Result<(), String> {
-    let body: serde_json::Value = platform_client(20)?
-        .post(format!(
-            "{}/open-apis/auth/v3/tenant_access_token/internal",
-            feishu_base(endpoints, domain)
-        ))
-        .json(&serde_json::json!({ "app_id": app_id.trim(), "app_secret": app_secret.trim() }))
-        .send()
-        .map_err(net_error)?
-        .json()
-        .map_err(net_error)?;
-    if body.get("code").and_then(|c| c.as_i64()) == Some(0) {
-        Ok(())
-    } else {
-        Err(body
-            .get("msg")
-            .and_then(|m| m.as_str())
-            .unwrap_or("the app id or secret was refused")
             .to_string())
     }
 }

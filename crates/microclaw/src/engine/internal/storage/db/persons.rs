@@ -126,16 +126,16 @@ mod tests {
         assert_eq!(db.link_sender_keys("discord:9", "telegram:1").unwrap(), p);
         assert_eq!(db.person_keys_for("telegram:1").unwrap().len(), 3);
         // Two persons merge.
-        db.link_sender_keys("feishu:a", "feishu:b").unwrap();
-        db.link_sender_keys("telegram:1", "feishu:a").unwrap();
-        assert_eq!(db.person_keys_for("feishu:b").unwrap().len(), 5);
+        db.link_sender_keys("discord:a", "discord:b").unwrap();
+        db.link_sender_keys("telegram:1", "discord:a").unwrap();
+        assert_eq!(db.person_keys_for("discord:b").unwrap().len(), 5);
         assert!(db.link_sender_keys("x:1", "x:1").is_err());
 
         assert!(db.unlink_sender_key("discord:9").unwrap());
         assert!(!db.unlink_sender_key("discord:9").unwrap());
         assert_eq!(db.person_keys_for("discord:9").unwrap(), vec!["discord:9"]);
         assert_eq!(db.person_keys_for("telegram:1").unwrap().len(), 4);
-        for k in ["slack:U1", "feishu:a", "feishu:b"] {
+        for k in ["slack:U1", "discord:a", "discord:b"] {
             db.unlink_sender_key(k).unwrap();
         }
         // The last key left alone is no longer linked to anyone.

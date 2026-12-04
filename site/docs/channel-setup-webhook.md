@@ -12,12 +12,13 @@ two plain HTTP calls:
 - **outbound**: MicroClaw `POST`s each reply to the bridge (or runs a command)
 
 A message from this channel goes through the same pipeline as Telegram or
-Feishu: duplicate drop, slash commands, group mention gating, the agent run,
+Slack: duplicate drop, slash commands, group mention gating, the agent run,
 the delivery outbox. What the channel cannot do (edit a message, buttons,
 files) is listed in the [capability matrix](./generated-channel-capabilities).
 
 It replaces the DingTalk, QQ, WhatsApp, Signal, Nostr and Email channels
-removed in 1.0.0, and the Weixin and IRC channels removed in 1.1.1. See
+removed in 1.0.0, the Weixin and IRC channels removed in 1.1.1, and the
+Feishu / Lark channel removed in 1.8.0. See
 [Migrating from the removed channels](#migrating-from-the-removed-channels).
 
 ## Configuration
@@ -211,6 +212,13 @@ did talk to the platform themselves, so the bridge is new work: a small
 program that connects to Weixin or to your IRC server and speaks the two
 HTTP calls above.
 
+MicroClaw 1.8.0 removes the `feishu` channel (Feishu / Lark). Nobody on the project could test it against a live tenant any more, and an adapter that is not tested breaks without anyone noticing.
+The bridge is new work here too: a small program that receives Feishu events
+(`im.message.receive_v1`), calls the inbound endpoint above, and sends each
+reply with the Feishu Open API. A reply is one text message, so approval
+prompts are text (reply `1` / `2` / `3`) and there are no progress edits,
+pinned messages, reactions or files.
+
 A config file that still has one of these sections fails at load with a
 message that points here, and `microclaw upgrade --dry-run` prints the
 `channels.webhook.accounts.<name>` block that replaces it, filled in from
@@ -230,6 +238,7 @@ To migrate:
    | `imessage` | `service` | No replacement in the Server. An `outbound_command` that calls `osascript` works on macOS if you also feed inbound messages yourself. |
    | `weixin` (1.1.1) | `webhook_token`, `allowed_user_ids`, `accounts.<id>`, `base_url`, `cdn_base_url` | A bridge that logs in to the Weixin iLink bot API, long-polls for messages and sends replies; `outbound_url`, `token`, `allowed_senders`. Each Weixin account becomes a webhook account `weixin-<id>`. |
    | `irc` (1.1.1) | `server`, `port`, `nick`, `channels`, `password`, `tls`, `mention_required`, `experimental` | An IRC bot that joins your channels and relays lines both ways; `outbound_url`, `token`. Mention filtering moves into the bridge; `experimental` goes away. |
+   | `feishu` (1.8.0) | `app_id`, `app_secret`, `domain`, `connection_mode`, `allowed_chats`, `webhook_path`, `verification_token`, `encrypt_key`, `topic_mode`, `ack_reaction`, `accounts.<id>` | A bridge that signs in with your app id and secret, receives Feishu events and sends replies with the Open API; `outbound_url`, `token`. Chat filtering (`allowed_chats`) moves into the bridge. |
 
 2. Point the bridge's inbound call at
    `/api/v1/channels/webhook/<name>/messages` and send the documented body.

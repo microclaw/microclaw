@@ -1,7 +1,7 @@
 //! Shared voice/audio inbound transcription used by channel adapters.
 //!
 //! Each platform exposes audio bytes differently (Telegram voice, Discord
-//! attachment, Slack file, Feishu audio message), but once we have raw bytes
+//! attachment, Slack file), but once we have raw bytes
 //! the dispatch into the configured STT provider — OpenAI Whisper or a local
 //! command — is the same. This module owns that dispatch and the format used
 //! when injecting transcription into the inbound text the agent sees.

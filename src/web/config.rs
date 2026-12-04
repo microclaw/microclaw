@@ -190,7 +190,6 @@ const CHANNEL_BOT_USERNAME_KEYS: &[(&str, &str)] = &[
     ("telegram_bot_username", "telegram"),
     ("discord_bot_username", "discord"),
     ("slack_bot_username", "slack"),
-    ("feishu_bot_username", "feishu"),
     ("web_bot_username", "web"),
 ];
 
@@ -1171,7 +1170,6 @@ fn build_config_update(
     set_channel_bot_username("telegram", body.telegram_bot_username.as_deref());
     set_channel_bot_username("discord", body.discord_bot_username.as_deref());
     set_channel_bot_username("slack", body.slack_bot_username.as_deref());
-    set_channel_bot_username("feishu", body.feishu_bot_username.as_deref());
     set_channel_bot_username("web", body.web_bot_username.as_deref());
 
     if let Some(channel_configs) = body.channel_configs {
@@ -1618,7 +1616,7 @@ channels:
                 "web_bot_username": "  ",
                 "channel_configs": {
                     "telegram": {"bot_token": "", "bot_username": " "},
-                    "feishu": {"app_id": ""}
+                    "slack": {"app_token": ""}
                 }
             }),
         );

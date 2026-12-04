@@ -48,7 +48,6 @@ default = [
     "channel-telegram",
     "channel-discord",
     "channel-slack",
-    "channel-feishu",
     "channel-webhook",
 ]
 embedded-web-ui = []
@@ -58,7 +57,6 @@ embedded-web-ui = []
 channel-telegram = ["dep:teloxide"]
 channel-discord = ["dep:serenity"]
 channel-slack = []
-channel-feishu = []
 channel-webhook = []
 sqlite-vec = ["microclaw/sqlite-vec"]
 journald = ["microclaw/journald"]

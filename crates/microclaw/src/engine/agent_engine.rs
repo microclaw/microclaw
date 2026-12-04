@@ -4642,10 +4642,6 @@ Built-in execution playbook:
 "#
     );
 
-    if let Some(channel_prompt) = crate::engine::channels::system_prompt_extension(caller_channel) {
-        prompt.push_str(channel_prompt);
-    }
-
     if let Some(model) = user_model {
         if !model.trim().is_empty() {
             prompt.push_str("\n# User Model\n\nA curated narrative of who this user is — preferences, expertise, working style, ongoing goals. Treat as durable identity context, distinct from the volatile Memories section below.\n\n<user_model>\n");
@@ -7077,104 +7073,6 @@ mod tests {
         calls: Arc<AtomicUsize>,
     }
 
-    struct LocalOnlyFeishuAdapter;
-
-    #[async_trait::async_trait]
-    impl ChannelAdapter for LocalOnlyFeishuAdapter {
-        fn name(&self) -> &str {
-            "feishu"
-        }
-
-        fn chat_type_routes(&self) -> Vec<(&str, ConversationKind)> {
-            vec![("feishu_dm", ConversationKind::Private)]
-        }
-
-        fn is_local_only(&self) -> bool {
-            true
-        }
-
-        async fn send_text(&self, _external_chat_id: &str, _text: &str) -> Result<(), String> {
-            Ok(())
-        }
-
-        async fn send_attachment(
-            &self,
-            _external_chat_id: &str,
-            _file_path: &Path,
-            _caption: Option<&str>,
-        ) -> Result<String, String> {
-            Ok("attachment".to_string())
-        }
-    }
-
-    struct FeishuAttachmentSendMessageLlm {
-        calls: Arc<AtomicUsize>,
-        attachment_path: String,
-    }
-
-    #[async_trait::async_trait]
-    impl LlmProvider for FeishuAttachmentSendMessageLlm {
-        async fn send_message(
-            &self,
-            _system: &str,
-            messages: Vec<Message>,
-            _tools: Option<Vec<ToolDefinition>>,
-        ) -> Result<MessagesResponse, MicroClawError> {
-            let idx = self.calls.fetch_add(1, Ordering::SeqCst);
-            if idx == 0 {
-                return Ok(MessagesResponse {
-                    content: vec![ResponseContentBlock::ToolUse {
-                        id: "tool-send-attachment".to_string(),
-                        name: "send_message".to_string(),
-                        input: json!({
-                            "attachment_path": self.attachment_path,
-                            "caption": "archive ready"
-                        }),
-                        thought_signature: None,
-                    }],
-                    stop_reason: Some("tool_use".to_string()),
-                    usage: None,
-                });
-            }
-
-            let mut saw_success = false;
-            for msg in messages.iter().rev() {
-                if msg.role != "user" {
-                    continue;
-                }
-                if let crate::protocol::llm_types::MessageContent::Blocks(blocks) = &msg.content {
-                    for block in blocks {
-                        if let crate::protocol::llm_types::ContentBlock::ToolResult {
-                            content,
-                            is_error,
-                            ..
-                        } = block
-                        {
-                            if !is_error.unwrap_or(false)
-                                && content.contains("Attachment sent successfully")
-                            {
-                                saw_success = true;
-                            }
-                        }
-                    }
-                    break;
-                }
-            }
-
-            Ok(MessagesResponse {
-                content: vec![ResponseContentBlock::Text {
-                    text: if saw_success {
-                        "attachment delivered".to_string()
-                    } else {
-                        "attachment blocked".to_string()
-                    },
-                }],
-                stop_reason: Some("end_turn".to_string()),
-                usage: None,
-            })
-        }
-    }
-
     #[async_trait::async_trait]
     impl LlmProvider for HighRiskNeedsUserConfirmLlm {
         async fn send_message(
@@ -7425,58 +7323,6 @@ mod tests {
                 .iter()
                 .any(|outcome| outcome.source_name.starts_with("tool_result:")),
             "individual tool result was not captured as an outcome envelope"
-        );
-
-        drop(state);
-        let _ = std::fs::remove_dir_all(&base_dir);
-    }
-
-    #[tokio::test]
-    async fn test_feishu_send_message_allows_attachment_tool_calls() {
-        let base_dir = std::env::temp_dir().join(format!(
-            "mc_agent_feishu_attachment_{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&base_dir).unwrap();
-        let attachment_path = base_dir.join("sample.txt");
-        std::fs::write(&attachment_path, "hello").unwrap();
-
-        let calls = Arc::new(AtomicUsize::new(0));
-        let llm = FeishuAttachmentSendMessageLlm {
-            calls: calls.clone(),
-            attachment_path: attachment_path.to_string_lossy().to_string(),
-        };
-        let mut registry = ChannelRegistry::new();
-        registry.register(Arc::new(TestAdapter));
-        registry.register(Arc::new(LocalOnlyFeishuAdapter));
-        let state = test_state_with_llm_and_registry(&base_dir, Box::new(llm), Arc::new(registry));
-        let chat_id = state
-            .db
-            .resolve_or_create_chat_id("feishu", "chat-feishu-1", Some("feishu"), "feishu_dm")
-            .unwrap();
-        store_user_message(&state.db, chat_id, "send the archive");
-
-        let reply = process_with_agent(
-            &state,
-            AgentRequestContext {
-                caller_channel: "feishu",
-                chat_id,
-                chat_type: "private",
-            },
-            None,
-            None,
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(reply, "attachment delivered");
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-
-        let all = state.db.get_all_messages(chat_id).unwrap();
-        assert!(
-            all.iter()
-                .any(|m| m.is_from_bot && m.content == "attachment"),
-            "expected attachment message in chat history"
         );
 
         drop(state);
@@ -8269,7 +8115,7 @@ mod tests {
         let mut config = Config::test_defaults();
         config.data_dir = base_dir.to_string_lossy().to_string();
         config.channels = serde_yaml::from_str(&format!(
-            r#"feishu:
+            r#"discord:
   default_account: main
   accounts:
     main:
@@ -8279,7 +8125,7 @@ mod tests {
         ))
         .unwrap();
 
-        let soul = super::load_soul_content(&config, "feishu", 99);
+        let soul = super::load_soul_content(&config, "discord", 99);
         assert_eq!(soul.as_deref(), Some("relative account soul"));
 
         let _ = std::fs::remove_dir_all(&base_dir);

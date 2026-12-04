@@ -11,7 +11,6 @@ use crate::engine::internal::channels::channel::{
 };
 use crate::engine::internal::channels::channel_adapter::ChannelRegistry;
 use crate::engine::internal::storage::db::{call_blocking, Database, StoredMessage};
-use crate::engine::internal::tool_runtime::runtime::auth_context_from_input;
 use crate::protocol::llm_types::ToolDefinition;
 
 pub struct SendMessageTool {
@@ -68,88 +67,6 @@ impl SendMessageTool {
             .map_err(|e| format!("Failed to resolve external chat id: {e}"))?;
         Ok(external.unwrap_or_else(|| chat_id.to_string()))
     }
-
-    fn is_feishu_reaction_protocol_like_text(text: &str) -> bool {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return false;
-        }
-
-        let lowered = trimmed.to_ascii_lowercase();
-        if lowered.starts_with("reaction-only:")
-            || lowered.starts_with("react-only:")
-            || lowered.starts_with("reaction:")
-            || lowered.starts_with("react:")
-            || lowered.starts_with("[reaction:")
-            || lowered.starts_with("[react:")
-        {
-            return true;
-        }
-
-        // Common lone reaction tokens/chars that should not be emitted as plain text via send_message.
-        matches!(
-            trimmed,
-            "👍" | "👎"
-                | "👏"
-                | "🙏"
-                | "❤️"
-                | "❤"
-                | "💔"
-                | "🔥"
-                | "🎉"
-                | "😄"
-                | "😀"
-                | "🙂"
-                | "😊"
-                | "😂"
-                | "🤣"
-                | "😭"
-                | "😢"
-                | "😡"
-                | "😠"
-                | "🤝"
-                | "🚀"
-                | "💯"
-                | "🙈"
-                | "👌"
-                | ":+1:"
-                | ":-1:"
-                | ":clap:"
-                | ":pray:"
-                | ":heart:"
-                | ":broken_heart:"
-                | ":fire:"
-                | ":tada:"
-                | ":smile:"
-                | ":joy:"
-                | ":sob:"
-                | ":rage:"
-                | "THUMBSUP"
-                | "THUMBSDOWN"
-                | "CLAP"
-                | "THANKS"
-                | "HEART"
-                | "BROKENHEART"
-                | "Fire"
-                | "PARTY"
-                | "SMILE"
-                | "TearsofJoy"
-                | "SOB"
-                | "RAGE"
-                | "FISTBUMP"
-                | "ROCKET"
-                | "100"
-                | "LetMeSee"
-                | "OK"
-                | "LOVE"
-                | "HAPPY"
-                | "WINK"
-                | "YEAH"
-                | "STRONG"
-                | "TOP"
-                | "NO1"
-        )
-    }
 }
 
 #[async_trait]
@@ -161,7 +78,7 @@ impl Tool for SendMessageTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "send_message".into(),
-            description: "Send a message mid-conversation. Supports text for all channels, and attachments for Telegram/Discord/Slack/Feishu via attachment_path.".into(),
+            description: "Send a message mid-conversation. Supports text for all channels, and attachments for Telegram/Discord/Slack via attachment_path.".into(),
             input_schema: schema_object(
                 json!({
                     "chat_id": {
@@ -210,19 +127,6 @@ impl Tool for SendMessageTool {
 
         if text.is_empty() && attachment_path.is_none() {
             return ToolResult::error("Provide text and/or attachment_path".into());
-        }
-
-        if let Some(auth) = auth_context_from_input(&input) {
-            if (auth.caller_channel.starts_with("feishu")
-                || auth.caller_channel.starts_with("lark"))
-                && attachment_path.is_none()
-                && Self::is_feishu_reaction_protocol_like_text(&text)
-            {
-                return ToolResult::error(
-                    "Feishu guardrail: do not send reaction protocol text via send_message; return final assistant text instead.".into(),
-                )
-                .with_error_type("feishu_reaction_protocol_text");
-            }
         }
 
         info!(
@@ -392,7 +296,6 @@ mod tests {
             match self.name.as_str() {
                 "web" => vec![("web", ConversationKind::Private)],
                 "telegram" | "telegram.sales" => vec![("private", ConversationKind::Private)],
-                "feishu" => vec![("feishu_dm", ConversationKind::Private)],
                 _ => Vec::new(),
             }
         }
@@ -594,42 +497,6 @@ mod tests {
             .await;
         assert!(result.is_error);
         assert!(result.content.contains("not supported for web"));
-        cleanup(&dir);
-    }
-
-    #[tokio::test]
-    async fn test_feishu_reaction_guard_allows_attachment_send() {
-        let (db, dir) = test_db();
-        let chat_id = db
-            .resolve_or_create_chat_id("feishu", "chat-1", Some("feishu"), "feishu_dm")
-            .unwrap();
-
-        let attachment = dir.join("sample.txt");
-        std::fs::write(&attachment, "hello").unwrap();
-
-        let mut registry = ChannelRegistry::new();
-        registry.register(Arc::new(LocalOnlyAdapter {
-            name: "feishu".to_string(),
-        }));
-        let tool = SendMessageTool::new(
-            Arc::new(registry),
-            db,
-            "bot".into(),
-            std::collections::HashMap::new(),
-        );
-        let result = tool
-            .execute(json!({
-                "chat_id": chat_id,
-                "text": "reaction-only: 👍",
-                "attachment_path": attachment.to_string_lossy(),
-                "__microclaw_auth": {
-                    "caller_chat_id": chat_id,
-                    "caller_channel": "feishu",
-                    "control_chat_ids": []
-                }
-            }))
-            .await;
-        assert!(!result.is_error, "{}", result.content);
         cleanup(&dir);
     }
 }

@@ -96,7 +96,7 @@ Current behavior:
 When the external agent asks permission (write a file, run a command), the
 request goes to the chat that started the run:
 
-- On channels with buttons (Telegram, Discord, Slack, Feishu, Web) it arrives
+- On channels with buttons (Telegram, Discord, Slack, Web) it arrives
   as a message with one button per option the agent offered (for example
   Allow / Allow always / Reject). Elsewhere (webhook) the options are
   numbered and answered with `/answer <id> <n>`.
@@ -286,7 +286,7 @@ For ACP-backed subagents, also validate:
 
 Use `microclaw start` instead if you want:
 
-- Telegram / Discord / Slack / Feishu / webhook / Web adapters
+- Telegram / Discord / Slack / webhook / Web adapters
 - Web UI and Web operator APIs
 - webhook-triggered automation endpoints
 

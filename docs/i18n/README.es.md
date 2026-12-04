@@ -7,7 +7,7 @@
 
 **Un entorno de ejecución de agentes fiable para cualquier canal de conversación.**
 
-MicroClaw es un runtime de agentes autoalojado y escrito en Rust. Un único bucle de agente independiente del canal y una capa LLM independiente del proveedor comparten herramientas, memoria, políticas y recuperación entre Telegram, Discord, Slack, Feishu/Lark, Web y otros adaptadores.
+MicroClaw es un runtime de agentes autoalojado y escrito en Rust. Un único bucle de agente independiente del canal y una capa LLM independiente del proveedor comparten herramientas, memoria, políticas y recuperación entre Telegram, Discord, Slack, Web y otros adaptadores.
 
 Está diseñado para trabajos que duran más de una petición: uso de herramientas en varios pasos, sesiones reanudables, entrega duradera, memoria persistente, tareas programadas, skills, MCP y subagentes conviven en el mismo runtime.
 
@@ -49,7 +49,7 @@ Después abre [http://127.0.0.1:10961](http://127.0.0.1:10961). Consulta la [gu�
 - Herramientas de varios pasos, planificación, actualizaciones de progreso y subagentes
 - Memoria persistente en archivos y SQLite, recuperación semántica y aprendizaje gobernado
 - Tareas programadas, compactación de contexto y sesiones reanudables
-- Telegram, Discord, Slack, Feishu/Lark, Web y muchos otros canales
+- Telegram, Discord, Slack, Web y muchos otros canales
 - Interfaz Web local y APIs HTTP, SSE, WebSocket, A2A, ACP y MCP
 - Sandbox Docker, políticas de acceso, diagnósticos, métricas y trazas
 

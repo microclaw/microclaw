@@ -228,6 +228,7 @@ channels:
 | `imessage` | `service` | no replacement in the Server |
 | `weixin` (removed in 1.1.1) | `webhook_token`, `allowed_user_ids`, `accounts.<id>`, `base_url`, `cdn_base_url` | `token`, `allowed_senders`; `outbound_url` of a bridge that logs in to the Weixin iLink bot API, polls for messages and sends replies. Each account becomes `weixin-<id>` |
 | `irc` (removed in 1.1.1) | `server`, `port`, `nick`, `channels`, `password`, `tls`, `mention_required`, `experimental` | `token`; `outbound_url` of an IRC bot that joins your channels and relays lines both ways. Mention filtering moves into the bridge |
+| `feishu` (removed in 1.8.0) | `app_id`, `app_secret`, `domain`, `connection_mode`, `allowed_chats`, `webhook_path`, `verification_token`, `encrypt_key`, `topic_mode`, `ack_reaction`, `accounts.<id>` | `token`; `outbound_url` of a bridge that receives Feishu events and sends replies with the Feishu Open API. Chat filtering moves into the bridge |
 
 **Weixin and IRC (1.1.1).** Both channels were removed in 1.1.1: Weixin's
 iLink bot API is closed and could not be tested automatically, and IRC had
@@ -257,6 +258,8 @@ channels:
         outbound_url: "<URL of your bridge>"
 # your bridge connects to irc.example.com:6667 (tls: false) as microclaw and joins #general
 ```
+
+**Feishu / Lark (1.8.0).** The channel was removed in 1.8.0. Nobody on the project could test it against a live tenant any more, and an adapter that is not tested breaks without anyone noticing. A config with `channels.feishu` fails to load; the dry run prints the webhook account to start from. Through the webhook channel a reply is one text message: approval prompts are text (reply `1` / `2` / `3`), and there are no progress edits, pinned messages, reactions or files.
 
 What changes for the bridge:
 
@@ -427,36 +430,23 @@ mode.
 
 ### Channels
 
-Supported: Telegram, Discord, Slack, Feishu / Lark, Web and the generic
+Supported: Telegram, Discord, Slack, Web and the generic
 [`webhook` channel](./channel-setup-webhook). The removed ones, including
-Weixin and IRC (removed in 1.1.1), are covered [above](#removed-channels).
+Weixin and IRC (removed in 1.1.1) and Feishu / Lark (removed in 1.8.0), are
+covered [above](#removed-channels).
 
-- **Feishu / Lark approval buttons**: approval prompts are now an
-  interactive card. Subscribe the app to the card action callback
-  (`card.action.trigger`) and grant it permission to send and update
-  interactive cards; without the subscription a tap does nothing (the text
-  reply `1` / `2` / `3` still works). In webhook mode a configured
-  `verification_token` is now checked on every event and callback, not only
-  on the URL challenge. Feishu also gains the progress heartbeat, file-diff
-  messages, reply quotes and pinning. See
-  [Feishu / Lark setup](./channel-setup-feishu-lark).
 - **One inbound pipeline.** Every channel now goes through the same steps
   (duplicate drop, slash commands, storage, group mention gating, turn
   queue, typing, run, heartbeat, approvals, delivery with the outbox). What
   you may notice:
   - slash commands are not answered in a Telegram group that is not in
-    `allowed_groups`, and command replies go to the topic they were sent in;
-  - Feishu queues a message that arrives during a running
-    turn and answer it afterwards, and retry a failed send through the
-    delivery outbox instead of recording it as delivered;
-  - Feishu no longer stores slash commands in chat history;
-  - Feishu's `show_progress` tool log is replaced by the shared heartbeat.
+    `allowed_groups`, and command replies go to the topic they were sent in.
 - **Declared capabilities.** Progress heartbeats, approval buttons and diff
   messages appear only where the channel can do them (webhook: no
   heartbeat, text approvals). The
   [capability matrix](./generated-channel-capabilities) lists them.
 - **A cargo feature per channel** (`channel-telegram`, `channel-discord`,
-  `channel-slack`, `channel-feishu`, `channel-webhook`; all on by default). Only matters if you build from source
+  `channel-slack`, `channel-webhook`; all on by default). Only matters if you build from source
   with `--no-default-features`: a config that enables a channel the build
   lacks fails at start.
 

@@ -1439,7 +1439,6 @@ impl Config {
                     || self.channels.contains_key("discord"),
             ),
             ("slack", self.channels.contains_key("slack")),
-            ("feishu", self.channels.contains_key("feishu")),
             ("webhook", self.channels.contains_key("webhook")),
             ("web", self.web_enabled || self.channels.contains_key("web")),
         ];

@@ -19,7 +19,7 @@ Since 1.7 this replaces the full-screen form of earlier versions.
 A first run needs two answers:
 
 1. **Model.** If an API key is already in the environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, …) setup offers that provider first. Otherwise pick a provider and paste a key. Setup sends one small request to the model and tells you what the provider answered; a failure can be fixed on the spot (type the key again, change the model, or save anyway).
-2. **Where to chat.** The Web console is always available. Tick Telegram, Discord, Slack or Feishu to add one; setup asks for that platform's credentials and checks them with the platform.
+2. **Where to chat.** The Web console is always available. Tick Telegram, Discord or Slack to add one; setup asks for that platform's credentials and checks them with the platform.
 
 Then it shows a review, saves, and offers to start the bot or install it as a background service.
 

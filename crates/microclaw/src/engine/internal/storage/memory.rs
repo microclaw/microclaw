@@ -341,10 +341,10 @@ mod tests {
     #[test]
     fn test_bot_memory_path() {
         let (mm, dir) = test_memory_manager();
-        let path = mm.bot_memory_path("feishu.ops");
+        let path = mm.bot_memory_path("slack.ops");
         assert!(path.ends_with(
             std::path::Path::new("groups")
-                .join("feishu.ops")
+                .join("slack.ops")
                 .join("AGENTS.md")
         ));
         cleanup(&dir);
@@ -445,8 +445,8 @@ mod tests {
     #[test]
     fn test_write_and_read_bot_memory() {
         let (mm, dir) = test_memory_manager();
-        mm.write_bot_memory("feishu", "bot notes").unwrap();
-        let content = mm.read_bot_memory("feishu").unwrap();
+        mm.write_bot_memory("slack", "bot notes").unwrap();
+        let content = mm.read_bot_memory("slack").unwrap();
         assert_eq!(content, "bot notes");
         cleanup(&dir);
     }

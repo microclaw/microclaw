@@ -204,7 +204,6 @@ fn world<'a>(stand: &Stand, check: flow::ModelCheck<'a>) -> World<'a> {
             telegram: stand.url(),
             discord: stand.url(),
             slack: stand.url(),
-            feishu: stand.url(),
         },
         env: &no_env,
         logins: false,
@@ -547,7 +546,6 @@ fn telegram_checks_report_the_platform_reason() {
         telegram: stand.url(),
         discord: stand.url(),
         slack: stand.url(),
-        feishu: stand.url(),
     };
     assert_eq!(
         verify::telegram_me(&endpoints, GOOD_TOKEN).as_deref(),
@@ -635,7 +633,6 @@ fn a_ready_discord_bot_gets_no_warning() {
         telegram: stand.url(),
         discord: stand.url(),
         slack: stand.url(),
-        feishu: stand.url(),
     };
     let ready = verify::discord_app(&endpoints, READY_DISCORD_TOKEN).unwrap();
     assert!(ready.message_content && ready.in_a_server, "{ready:?}");

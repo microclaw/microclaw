@@ -39,13 +39,7 @@ pub(crate) const SLACK: Platform = Platform {
     label: "Slack",
     fields: &[("bot_token", true), ("app_token", true)],
 };
-pub(crate) const FEISHU: Platform = Platform {
-    name: "feishu",
-    label: "Feishu / Lark",
-    fields: &[("app_id", false), ("app_secret", true), ("domain", false)],
-};
-
-pub(crate) const PLATFORMS: &[Platform] = &[TELEGRAM, DISCORD, SLACK, FEISHU];
+pub(crate) const PLATFORMS: &[Platform] = &[TELEGRAM, DISCORD, SLACK];
 
 /// One chat platform's answers.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

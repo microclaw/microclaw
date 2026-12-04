@@ -543,8 +543,6 @@ fn field_label(platform: &Platform, key: &str, lang: Lang) -> String {
                 "Slack 应用级 token（xapp-…）",
             )
             .into(),
-        ("feishu", "app_id") => "App ID".into(),
-        ("feishu", "app_secret") => "App Secret".into(),
         _ => key.to_string(),
     }
 }
@@ -566,10 +564,6 @@ fn field_help(platform: &Platform, key: &str, lang: Lang) -> &'static str {
         ("slack", "app_token") => lang.pick(
             "Basic Information → App-Level Tokens (scope connections:write); Socket Mode must be on.",
             "Basic Information → App-Level Tokens（权限 connections:write），并开启 Socket Mode。",
-        ),
-        ("feishu", "app_id") => lang.pick(
-            "Developer console → your app → Credentials & Basic Info.",
-            "开放平台 → 你的应用 → 凭证与基础信息。",
         ),
         _ => "",
     }
@@ -620,13 +614,6 @@ fn check_platform(platform: &Platform, draft: &Draft, world: &World<'_>) -> Resu
             .map(|name| format!("@{name}")),
         "discord" => verify::discord_me(&world.endpoints, channel.field("bot_token")),
         "slack" => verify::slack_me(&world.endpoints, channel.field("bot_token")),
-        "feishu" => verify::feishu_check(
-            &world.endpoints,
-            channel.field("app_id"),
-            channel.field("app_secret"),
-            channel.field("domain"),
-        )
-        .map(|_| String::new()),
         _ => Ok(String::new()),
     }
 }
@@ -691,13 +678,9 @@ fn owner_help(platform: &Platform, lang: Lang) -> &'static str {
             "Settings → Advanced → Developer Mode, then right-click yourself → Copy User ID. Empty = skip.",
             "设置 → 高级 → 开发者模式，然后右键自己 → 复制用户 ID。留空 = 跳过。",
         ),
-        "slack" => lang.pick(
+        _ => lang.pick(
             "Your profile → ⋮ → Copy member ID (starts with U). Empty = skip.",
             "个人资料 → ⋮ → 复制成员 ID（以 U 开头）。留空 = 跳过。",
-        ),
-        _ => lang.pick(
-            "Your open_id (starts with ou_). Empty = skip.",
-            "你的 open_id（以 ou_ 开头）。留空 = 跳过。",
         ),
     }
 }
@@ -940,27 +923,15 @@ fn platform_step<U: Ui>(
         let mut index = 0usize;
         while index < platform.fields.len() {
             let (key, secret) = platform.fields[index];
-            let asked = if key == "domain" {
-                let choices = [
-                    Choice::new(l.pick("Feishu (China)", "飞书（中国）"), "open.feishu.cn"),
-                    Choice::new(
-                        l.pick("Lark (international)", "Lark（国际版）"),
-                        "open.larksuite.com",
-                    ),
-                ];
-                let current = draft.channel(platform.name).field("domain").to_string();
-                let default = usize::from(current == "lark");
-                ui.select(l.pick("Which one?", "哪一个？"), &choices, default)
-                    .map(|i| if i == 1 { "lark" } else { "feishu" }.to_string())
+            let current = draft.channel(platform.name).field(key).to_string();
+            let check = field_check(platform, key, l);
+            let keep = if secret && !current.is_empty() {
+                mask(&current)
             } else {
-                let current = draft.channel(platform.name).field(key).to_string();
-                let check = field_check(platform, key, l);
-                let keep = if secret && !current.is_empty() {
-                    mask(&current)
-                } else {
-                    String::new()
-                };
-                ui.input(&Input {
+                String::new()
+            };
+            let asked = ui
+                .input(&Input {
                     question: &field_label(platform, key, l),
                     help: field_help(platform, key, l),
                     initial: if secret { "" } else { &current },
@@ -969,8 +940,7 @@ fn platform_step<U: Ui>(
                     validate: Some(&check),
                     ..Default::default()
                 })
-                .map(|value| if value.is_empty() { current } else { value })
-            };
+                .map(|value| if value.is_empty() { current } else { value });
             match asked {
                 Ok(value) => {
                     let channel = draft.channel_mut(platform.name);
@@ -1661,7 +1631,6 @@ mod tests {
                 telegram: "http://127.0.0.1:9".into(),
                 discord: "http://127.0.0.1:9".into(),
                 slack: "http://127.0.0.1:9".into(),
-                feishu: "http://127.0.0.1:9".into(),
             },
             env,
             logins: false,

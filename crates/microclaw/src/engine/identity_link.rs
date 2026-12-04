@@ -128,7 +128,7 @@ pub async fn handle_link_command(
     sender_id: Option<&str>,
 ) -> String {
     let Some(me) = stable_sender_key(caller_channel, sender_id) else {
-        return "Linking needs a channel that identifies you (Telegram, Discord, Slack, Feishu or a webhook account); the web console and ACP do not.".into();
+        return "Linking needs a channel that identifies you (Telegram, Discord, Slack or a webhook account); the web console and ACP do not.".into();
     };
     let shared = {
         let db = state.db.clone();

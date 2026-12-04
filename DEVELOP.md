@@ -14,7 +14,7 @@ cargo run -- start
 
 - Rust 1.70+ (2021 edition)
 - Node.js 24.x for Web UI and documentation builds
-- At least one enabled channel adapter (Telegram bot token from @BotFather, Discord bot token from Discord Developer Portal, Slack app/bot tokens, Feishu/Lark app credentials, or Web UI)
+- At least one enabled channel adapter (Telegram bot token from @BotFather, Discord bot token from Discord Developer Portal, Slack app/bot tokens, or Web UI)
 - A model provider API key (Anthropic or OpenAI-compatible)
 
 No other runtime dependencies. SQLite is bundled via `rusqlite`.
@@ -35,7 +35,7 @@ src/
     llm.rs               # Provider adapters (Anthropic/OpenAI-compatible/Codex)
     web.rs               # Web API + stream endpoints
     scheduler.rs         # Scheduler + memory reflector loops
-    channels/*.rs        # Concrete adapters (Telegram/Discord/Slack/Feishu)
+    channels/*.rs        # Concrete adapters (Telegram/Discord/Slack)
     tools/*.rs           # Built-in tools + registry assembly
 ```
 
@@ -84,7 +84,7 @@ Platform message (via adapter)
     Abort typing indicator
        |
        v
-    Send response (split at channel limits: Telegram 4096 / Discord 2000 / Slack 4000 / Feishu 4000)
+    Send response (split at channel limits: Telegram 4096 / Discord 2000 / Slack 4000)
        |
        v
     Store bot response in SQLite

@@ -112,7 +112,6 @@ pub mod turn_recovery;
 pub mod turn_scope;
 pub mod voice;
 
-pub mod channels;
 pub mod runtime;
 
 pub mod error {

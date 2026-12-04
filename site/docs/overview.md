@@ -67,7 +67,7 @@ MicroClaw enters an agentic loop for every message. LLM can call tools, inspect 
 - 45 factory-ready built-in skills (compute, coding, research, planning, writing, diagrams, documents)
 - Web search, fetch, and browser automation (with default-on SSRF guard against private/loopback/cloud-metadata IPs)
 - Multimedia tools: image generation, vision, text-to-speech, speech-to-text
-- Cross-channel voice: inbound transcription on Telegram/Discord/Slack/Feishu, opt-in TTS round-trip
+- Cross-channel voice: inbound transcription on Telegram/Discord/Slack, opt-in TTS round-trip
 - Cross-conversation recall via `session_search` (SQLite FTS5)
 - Scheduling with cron expressions
 - ACP stdio server mode plus ACP-backed external subagent workers

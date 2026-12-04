@@ -21,12 +21,11 @@ Each channel guide includes:
 - [Telegram](./channel-setup-telegram)
 - [Discord](./channel-setup-discord)
 - [Slack](./channel-setup-slack)
-- [Feishu / Lark](./channel-setup-feishu-lark)
 - [Generic webhook](./channel-setup-webhook): any other platform, through a small bridge you run
 - Web UI (below)
 
 DingTalk, QQ, WhatsApp, Signal, Nostr, Email and iMessage were removed in
-1.0.0, Weixin and IRC in 1.1.1. A config that still has one of those
+1.0.0, Weixin and IRC in 1.1.1, Feishu / Lark in 1.8.0. A config that still has one of those
 sections fails at load, and `microclaw upgrade --dry-run` prints the webhook
 account that replaces it; see
 [Migrating from the removed channels](./channel-setup-webhook#migrating-from-the-removed-channels).

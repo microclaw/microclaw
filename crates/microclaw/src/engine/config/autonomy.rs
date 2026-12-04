@@ -116,7 +116,7 @@ impl Default for AffectConfig {
 
 /// Persona layer on top of SOUL.md: per-turn expression variation, the bot's
 /// own mood and running jokes ("rapport" memories). Applies only to
-/// interactive turns on chat channels (telegram, discord, slack, feishu, web,
+/// interactive turns on chat channels (telegram, discord, slack, web,
 /// webhook, plus `extra_channels`); never to scheduled runs, ACP, headless or
 /// embedded callers unless listed.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -154,8 +154,7 @@ impl Default for PersonaConfig {
 }
 
 /// Chat channels the persona layer may apply to.
-const PERSONA_CHAT_CHANNELS: &[&str] =
-    &["telegram", "discord", "slack", "feishu", "web", "webhook"];
+const PERSONA_CHAT_CHANNELS: &[&str] = &["telegram", "discord", "slack", "web", "webhook"];
 
 impl PersonaConfig {
     /// Whether the persona layer applies to this caller channel instance.

@@ -20,7 +20,6 @@ At runtime, at least one channel must be enabled:
 - Telegram (`channels.telegram.accounts.<id>.bot_token`)
 - Discord (`channels.discord.accounts.<id>.bot_token`)
 - Slack (per-account tokens under `channels.slack.accounts.<id>`)
-- Feishu/Lark (per-account credentials under `channels.feishu.accounts.<id>`)
 - Generic webhook (`channels.webhook.accounts.<name>` with `token` and `outbound_url` or `outbound_command`)
 - Web UI (`web_enabled: true`)
 
@@ -55,15 +54,6 @@ At runtime, at least one channel must be enabled:
 | `channels.slack.accounts.<id>.allowed_channels` | `[]` | Optional Slack channel allowlist scoped to that account |
 | `channels.slack.accounts.<id>.model` | unset | Optional per-bot model override for this Slack account |
 | `channels.slack.accounts.<id>.soul_path` | unset | Optional per-bot SOUL file path for this Slack account |
-| `channels.feishu.default_account` | unset | Default Feishu/Lark account ID in multi-account mode |
-| `channels.feishu.accounts.<id>.app_id` | unset | Feishu/Lark app ID for a specific account |
-| `channels.feishu.accounts.<id>.app_secret` | unset | Feishu/Lark app secret for a specific account |
-| `channels.feishu.accounts.<id>.domain` | `feishu` | Domain for that account (`feishu`, `lark`, or custom URL) |
-| `channels.feishu.accounts.<id>.allowed_chats` | `[]` | Optional Feishu chat allowlist scoped to that account |
-| `channels.feishu.accounts.<id>.provider_preset` | unset | Optional per-bot provider profile override for this Feishu/Lark account |
-| `channels.feishu.accounts.<id>.model` | unset | Optional per-bot model override for this Feishu/Lark account |
-| `channels.feishu.accounts.<id>.soul_path` | unset | Optional per-bot SOUL file path for this Feishu/Lark account |
-| `channels.feishu.accounts.<id>.topic_mode` | `false` | Optional per-bot threaded reply mode; only supported for account domain `feishu` or `lark` |
 | `bot_username` | `""` | Global default bot username (used by all channels unless overridden) |
 | `web_enabled` | `true` | Enable local Web UI channel |
 | `llm_provider` | `anthropic` | Global main LLM provider profile. Built-ins include `anthropic`, `openai`, `google`, `aliyun-bailian`, `nvidia`, `openrouter`, `ollama`, and `custom` |
@@ -436,8 +426,6 @@ If set, it overrides global `bot_username` for that channel.
   - At least one enabled `channels.discord.accounts.<id>.bot_token`
 - Slack enabled:
   - At least one enabled `channels.slack.accounts.<id>` with both `bot_token` and `app_token`
-- Feishu/Lark enabled:
-  - At least one enabled account with `channels.feishu.accounts.<id>.app_id` and `channels.feishu.accounts.<id>.app_secret`
 - Web-only mode is valid: keep `web_enabled: true` (default) and leave other channel tokens empty.
 
 ## Supported `llm_provider` values
@@ -552,7 +540,7 @@ Features:
 - safe `microclaw.config.yaml` write with backup in `microclaw.config.backups/` (latest 50 kept)
 - supports multi-account JSON editing (`channels.<name>.accounts`) for Telegram/Discord/dynamic channels
 - supports per-bot `soul_path` picker (Telegram + dynamic channels): choose from discovered `souls/*.md` or manual filename/path input
-- the Web UI's **Channels & Model** page supports the same per-bot `soul_path` picker and account editing for Telegram, Discord, Slack and Feishu
+- the Web UI's **Channels & Model** page supports the same per-bot `soul_path` picker and account editing for Telegram, Discord and Slack
 
 Preset providers:
 - `openai`

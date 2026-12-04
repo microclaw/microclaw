@@ -8,7 +8,7 @@ MicroClaw 1.2 gives the bot a little inner life: it tidies its memory while a ch
 
 ## Safety (on by default)
 
-These apply to interactive turns on chat channels (Telegram, Discord, Slack, Feishu, web, webhook and `persona.extra_channels`), whatever SOUL.md says.
+These apply to interactive turns on chat channels (Telegram, Discord, Slack, web, webhook and `persona.extra_channels`), whatever SOUL.md says.
 
 - **AI disclosure.** The system prompt states that the bot is an AI and never claims to be human. When someone asks "are you a real person?" / "你是真人吗", that turn gets a reminder to answer plainly. `safety.first_contact_notice` can put a fixed line (say "I'm an AI assistant.") before the bot's first reply in every chat.
 - **Questions about the bot's own nature** ("do you have feelings?", "who are you really?") get a grounding line: answer honestly and briefly, don't claim real emotions, don't take on a new identity. These are the conversations most likely to make a persona drift.

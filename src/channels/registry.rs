@@ -107,8 +107,6 @@ pub static CHANNELS: &[&dyn ChannelDescriptor] = &[
     &crate::channels::discord::DESCRIPTOR,
     #[cfg(feature = "channel-slack")]
     &crate::channels::slack::DESCRIPTOR,
-    #[cfg(feature = "channel-feishu")]
-    &crate::channels::feishu::DESCRIPTOR,
     &crate::channels::web_channel::DESCRIPTOR,
     #[cfg(feature = "channel-webhook")]
     &crate::channels::webhook::DESCRIPTOR,
@@ -271,7 +269,6 @@ mod tests {
             feature = "channel-telegram",
             feature = "channel-discord",
             feature = "channel-slack",
-            feature = "channel-feishu",
             feature = "channel-webhook"
         ))]
         {

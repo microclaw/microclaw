@@ -30,7 +30,7 @@ test('lists exactly the channels the Server supports', async ({ page }) => {
   // same channels, no more and no fewer, in the same order.
   const matrix = readFileSync(path.join(repoRoot, 'docs', 'generated', 'channel-capabilities.md'), 'utf8')
   const declared = [...matrix.matchAll(/^\| [^|]*\(`([a-z_]+)`\) \| (?:yes|no) \|/gm)].map((m) => m[1])
-  expect(declared).toEqual(['telegram', 'discord', 'slack', 'feishu', 'web', 'webhook'])
+  expect(declared).toEqual(['telegram', 'discord', 'slack', 'web', 'webhook'])
 
   await signIn(page)
   await openPage(page, 'Channels & Model')

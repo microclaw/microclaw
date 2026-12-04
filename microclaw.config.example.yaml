@@ -57,7 +57,7 @@ max_tool_iterations: 0
 # user_message_language: auto
 # Inject pending messages into the active agent loop between iterations (mid-turn injection)
 enable_mid_turn_injection: true
-# On non-web channels (Telegram, Discord, Slack, Feishu, webhook),
+# On non-web channels (Telegram, Discord, Slack, webhook),
 # send a small ack message when a mid-turn injection happens so the user
 # sees their follow-up was received instead of waiting for the turn to end.
 mid_turn_injection_echo: true
@@ -343,7 +343,7 @@ channels:
     # Live progress heartbeat during long agent turns (off by default).
     # First trigger sends a "⏳ Working…" message, later updates edit it in
     # place, and it flips to "✅ Done" when the turn finishes. Supported on
-    # every channel that can edit a message: telegram, discord, slack, feishu
+    # every channel that can edit a message: telegram, discord, slack
     # (same block shape under each channel).
     # progress_updates:
     #   enabled: true
@@ -363,21 +363,6 @@ channels:
   #   app_token: "xapp-..."
   #   allowed_channels: []
   #   progress_updates:            # same shape as channels.telegram.progress_updates
-  #     enabled: true
-  # feishu:
-  #   enabled: false
-  #   app_id: "cli_xxx"
-  #   app_secret: "xxx"
-  #   connection_mode: "websocket"   # "websocket" (default) or "webhook"
-  #   domain: "feishu"               # "feishu" (China), "lark" (international), or custom URL
-  #   allowed_chats: []
-  #   # Webhook-only settings:
-  #   # webhook_path: "/feishu/events"
-  #   # verification_token: ""
-  #   # encrypt_key: ""
-  #   topic_mode: false              # reply inside the thread of the inbound message
-  #   ack_reaction: false            # react to each inbound message as a read receipt
-  #   progress_updates:              # same shape as channels.telegram.progress_updates
   #     enabled: true
   #
   # Generic webhook channel: any other platform through a bridge you run.
