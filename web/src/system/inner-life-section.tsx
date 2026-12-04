@@ -3,7 +3,7 @@
 // /api/v1/memory/dreams, /api/v1/agenda and /api/v1/proactive/logs.
 // Roles (1.4): pick a chat's role, as `/role use` (/api/v1/roles,
 // /api/v1/chats/:id/role).
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, errorText, post, send } from '../api/client'
 import { paths } from '../api/paths'
 import { formatTimestamp } from '../lib/format'
@@ -105,18 +105,26 @@ export function InnerLifeSection() {
 
   const chatNumber = /^-?\d+$/.test(roleChat.trim()) ? Number(roleChat.trim()) : undefined
 
+  // Typing a chat id starts one request per keystroke. Only the newest answer
+  // counts, and it never replaces a role picked while it was on its way.
+  const rolesRequest = useRef(0)
+  const rolePicked = useRef(false)
+
   const loadRoles = useCallback(async (chatId?: number) => {
+    const request = ++rolesRequest.current
     try {
       const res = await api<{ roles: Role[]; current: string | null }>(paths.roles(chatId))
+      if (request !== rolesRequest.current) return
       setRoles(res.roles ?? [])
       setCurrentRole(res.current ?? null)
-      setPickedRole(res.current ?? '')
+      if (!rolePicked.current) setPickedRole(res.current ?? '')
     } catch (err) {
       setError(errorText(err))
     }
   }, [])
 
   useEffect(() => {
+    rolePicked.current = false
     void loadRoles(chatNumber)
   }, [loadRoles, chatNumber])
 
@@ -129,6 +137,7 @@ export function InnerLifeSection() {
       const title = roles.find((r) => r.name === res.role)?.title
       const extra = res.switches.length > 0 ? ` (${res.switches.join(', ')})` : ''
       setNotice(title ? `Chat ${chatNumber} now uses ${title}${extra}.` : `Chat ${chatNumber} is back to the default persona.`)
+      rolePicked.current = false
       void loadRoles(chatNumber)
     } catch (err) {
       setError(errorText(err))
@@ -185,7 +194,10 @@ export function InnerLifeSection() {
           <select
             data-testid="role-select"
             value={pickedRole}
-            onChange={(e) => setPickedRole(e.target.value)}
+            onChange={(e) => {
+              rolePicked.current = true
+              setPickedRole(e.target.value)
+            }}
             style={{ maxWidth: '100%', minWidth: 0 }}
           >
             <option value="">Default persona</option>
