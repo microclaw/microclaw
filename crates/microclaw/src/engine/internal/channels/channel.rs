@@ -56,9 +56,6 @@ fn infer_channel_from_chat_type(chat_type: &str) -> Option<&'static str> {
     if chat_type.starts_with("slack_") {
         return Some("slack");
     }
-    if chat_type.starts_with("feishu_") {
-        return Some("feishu");
-    }
     if chat_type.starts_with("webhook_") {
         return Some("webhook");
     }

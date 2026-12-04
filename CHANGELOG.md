@@ -4,6 +4,20 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## Unreleased
+
+The Feishu / Lark channel is removed.
+
+### Removed
+- **The Feishu / Lark channel (`channels.feishu`) is gone.** Nobody on the project could test it against a live Feishu tenant any more, and an adapter that is not tested breaks without anyone noticing. MicroClaw now talks to Telegram, Discord, Slack, the Web console and the generic webhook channel itself; every other platform connects through the webhook channel and a bridge you run.
+  - **What happens on upgrade:** a config that still has a `channels.feishu` section does not load. `microclaw start` and `microclaw config check` print the reason, and `microclaw upgrade --dry-run` prints the `channels.webhook.accounts.feishu` block to start from (secrets are named, never printed). Delete the section to keep running without Feishu.
+  - **Keeping Feishu through the webhook channel:** you need a small bridge that receives Feishu events (`im.message.receive_v1`), posts each message to `/api/v1/channels/webhook/feishu/messages`, and sends each reply with the Feishu Open API. MicroClaw does not ship one. See [Migrating from the removed channels](https://microclaw.org/docs/channel-setup-webhook#migrating-from-the-removed-channels).
+  - **What a bridged Feishu loses:** a reply is one text message. Approval prompts are text (reply `1` / `2` / `3`) instead of card buttons; there is no edit-in-place progress message, no pinning, no reaction replies, no file sending or receiving, no topic mode, and the long-connection mode is the bridge's job.
+  - **Also removed with it:** the Feishu step in `microclaw setup`, the Feishu section of the Web console's channel settings, the `channel-feishu` cargo feature, the `feishu_bot_username` field of `PUT /api/v1/config`, the legacy `show_progress` switch, and the Feishu-only rules around `send_message` (the reaction protocol in the system prompt and the text-reply restriction).
+  - **Existing data stays:** Feishu chats, messages and memories already in the database are kept and stay visible in the Web console; nothing is deleted.
+### Fixed
+- **Web console, role picker:** a role chosen right after typing a chat id could snap back to "Default persona" and leave Apply disabled, because the answer to an earlier keystroke's request arrived late and replaced the choice. Only the newest answer counts now, and it never replaces a role picked in the meantime.
+
 ## 1.7.1 - 2026-12-03
 
 A patch from running the new setup against a real Discord bot.

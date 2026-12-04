@@ -23,7 +23,7 @@ cargo deny check advisories bans licenses
 
 ## Black-Box Functional Tests
 
-Since MicroClaw is a multi-platform bot with external dependencies (LLM APIs, Telegram/Discord/Feishu APIs, DuckDuckGo), many features require live interaction testing.
+Since MicroClaw is a multi-platform bot with external dependencies (LLM APIs, Telegram/Discord/Slack APIs, DuckDuckGo), many features require live interaction testing.
 
 ### Prerequisites
 
@@ -422,7 +422,7 @@ Since MicroClaw is a multi-platform bot with external dependencies (LLM APIs, Te
 
 ## Platform Adapter Template (Future Channels)
 
-Use this checklist when adding a new platform adapter (for example Slack/Feishu/Teams).
+Use this checklist when adding a new platform adapter (for example Teams).
 
 ### Adapter metadata
 

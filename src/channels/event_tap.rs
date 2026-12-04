@@ -333,18 +333,6 @@ pub fn progress_updates_settings(
         .and_then(|m| m.get(serde_yaml::Value::String("progress_updates".into())))
         .and_then(|v| v.as_mapping())
     else {
-        // Feishu's older `show_progress: true` switch asked for progress in
-        // topic threads; it now turns on the shared heartbeat.
-        let legacy_show_progress = config
-            .channels
-            .get(channel)
-            .and_then(|v| v.get("show_progress"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        if legacy_show_progress {
-            out.enabled = true;
-            out.groups = true;
-        }
         return out;
     };
     let get_bool = |k: &str| {

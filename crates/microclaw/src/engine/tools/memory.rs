@@ -844,7 +844,7 @@ mod tests {
                 "scope": "bot",
                 "content": "bot identity",
                 "__microclaw_auth": {
-                    "caller_channel": "feishu.ops",
+                    "caller_channel": "slack.ops",
                     "caller_chat_id": 42,
                     "control_chat_ids": []
                 }
@@ -856,7 +856,7 @@ mod tests {
             .execute(json!({
                 "scope": "bot",
                 "__microclaw_auth": {
-                    "caller_channel": "feishu.ops",
+                    "caller_channel": "slack.ops",
                     "caller_chat_id": 42,
                     "control_chat_ids": []
                 }

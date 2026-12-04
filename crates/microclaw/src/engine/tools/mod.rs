@@ -2255,7 +2255,7 @@ tools:
             })],
         };
         let auth = ToolAuthContext {
-            caller_channel: "feishu".into(),
+            caller_channel: "discord".into(),
             caller_chat_id: 8009499081,
             principal: "main".into(),
             control_chat_ids: vec![],
@@ -2292,7 +2292,7 @@ tools:
             })],
         };
         let auth = ToolAuthContext {
-            caller_channel: "feishu".into(),
+            caller_channel: "discord".into(),
             caller_chat_id: 8009499081,
             principal: "main".into(),
             control_chat_ids: vec![],

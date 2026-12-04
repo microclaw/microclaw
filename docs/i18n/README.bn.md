@@ -7,7 +7,7 @@
 
 **সব কথোপকথন মাধ্যমের জন্য একটি নির্ভরযোগ্য agent runtime।**
 
-MicroClaw হলো Rust-এ তৈরি একটি self-hosted agent runtime। একটি channel-independent agent loop এবং provider-independent LLM layer Telegram, Discord, Slack, Feishu/Lark, Web ও অন্যান্য adapter-এর মধ্যে একই tools, memory, policy এবং recovery model ভাগ করে।
+MicroClaw হলো Rust-এ তৈরি একটি self-hosted agent runtime। একটি channel-independent agent loop এবং provider-independent LLM layer Telegram, Discord, Slack, Web ও অন্যান্য adapter-এর মধ্যে একই tools, memory, policy এবং recovery model ভাগ করে।
 
 এটি একটি অনুরোধের চেয়ে দীর্ঘ কাজের জন্য তৈরি: multi-step tool use, resumable session, durable delivery, persistent memory, scheduled task, skills, MCP এবং subagent একই runtime-এ কাজ করে।
 
@@ -49,7 +49,7 @@ microclaw start
 - Multi-step tool, planning, progress update এবং subagent
 - Persistent file/SQLite memory, semantic recall এবং governed learning
 - Scheduled task, context compaction এবং resumable session
-- Telegram, Discord, Slack, Feishu/Lark, Web এবং আরও অনেক channel
+- Telegram, Discord, Slack, Web এবং আরও অনেক channel
 - Local Web UI ও HTTP, SSE, WebSocket, A2A, ACP এবং MCP interface
 - Docker sandbox, access policy, diagnostics, metrics এবং traces
 

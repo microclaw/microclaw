@@ -601,6 +601,16 @@ const BRIDGE_MAPPINGS: &[BridgeMapping] = &[
         ),
         senders_key: None,
     },
+    BridgeMapping {
+        name: "feishu",
+        old_path: None,
+        token_key: "webhook_token",
+        old_header: "",
+        outbound: BridgeOutbound::Bridge(
+            "a bridge that receives Feishu events (`im.message.receive_v1`), POSTs each message here and sends the reply with the Feishu Open API",
+        ),
+        senders_key: None,
+    },
 ];
 
 fn yaml_str<'a>(section: &'a serde_yaml::Value, key: &str) -> Option<&'a str> {
@@ -721,6 +731,20 @@ fn webhook_snippet(name: &str, section: &serde_yaml::Value) -> Option<String> {
             out.push_str("# it also needs your channels.irc.password\n");
         }
         out.push_str("# mention_required has no equivalent: filter mentions in your bridge\n");
+    }
+    if name == "feishu" {
+        let domain = yaml_str(section, "domain").unwrap_or("feishu");
+        out.push_str(&format!(
+            "# your bridge signs in to the Feishu Open API (domain: {domain}) with your channels.feishu.app_id and app_secret\n"
+        ));
+        if section.get("allowed_chats").is_some() {
+            out.push_str(
+                "# allowed_chats has no equivalent (the webhook channel filters by sender): filter chats in your bridge\n",
+            );
+        }
+        out.push_str(
+            "# the webhook channel sends one text message per reply: no approval buttons (reply 1/2/3), no progress edits, no pinning, no files\n",
+        );
     }
     if name == "dingtalk" && yaml_str(section, "allowed_chat_ids").is_some() {
         out.push_str(
@@ -1688,6 +1712,45 @@ mod tests {
         for mapping in BRIDGE_MAPPINGS {
             assert!(REMOVED_CHANNELS.contains(&mapping.name), "{}", mapping.name);
         }
+    }
+
+    #[test]
+    fn a_removed_feishu_channel_gets_a_webhook_snippet() {
+        let feishu: serde_yaml::Value = serde_yaml::from_str(
+            "enabled: true\napp_id: cli_a1b2c3\napp_secret: fs-s3cret\ndomain: lark\nallowed_chats: [oc_1]\nmodel: fast-model\n",
+        )
+        .unwrap();
+        let snippet = webhook_snippet("feishu", &feishu).unwrap();
+        assert!(
+            snippet.contains("channels:\n  webhook:\n    accounts:\n      feishu:\n"),
+            "{snippet}"
+        );
+        assert!(
+            snippet.contains("token: \"<choose a long random secret>\""),
+            "{snippet}"
+        );
+        assert!(
+            snippet.contains("outbound_url: \"<URL of your bridge>\""),
+            "{snippet}"
+        );
+        assert!(snippet.contains("im.message.receive_v1"), "{snippet}");
+        assert!(snippet.contains("model: \"fast-model\""), "{snippet}");
+        assert!(
+            snippet.contains("POST /api/v1/channels/webhook/feishu/messages"),
+            "{snippet}"
+        );
+        assert!(
+            snippet.contains("(was a direct connection from MicroClaw to feishu)"),
+            "{snippet}"
+        );
+        assert!(snippet.contains("(domain: lark)"), "{snippet}");
+        assert!(
+            snippet.contains("allowed_chats has no equivalent"),
+            "{snippet}"
+        );
+        assert!(snippet.contains("no approval buttons"), "{snippet}");
+        assert!(!snippet.contains("fs-s3cret"), "{snippet}");
+        assert!(!snippet.contains("cli_a1b2c3"), "{snippet}");
     }
 
     #[test]

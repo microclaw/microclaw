@@ -212,10 +212,9 @@ pub(crate) struct UpdateConfigRequest {
     pub(crate) telegram_bot_username: Option<String>,
     pub(crate) discord_bot_username: Option<String>,
     pub(crate) slack_bot_username: Option<String>,
-    pub(crate) feishu_bot_username: Option<String>,
     pub(crate) web_bot_username: Option<String>,
 
-    /// Generic per-channel config updates. Keys are channel names (e.g. "slack", "feishu").
+    /// Generic per-channel config updates. Keys are channel names (e.g. "slack", "discord").
     /// Values are objects with channel-specific fields. Non-empty string values are merged
     /// into `cfg.channels[name]`; this avoids adding per-channel fields here.
     #[serde(default)]

@@ -12,7 +12,7 @@ When `web_enabled: true`, MicroClaw serves a local Web UI (default `http://127.0
 
 It is a compact operator console with four pages — **Chat**, **Tasks**, **Channels & Model** and **System** — laid out for a phone first (bottom navigation) and widened on desktop (left rail). It has two modes, dark and light, and follows the system setting until you use the toggle.
 
-- Session list shows all channels found in SQLite (`telegram`, `discord`, `slack`, `feishu`, `webhook.<name>`, `web`)
+- Session list shows all channels found in SQLite (`telegram`, `discord`, `slack`, `webhook.<name>`, `web`)
 - You can review chat history and manage state (refresh / clear context / delete) from each session's "more" button
 - Non-web channels are read-only in Web UI by default; send from source channel
 - If there are no sessions yet, Web UI auto-generates a key like `session-YYYYMMDDHHmmss`
@@ -599,9 +599,6 @@ microclaw help        # Show help and all configuration options
 | `channels.discord.accounts.<id>.bot_token` | Yes (when Discord enabled) | - | Discord bot token per account |
 | `channels.slack.accounts.<id>.bot_token` | Yes (when Slack enabled) | - | Slack bot token per account |
 | `channels.slack.accounts.<id>.app_token` | Yes (when Slack enabled) | - | Slack app token (Socket Mode) per account |
-| `channels.feishu.accounts.<id>.app_id` | Yes (when Feishu/Lark enabled) | - | Feishu/Lark app ID per account |
-| `channels.feishu.accounts.<id>.app_secret` | Yes (when Feishu/Lark enabled) | - | Feishu/Lark app secret per account |
-| `channels.feishu.accounts.<id>.topic_mode` | No | `false` | Optional per-bot threaded reply mode; only supported when account domain is `feishu` or `lark` |
 | `api_key` | Yes* | - | LLM API key (`ollama` can leave this empty; `openai-codex` supports OAuth or `api_key`) |
 | `bot_username` | Yes* | - | Global default bot username |
 | `channels.telegram.default_account` | No | unset | Default Telegram account ID in multi-account mode |

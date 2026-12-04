@@ -32,7 +32,6 @@ const sidebars = {
             'channel-setup-telegram',
             'channel-setup-discord',
             'channel-setup-slack',
-            'channel-setup-feishu-lark',
             'channel-setup-webhook',
             'generated-channel-capabilities',
           ],

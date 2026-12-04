@@ -36,8 +36,8 @@ channels:
   only. `≈` means every call of the turn was priced, `≥` that some were not.
 - The footer is shown, never stored: the model does not read it back in
   later turns.
-- On channels that split long replies (Telegram 4096, Discord 2000, Slack and
-  Feishu 4000 characters) the footer is appended to the last part.
+- On channels that split long replies (Telegram 4096, Discord 2000, Slack 4000
+  characters) the footer is appended to the last part.
   When that part is already full, the footer goes on the line right after it.
 - The Web console shows the footer as a subtle line under the reply (from the
   `usage` field of the run's `done` event) instead of in the text.

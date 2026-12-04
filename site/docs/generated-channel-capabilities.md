@@ -18,7 +18,6 @@ The inbound pipeline drives progress updates, approval prompts and file-diff mes
 | Telegram (`telegram`) | yes | yes | yes | yes | yes | yes | yes | no | 4096 | `channel-telegram` |
 | Discord (`discord`) | yes | yes | yes | no | yes | yes | no | no | 2000 | `channel-discord` |
 | Slack (`slack`) | yes | yes | yes | yes | no | no | no | no | 4000 | `channel-slack` |
-| Feishu / Lark (`feishu`) | yes | yes | yes | yes | yes | no | yes | yes | 4000 | `channel-feishu` |
 | Web (`web`) | yes | yes | no | no | no | yes | no | no | no limit | always built |
 | Generic webhook (`webhook`) | no | no | no | no | yes | no | no | yes | no limit | `channel-webhook` |
 
@@ -38,12 +37,6 @@ The inbound pipeline drives progress updates, approval prompts and file-diff mes
 
 - Slack has no typing indicator for bot users over the Web API.
 - Slack has no reply-to-message outside threads, so there is no quote to forward.
-
-### Feishu / Lark
-
-- Buttons are interactive cards; taps arrive through the card-action callback (`card.action.trigger`).
-- Feishu has no typing indicator API; set `ack_reaction: true` to acknowledge with a reaction instead.
-- Pin and unpin use the message pin API; the app needs the pin permission in the Feishu developer console.
 
 ### Web
 

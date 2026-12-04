@@ -5,7 +5,7 @@ sidebar_position: 8
 ---
 
 One person often talks to the bot from several places: Telegram on the
-phone, Slack at work, Feishu with a team. Each account has its own stable
+phone, Slack at work, Discord with friends. Each account has its own stable
 key (`<channel>:<sender id>`), so by default the bot knows them as different
 people. `/link` ties the accounts of one person together, so what the bot
 remembers about them follows them.

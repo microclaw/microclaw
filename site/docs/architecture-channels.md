@@ -11,10 +11,11 @@ supports. Everything in between is done once, in the core.
 
 ## Channels
 
-Telegram, Discord, Slack, Feishu / Lark, Web and the
+Telegram, Discord, Slack, Web and the
 [generic webhook](./channel-setup-webhook). Every channel is covered by the
 inbound contract tests and by the 1.x compatibility promise. Other platforms
-(including Weixin and IRC, removed in 1.1.1) connect through the webhook
+(including Weixin and IRC, removed in 1.1.1, and Feishu / Lark, removed in
+1.8.0) connect through the webhook
 channel and a small bridge.
 
 What each channel can do is declared in code and published as the

@@ -387,10 +387,6 @@ struct ChannelCase {
     has_message_ids: bool,
     /// The platform timestamps messages, so stale ones can be told.
     has_timestamps: bool,
-    /// Whether the agent may deliver plain text with `send_message`. The
-    /// engine disables that on Feishu (attachments only) so the reaction
-    /// protocol in the final reply can run.
-    text_send_message: bool,
     /// What the channel does with a group message that does not address the
     /// bot. `None` = the channel has no group conversations.
     unaddressed_group: Option<Unaddressed>,
@@ -608,8 +604,6 @@ async fn fixture(
         "discord" => crate::channels::discord::contract_inbound(sample),
         #[cfg(feature = "channel-slack")]
         "slack" => crate::channels::slack::contract_inbound(sample),
-        #[cfg(feature = "channel-feishu")]
-        "feishu" => crate::channels::feishu::contract_inbound(sample),
         #[cfg(feature = "channel-webhook")]
         "webhook" => crate::channels::webhook::contract_inbound(scratch, sample),
         other => panic!("no contract fixture for channel '{other}'"),
@@ -749,16 +743,6 @@ async fn final_reply_is_suppressed_after_send_message(case: &'static ChannelCase
     let msg = h.private("tell me through the tool").await;
     let outcome = h.run(msg.clone()).await;
     let sent = h.adapter.sent();
-    if !case.text_send_message {
-        // The tool call is refused, so the final reply is the only output.
-        assert_eq!(outcome, InboundOutcome::Replied, "{}", h.base());
-        assert!(
-            !sent.contains(&Sent::Text("sent by tool".into())),
-            "{sent:?}"
-        );
-        assert_eq!(h.replies(), ["reply from agent"]);
-        return;
-    }
     assert_eq!(outcome, InboundOutcome::ReplySuppressed, "{}", h.base());
     assert!(
         sent.contains(&Sent::Text("sent by tool".into())),
@@ -1621,7 +1605,6 @@ contract!(
         ],
         has_message_ids: true,
         has_timestamps: true,
-        text_send_message: true,
         unaddressed_group: Some(Unaddressed::Stored),
     }
 );
@@ -1636,7 +1619,6 @@ contract!(
         chat_types: &[("discord", Private), ("discord", Group)],
         has_message_ids: true,
         has_timestamps: true,
-        text_send_message: true,
         unaddressed_group: Some(Unaddressed::Stored),
     }
 );
@@ -1649,22 +1631,8 @@ contract!(
         chat_types: &[("slack_dm", Private), ("slack", Group)],
         has_message_ids: true,
         has_timestamps: true,
-        text_send_message: true,
         // Slack keeps unaddressed channel chatter out of session history.
         unaddressed_group: Some(Unaddressed::DroppedByAdapter),
-    }
-);
-
-contract!(
-    feishu,
-    "channel-feishu",
-    ChannelCase {
-        declaration: &caps::FEISHU,
-        chat_types: &[("feishu_dm", Private), ("feishu_group", Group)],
-        has_message_ids: true,
-        has_timestamps: true,
-        text_send_message: false,
-        unaddressed_group: Some(Unaddressed::Stored),
     }
 );
 
@@ -1676,7 +1644,6 @@ contract!(
         chat_types: &[("webhook_dm", Private), ("webhook_group", Group)],
         has_message_ids: true,
         has_timestamps: true,
-        text_send_message: true,
         unaddressed_group: Some(Unaddressed::Stored),
     }
 );

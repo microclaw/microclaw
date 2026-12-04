@@ -83,7 +83,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
   passthru.updateScript = nix-update-script { };
 
   meta = {
-    description = "Multi-channel agent runtime for Telegram, Discord, Slack, Feishu, and Web";
+    description = "Multi-channel agent runtime for Telegram, Discord, Slack, and Web";
     homepage = "https://github.com/microclaw/microclaw";
     changelog = "https://github.com/microclaw/microclaw/releases/tag/v${finalAttrs.version}";
     license = lib.licenses.mit;

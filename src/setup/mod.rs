@@ -186,7 +186,7 @@ fn apply_flags(draft: &mut Draft, options: &SetupOptions) -> Result<(), MicroCla
         let channel = channel.trim().to_lowercase();
         if !draft::PLATFORMS.iter().any(|p| p.name == channel) {
             return Err(config_error(format!(
-                "--operator: unknown channel `{channel}` (telegram, discord, slack, feishu)."
+                "--operator: unknown channel `{channel}` (telegram, discord, slack)."
             )));
         }
         let id = id.trim().to_string();

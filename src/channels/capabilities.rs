@@ -86,28 +86,6 @@ pub const SLACK: ChannelDeclaration = ChannelDeclaration {
     ],
 };
 
-pub const FEISHU: ChannelDeclaration = ChannelDeclaration {
-    name: "feishu",
-    label: "Feishu / Lark",
-    feature: Some("channel-feishu"),
-    capabilities: ChannelCapabilities {
-        edit_message: true,
-        buttons: true,
-        send_file: true,
-        threads: true,
-        reply_quote: true,
-        typing_indicator: false,
-        pin: true,
-        idempotent_send: true,
-        max_text_len: Some(4000),
-    },
-    notes: &[
-        "Buttons are interactive cards; taps arrive through the card-action callback (`card.action.trigger`).",
-        "Feishu has no typing indicator API; set `ack_reaction: true` to acknowledge with a reaction instead.",
-        "Pin and unpin use the message pin API; the app needs the pin permission in the Feishu developer console.",
-    ],
-};
-
 pub const WEB: ChannelDeclaration = ChannelDeclaration {
     name: "web",
     label: "Web",
@@ -152,7 +130,7 @@ pub const WEBHOOK: ChannelDeclaration = ChannelDeclaration {
 };
 
 /// Every channel, in the order the docs list them.
-pub const ALL: &[&ChannelDeclaration] = &[&TELEGRAM, &DISCORD, &SLACK, &FEISHU, &WEB, &WEBHOOK];
+pub const ALL: &[&ChannelDeclaration] = &[&TELEGRAM, &DISCORD, &SLACK, &WEB, &WEBHOOK];
 
 pub use microclaw::engine::channel_adapter::{
     check_removed_channels, removed_channel_message, MIGRATION_DOC, REMOVED_CHANNELS,
@@ -173,23 +151,10 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), ALL.len());
         let names: Vec<&str> = ALL.iter().map(|d| d.name).collect();
-        assert_eq!(
-            names,
-            ["telegram", "discord", "slack", "feishu", "web", "webhook"]
-        );
+        assert_eq!(names, ["telegram", "discord", "slack", "web", "webhook"]);
         for removed in REMOVED_CHANNELS {
             assert!(declaration(removed).is_none(), "{removed}");
         }
-    }
-
-    #[test]
-    fn feishu_matches_telegram_on_progress_approval_and_diff_capabilities() {
-        let (tg, fs) = (TELEGRAM.capabilities, FEISHU.capabilities);
-        assert_eq!(fs.edit_message, tg.edit_message);
-        assert_eq!(fs.buttons, tg.buttons);
-        assert_eq!(fs.send_file, tg.send_file);
-        assert_eq!(fs.threads, tg.threads);
-        assert_eq!(fs.reply_quote, tg.reply_quote);
     }
 
     #[test]

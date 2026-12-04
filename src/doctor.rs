@@ -410,7 +410,7 @@ fn migrate_channels_to_accounts(cfg: &mut Config) -> usize {
             .or_insert_with(|| serde_yaml::Value::Bool(true));
     }
 
-    let channels_to_migrate: [(&str, &[&str]); 4] = [
+    let channels_to_migrate: [(&str, &[&str]); 3] = [
         (
             "telegram",
             &["bot_token", "bot_username", "allowed_groups", "no_mention"],
@@ -427,20 +427,6 @@ fn migrate_channels_to_accounts(cfg: &mut Config) -> usize {
         (
             "slack",
             &["bot_token", "app_token", "bot_username", "allowed_channels"],
-        ),
-        (
-            "feishu",
-            &[
-                "app_id",
-                "app_secret",
-                "connection_mode",
-                "domain",
-                "allowed_chats",
-                "webhook_path",
-                "verification_token",
-                "encrypt_key",
-                "bot_username",
-            ],
         ),
     ];
 

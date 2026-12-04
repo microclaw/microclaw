@@ -109,7 +109,7 @@ renamed to `AGENTS.md.imported`. `/reset memory` clears the chat's document.
 SQLite stores chats with two identities:
 
 - `chat_id`: internal primary key used by sessions/messages/tasks
-- `channel + external_chat_id`: source identity from Telegram/Discord/Slack/Feishu/webhook/Web
+- `channel + external_chat_id`: source identity from Telegram/Discord/Slack/webhook/Web
 
 This prevents cross-channel collisions when numeric IDs overlap. Existing databases are migrated automatically at startup. Structured memories also store `chat_channel` and `external_chat_id` for easier debugging.
 
@@ -267,7 +267,7 @@ written in a shared chat records its **owner** (the member it is about):
   [Linked accounts](identity-link.md)).
 
 A chat counts as shared when its chat type is a group type (Telegram group,
-Slack channel, Feishu group, webhook `group`), the turn runs as
+Slack channel, webhook `group`), the turn runs as
 a group turn (Discord guild channels), or more than one person has written in
 it (a renamed member counts once).
 

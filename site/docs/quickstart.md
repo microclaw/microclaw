@@ -13,7 +13,6 @@ Get MicroClaw running in a few minutes.
   - Telegram `channels.telegram.accounts`, or
   - Discord `channels.discord.accounts`, or
   - Slack `channels.slack.accounts`, or
-  - Feishu/Lark `channels.feishu.accounts`, or
   - a generic webhook account `channels.webhook.accounts.<name>`, or
   - local Web UI mode (`web_enabled: true`)
 - LLM API key (Anthropic/OpenAI/OpenRouter/DeepSeek/etc.)
@@ -116,9 +115,6 @@ channels:
 #   slack:
 #     accounts:
 #       main: { bot_token: "xoxb-main...", app_token: "xapp-main..." }
-#   feishu:
-#     accounts:
-#       main: { app_id: "cli_xxx", app_secret: "xxx", topic_mode: true } # topic_mode only for feishu/lark domains
 # Optional reusable provider profiles:
 # provider_presets:
 #   ops-openrouter:
@@ -219,7 +215,7 @@ microclaw start
 ```
 
 That is it. On first launch, if required config is missing, `start` will auto-open the config flow.
-After setup, the runtime initializes SQLite, starts scheduler, and boots configured adapters (Telegram/Discord/Slack/Feishu/webhook/Web).
+After setup, the runtime initializes SQLite, starts scheduler, and boots configured adapters (Telegram/Discord/Slack/webhook/Web).
 
 If `web_enabled: true` (default), local Web UI is available at:
 

@@ -283,7 +283,7 @@ impl Database {
     }
 
     /// Reset chunks left in `sending` by an unclean shutdown. Stable channel
-    /// idempotency keys make replay safe on supporting transports (Feishu, webhook).
+    /// idempotency keys make replay safe on supporting transports (webhook).
     pub fn recover_sending_outbox_messages(&self) -> Result<usize, MicroClawError> {
         let conn = self.lock_conn();
         let now = chrono::Utc::now().to_rfc3339();

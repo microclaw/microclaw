@@ -79,8 +79,7 @@ operators:
 ```
 
 A sender id is the platform id the adapter reads for the message: the
-Telegram user id, the Discord user id, the Slack user id, the Feishu
-`open_id`, the webhook `sender_id`. All
+Telegram user id, the Discord user id, the Slack user id, the webhook `sender_id`. All
 lists that apply to a channel instance are merged; an empty list means
 nobody is an operator.
 

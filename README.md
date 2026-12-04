@@ -167,7 +167,7 @@ the [SDK quickstart](site/docs/sdk-quickstart.md), [concept guide](site/docs/sdk
 
 ### Channels and providers
 
-Supported channels: Telegram, Discord, Slack, Feishu/Lark, Web, and a generic webhook channel for any other platform (including Weixin and IRC, removed as native channels in 1.1.1) through a small bridge. What each channel can do is in the [capability matrix](docs/generated/channel-capabilities.md).
+Supported channels: Telegram, Discord, Slack, Web, and a generic webhook channel for any other platform (including Weixin and IRC, removed as native channels in 1.1.1) through a small bridge. What each channel can do is in the [capability matrix](docs/generated/channel-capabilities.md).
 
 Anthropic has a native provider path. OpenAI, OpenAI Codex, OpenRouter, Ollama, Google, DeepSeek, local servers, and many other services use the shared OpenAI-compatible path. The [generated provider matrix](docs/generated/provider-matrix.md) is the source of truth for current IDs, protocols, defaults, and models.
 
