@@ -348,7 +348,7 @@ impl Tool for WriteMemoryTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "write_memory".into(),
-            description: "Write to the AGENTS.md memory file. Use this to remember important information about the user or conversation. Use scope 'global' for memories shared across all chats, 'bot' for the current bot/account, or 'chat' for chat-specific memories. In chat scope, memory is stored per person when sender identity is available. Pass `ttl_days` for facts that should expire (e.g. \"working from Tokyo this week\", \"travel until 2026-05-20\") so the memory is auto-pruned later.".into(),
+            description: "Write to the AGENTS.md memory file. Use this to remember important information about the user or conversation. Use scope 'global' for memories shared across all chats, 'bot' for the current bot/account, or 'chat' for chat-specific memories. In chat scope, memory is stored per person when sender identity is available. Pass `ttl_days` for facts that should expire (e.g. \"working from Tokyo this week\", \"travel until 2026-05-20\") so the memory is archived (not deleted) once it expires.".into(),
             input_schema: schema_object(
                 json!({
                     "scope": {
@@ -366,7 +366,7 @@ impl Tool for WriteMemoryTool {
                     },
                     "ttl_days": {
                         "type": "number",
-                        "description": "Optional. If set, the structured memory row is auto-pruned after this many days. Use for time-bounded facts; omit for durable knowledge."
+                        "description": "Optional. If set, the structured memory row expires after this many days: it is archived, not deleted. Use for time-bounded facts; omit for durable knowledge."
                     },
                     "shared": {
                         "type": "boolean",

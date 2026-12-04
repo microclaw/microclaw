@@ -119,7 +119,7 @@ Execute a shell command.
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `command` | string | Yes | The bash command to execute |
-| `timeout_secs` | integer | No | Timeout in seconds. Default: `tool_timeout_overrides.bash`, else `default_tool_timeout_secs` (30). The model may ask for up to `max_bash_timeout_secs` (600) |
+| `timeout_secs` | integer | No | Timeout in seconds. Default: `tool_timeout_overrides.bash`, else `default_tool_timeout_secs` when you changed it, else 120 (since 1.8.2; a tool with a longer built-in timeout keeps it while `default_tool_timeout_secs` is left at 30). The model may ask for up to `max_bash_timeout_secs` (600) |
 | `run_in_background` | boolean | No | Start the command in the background and return a process id; read it with `bash_output`, write to it with `bash_input`, stop it with `bash_kill` |
 | `sandbox` | boolean | No | `false` asks to run this one command outside the sandbox; `sandbox.unsandboxed_requests` decides (`approval` by default) |
 

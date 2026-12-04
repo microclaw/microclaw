@@ -234,8 +234,6 @@ export function warningDocUrl(code?: string): string {
     case 'hooks_max_output_bytes_too_high':
       return `${DOCS_BASE}/hooks`
     case 'otlp_enabled_without_endpoint':
-    case 'otlp_queue_capacity_low':
-    case 'otlp_retry_attempts_too_low':
       return `${DOCS_BASE}/observability`
     default:
       return `${DOCS_BASE}/configuration`

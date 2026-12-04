@@ -1,6 +1,6 @@
 # Observability Architecture
 
-本文档描述 `microclaw-observability` crate 的架构分层、适配器扩展点和配置矩阵，目标是让后续接入 AgentOps、Arize 等平台时可以按统一方式扩展。
+本文档描述可观测性模块（`crates/microclaw/src/engine/internal/observability/`）的架构分层、适配器扩展点和配置矩阵，目标是让后续接入 AgentOps、Arize 等平台时可以按统一方式扩展。
 
 ## 1. 设计目标
 

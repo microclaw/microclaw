@@ -685,8 +685,8 @@ fn discord_readiness<U: Ui>(ui: &mut U, draft: &Draft, world: &World<'_>) {
     };
     if !app.message_content {
         ui.warn(l.pick(
-            "Message Content Intent is off, so Discord will refuse the bot's connection. Turn it on at discord.com/developers → your application → Bot → Privileged Gateway Intents.",
-            "Message Content Intent 没有开启，Discord 会拒绝 bot 的连接。请到 discord.com/developers → 你的应用 → Bot → Privileged Gateway Intents 里打开。",
+            "Message Content Intent is off: the bot still connects, but in a server it only reads messages that mention it. Turn it on at discord.com/developers → your application → Bot → Privileged Gateway Intents.",
+            "Message Content Intent 没有开启：bot 仍能连接，但在服务器里只能读到提及它的消息。请到 discord.com/developers → 你的应用 → Bot → Privileged Gateway Intents 里打开。",
         ));
     }
     if !app.in_a_server {

@@ -103,6 +103,11 @@ main() {
 
   log ""
   log "$BIN_NAME has been removed."
+  log "If you had installed the background service ('$BIN_NAME gateway install'),"
+  log "its unit file is still there. Remove it by hand:"
+  log "  Linux:  systemctl --user disable --now microclaw-gateway.service; rm -f ~/.config/systemd/user/microclaw-gateway.service"
+  log "  macOS:  launchctl bootout gui/\$(id -u)/ai.microclaw.gateway; rm -f ~/Library/LaunchAgents/ai.microclaw.gateway.plist"
+  log "Next time, run '$BIN_NAME gateway uninstall' before this script."
   log "Optional cleanup (not removed automatically):"
   log "  rm -rf ~/.microclaw/runtime"
   log "  rm -f ./microclaw.config.yaml ./microclaw.config.yml"

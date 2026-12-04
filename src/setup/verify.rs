@@ -559,7 +559,10 @@ const SLACK_SCOPES: &[&str] = &[
     "app_mentions:read",
     "im:history",
     "channels:history",
+    "groups:history",
+    "mpim:history",
     "files:write",
+    "files:read",
 ];
 
 impl SlackBot {

@@ -180,7 +180,7 @@ fn bearer(headers: &HeaderMap) -> String {
 async fn slack_auth_test(headers: HeaderMap) -> ([(&'static str, &'static str); 1], Json<Value>) {
     let scopes = match bearer(&headers).as_str() {
         SLACK_BOT_TOKEN => {
-            "chat:write,app_mentions:read,files:write,channels:history,groups:history,im:history"
+            "chat:write,app_mentions:read,files:write,files:read,channels:history,groups:history,mpim:history,im:history"
         }
         THIN_SLACK_BOT_TOKEN => "chat:write",
         _ => {
@@ -789,7 +789,7 @@ fn slack_tokens_are_both_checked_and_missing_scopes_are_named() {
     );
     assert!(
         text.contains(
-            "lacks these scopes: app_mentions:read, im:history, channels:history, files:write"
+            "lacks these scopes: app_mentions:read, im:history, channels:history, groups:history, mpim:history, files:write, files:read"
         ),
         "{text}"
     );

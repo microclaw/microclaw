@@ -770,59 +770,30 @@ pub(super) async fn api_config_self_check(
         }
     }
 
+    // The exporter reads the top-level `observability` section.
     if let Some(obs) = state
         .app_state
         .config
-        .channels
-        .get("observability")
+        .observability
+        .as_ref()
         .and_then(|v| v.as_mapping())
     {
         let otlp_enabled = obs
             .get(serde_yaml::Value::String("otlp_enabled".to_string()))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        if otlp_enabled {
-            let endpoint = obs
-                .get(serde_yaml::Value::String("otlp_endpoint".to_string()))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .unwrap_or("");
-            if endpoint.is_empty() {
-                warnings.push(ConfigWarning {
-                    code: "otlp_enabled_without_endpoint",
-                    severity: "high",
-                    message: "OTLP export is enabled but otlp_endpoint is missing.".to_string(),
-                });
-            }
-            let queue_capacity = obs
-                .get(serde_yaml::Value::String("otlp_queue_capacity".to_string()))
-                .and_then(|v| v.as_u64())
-                .unwrap_or(256);
-            if queue_capacity < 16 {
-                warnings.push(ConfigWarning {
-                    code: "otlp_queue_capacity_low",
-                    severity: "medium",
-                    message: format!(
-                        "otlp_queue_capacity={} may drop snapshots during burst traffic.",
-                        queue_capacity
-                    ),
-                });
-            }
-            let retry_attempts = obs
-                .get(serde_yaml::Value::String(
-                    "otlp_retry_max_attempts".to_string(),
-                ))
-                .and_then(|v| v.as_u64())
-                .unwrap_or(3);
-            if retry_attempts <= 1 {
-                warnings.push(ConfigWarning {
-                    code: "otlp_retry_attempts_too_low",
-                    severity: "medium",
-                    message:
-                        "otlp_retry_max_attempts <= 1 may drop data during short network blips."
-                            .to_string(),
-                });
-            }
+        let endpoint = obs
+            .get(serde_yaml::Value::String("otlp_endpoint".to_string()))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if otlp_enabled && endpoint.is_empty() {
+            warnings.push(ConfigWarning {
+                code: "otlp_enabled_without_endpoint",
+                severity: "high",
+                message: "OTLP export is enabled but observability.otlp_endpoint is missing."
+                    .to_string(),
+            });
         }
     }
 

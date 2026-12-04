@@ -89,8 +89,7 @@ MICROCLAW_GATEWAY_TOKEN=... microclaw gateway call sessions.send \
 
 - Check snapshot: `GET /api/v1/metrics`
 - Check history: `GET /api/v1/metrics/history?minutes=60`
-- If OTLP is enabled, verify `channels.observability.otlp_endpoint` is reachable.
-- If points are missing under burst traffic, raise `otlp_queue_capacity` and review retry settings.
+- If OTLP is enabled, verify `observability.otlp_endpoint` (top-level `observability` section) is reachable.
 
 If history is empty, generate traffic first and re-check.
 
@@ -288,7 +287,6 @@ Example fragment:
 }
 ```
 
-Reference template: repository file `mcp.hapi-bridge.example.json`.
 Step-by-step guide: `docs/operations/hapi-bridge.md`.
 
 ## Memory store (SQLite or Postgres)

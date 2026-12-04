@@ -2267,8 +2267,13 @@ Use operator password + API keys for Web auth."
         if let Some(timeout_secs) = self.tool_timeout_overrides.get(&normalized) {
             return *timeout_secs;
         }
-        if self.default_tool_timeout_secs == 0 {
-            fallback
+        // A `default_tool_timeout_secs` the operator changed applies to every
+        // tool. Left at the stock value, a tool that needs longer (bash,
+        // image and audio tools) keeps its own built-in timeout; no tool
+        // gets less than the stock value.
+        let stock = default_tool_timeout_secs();
+        if self.default_tool_timeout_secs == 0 || self.default_tool_timeout_secs == stock {
+            fallback.max(stock)
         } else {
             self.default_tool_timeout_secs
         }

@@ -107,8 +107,19 @@ if ($Full.IsPresent) {
 }
 Write-Info "Installing microclaw for windows/$arch..."
 
-$release = Invoke-RestMethod -Uri $ApiUrl -Headers @{ 'User-Agent' = 'microclaw-install-script' }
+# A token in GITHUB_TOKEN or GH_TOKEN avoids GitHub's hourly limit for
+# requests without one (a shared address such as CI can use it up).
+$apiHeaders = @{ 'User-Agent' = 'microclaw-install-script' }
+$apiToken = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { $null }
+if ($apiToken) { $apiHeaders['Authorization'] = "Bearer $apiToken" }
+$release = Invoke-RestMethod -Uri $ApiUrl -Headers $apiHeaders
 $assetUrl = Select-AssetUrl -release $release -arch $arch
+if (-not $assetUrl -and $arch -eq 'aarch64') {
+  # There is no Arm64 build; Windows on Arm runs the x64 one under emulation.
+  Write-Info "No Arm64 build in $ReleaseLabel; using the x64 build (runs under emulation)."
+  $arch = 'x86_64'
+  $assetUrl = Select-AssetUrl -release $release -arch $arch
+}
 if (-not $assetUrl) {
   throw "No prebuilt binary found for windows/$arch in $ReleaseLabel."
 }
@@ -147,22 +158,22 @@ try {
     Write-Info "PATH already contains '$InstallDir'."
   }
 
-  Write-Info "microclaw"
   if ($skipRunEffective) {
-    Write-Info "Skipping auto-run (-SkipRun)."
+    Write-Info "Skipping the version check (-SkipRun)."
   } elseif ($hadExistingCommand) {
-    Write-Info "Skipping auto-run (upgrade detected)."
+    Write-Info "Upgrade done. If the background service is installed, restart it: microclaw gateway restart"
   } elseif (Get-Command microclaw -ErrorAction SilentlyContinue) {
-    Write-Info "Running: microclaw"
     try {
-      & microclaw
+      & microclaw --version
     } catch {
-      Write-Info "Auto-run failed. Try running: microclaw"
+      Write-Info "microclaw did not start. Try running: microclaw --version"
     }
+    Write-Info ""
+    Write-Info "Next: run 'microclaw setup' to connect a model and a chat channel."
   } else {
     Write-Info "Could not find 'microclaw' in PATH."
     Write-Info "Add this directory to PATH: $InstallDir"
-    Write-Info "Then run: $targetPath"
+    Write-Info "Then run: $targetPath setup"
   }
 
   if (-not (Get-Command agent-browser.cmd -ErrorAction SilentlyContinue) -and -not (Get-Command agent-browser -ErrorAction SilentlyContinue)) {

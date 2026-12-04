@@ -1358,17 +1358,21 @@ fn apply_assistant_thread(event: &mut SlackEvent) {
 
 /// Translate a Slack event into the channel-neutral inbound message.
 ///
-/// Returns `None` for a channel outside the allow-list and for channel
-/// chatter that does not address the bot: unlike other channels, Slack keeps
-/// unaddressed messages out of the chat history. The exception is
-/// `capture_unmentioned_images`, which lets an unmentioned channel message
-/// with files through as if it were addressed.
+/// Returns `None` for a channel outside the allow-list (a direct message is
+/// never a channel, so the list does not apply to it). Channel chatter that
+/// does not address the bot goes to the pipeline unaddressed: it is stored,
+/// so the bot can catch up when it is mentioned later, and not answered.
+/// `capture_unmentioned_images` lets an unmentioned channel message with
+/// files through as if it were addressed.
 fn translate_slack_event(
     runtime: &SlackRuntimeContext,
     bot_user_id: &str,
     event: &SlackEvent,
 ) -> Option<InboundMessage> {
-    if !runtime.allowed_channels.is_empty() && !runtime.allowed_channels.contains(&event.channel) {
+    if !event.is_dm
+        && !runtime.allowed_channels.is_empty()
+        && !runtime.allowed_channels.contains(&event.channel)
+    {
         return None;
     }
 
@@ -1376,9 +1380,6 @@ fn translate_slack_event(
         event.is_dm || event.is_app_mention || event.text.contains(&format!("<@{bot_user_id}>"));
     let is_slash = is_slash_command(&event.text);
     let captured = runtime.capture_unmentioned_images && !event.files.is_empty() && !event.is_dm;
-    if !mentioned && !is_slash && !captured {
-        return None;
-    }
 
     let thread_ts = event.thread_ts.as_deref();
     Some(InboundMessage {
@@ -1415,7 +1416,8 @@ async fn attach_slack_media(
     event: &SlackEvent,
     inbound: &mut InboundMessage,
 ) {
-    if event.files.is_empty() || is_slash_command(&inbound.text) {
+    // Files are only fetched for a message the bot will answer.
+    if event.files.is_empty() || !inbound.addressed || is_slash_command(&inbound.text) {
         return;
     }
     if let Some(text) = maybe_inject_slack_audio_transcripts(
@@ -1668,9 +1670,11 @@ mod tests {
     }
 
     #[test]
-    fn translate_drops_unaddressed_channel_chatter() {
+    fn translate_passes_channel_chatter_unaddressed() {
+        // Stored for catch-up, never answered.
         let event = parsed(&channel_event("lunch?"));
-        assert!(translate_slack_event(&runtime(), "UBOT", &event).is_none());
+        let msg = translate_slack_event(&runtime(), "UBOT", &event).expect("inbound");
+        assert!(!msg.addressed);
 
         // An unmentioned slash command goes to the pipeline unaddressed, so
         // `allow_group_slash_without_mention` decides.
@@ -1684,7 +1688,8 @@ mod tests {
         let mut event = channel_event("look at this");
         event["files"] = serde_json::json!([{"mimetype": "image/png"}]);
         let event = parsed(&event);
-        assert!(translate_slack_event(&runtime(), "UBOT", &event).is_none());
+        let msg = translate_slack_event(&runtime(), "UBOT", &event).expect("inbound");
+        assert!(!msg.addressed);
 
         let mut capturing = runtime();
         capturing.capture_unmentioned_images = true;
@@ -1692,7 +1697,8 @@ mod tests {
         assert!(msg.addressed);
         // Without files there is nothing to capture.
         let plain = parsed(&channel_event("lunch?"));
-        assert!(translate_slack_event(&capturing, "UBOT", &plain).is_none());
+        let msg = translate_slack_event(&capturing, "UBOT", &plain).expect("inbound");
+        assert!(!msg.addressed);
     }
 
     #[test]
@@ -1701,6 +1707,11 @@ mod tests {
         let mut limited = runtime();
         limited.allowed_channels = vec!["C999".to_string()];
         assert!(translate_slack_event(&limited, "UBOT", &event).is_none());
+        // A direct message is not a channel: the list never drops it.
+        let mut dm = channel_event("hi");
+        dm["channel"] = "D999".into();
+        dm["channel_type"] = "im".into();
+        assert!(translate_slack_event(&limited, "UBOT", &parsed(&dm)).is_some());
         limited.allowed_channels.push("C111".to_string());
         assert!(translate_slack_event(&limited, "UBOT", &event).is_some());
     }

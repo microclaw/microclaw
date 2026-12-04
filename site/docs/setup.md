@@ -31,7 +31,7 @@ After a Telegram token is accepted, setup asks you to send any message to the bo
 
 ### Discord
 
-After a Discord token is accepted, setup checks two things that stop a new bot from answering: it warns when **Message Content Intent** is off in the developer portal (Discord then refuses the bot's connection), and when the bot is in no server yet it prints the link that adds it to one.
+After a Discord token is accepted, setup checks two things that stop a new bot from answering: it warns when **Message Content Intent** is off in the developer portal (the bot still connects, but in a server it then only reads messages that mention it), and when the bot is in no server yet it prints the link that adds it to one.
 
 ### Slack
 

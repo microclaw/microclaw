@@ -46,7 +46,7 @@ A config that still has a removed channel section (`feishu`, `weixin`, `irc`, `d
 | `channels.discord.default_account` | unset | Default Discord account ID in multi-account mode. If unset, uses `default` when present, otherwise first account key (sorted) |
 | `channels.discord.provider_preset` | unset | Optional Discord channel-level provider profile override |
 | `channels.discord.accounts.<id>.bot_token` | unset | Discord bot token for a specific account |
-| `channels.discord.accounts.<id>.allowed_channels` | `[]` | Optional Discord channel allowlist scoped to that account |
+| `channels.discord.accounts.<id>.allowed_channels` | `[]` | Optional Discord server-channel allowlist scoped to that account (direct messages always pass) |
 | `channels.discord.accounts.<id>.no_mention` | `false` | If true, that Discord account replies in guild channels without mention |
 | `channels.discord.accounts.<id>.provider_preset` | unset | Optional per-bot provider profile override for this Discord account |
 | `channels.discord.accounts.<id>.model` | unset | Optional per-bot model override for this Discord account |
@@ -55,7 +55,7 @@ A config that still has a removed channel section (`feishu`, `weixin`, `irc`, `d
 | `channels.slack.default_account` | unset | Default Slack account ID in multi-account mode |
 | `channels.slack.accounts.<id>.bot_token` | unset | Slack bot token for a specific account |
 | `channels.slack.accounts.<id>.app_token` | unset | Slack app token (Socket Mode) for a specific account |
-| `channels.slack.accounts.<id>.allowed_channels` | `[]` | Optional Slack channel allowlist scoped to that account |
+| `channels.slack.accounts.<id>.allowed_channels` | `[]` | Optional Slack channel allowlist scoped to that account (direct messages always pass) |
 | `channels.slack.accounts.<id>.model` | unset | Optional per-bot model override for this Slack account |
 | `channels.slack.accounts.<id>.soul_path` | unset | Optional per-bot SOUL file path for this Slack account |
 | `channels.<name>.bot_username` | unset | Bot username on that channel (also `channels.<name>.accounts.<id>.bot_username`). There is no global `bot_username` any more |

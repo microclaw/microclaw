@@ -5,8 +5,9 @@ This document describes how to test every feature of MicroClaw. It includes both
 ## Automated Tests
 
 ```sh
-cargo test              # Run all unit + integration tests
-cargo clippy            # Lint check
+cargo test --workspace  # Run all unit + integration tests (Server + library)
+cargo test -p microclaw --features full,test-support   # Library public-API tests (scripted model, no network)
+cargo clippy --workspace --all-targets -- -D warnings  # Lint check
 cargo fmt --check       # Format check
 scripts/ci/stability_smoke.sh
 ```
@@ -15,6 +16,7 @@ Additional CI-equivalent quality checks:
 
 ```sh
 npm --prefix web run build
+npm --prefix web run e2e    # Web UI browser smoke test (needs `cargo build` first)
 npm --prefix site run build
 node scripts/generate_docs_artifacts.mjs --check
 cargo audit
@@ -39,13 +41,14 @@ Since MicroClaw is a multi-platform bot with external dependencies (LLM APIs, Te
 
 | # | User Story | Steps | Expected |
 |---|-----------|-------|----------|
-| 1.1 | First launch without config | Run `microclaw start` with no config.yaml present | In a terminal: starts `microclaw setup`; without one: error that names `microclaw setup` |
-| 1.2 | Normal startup | Fill config.yaml, run `microclaw start` | Logs: Database initialized / Memory manager initialized / Scheduler started |
+| 1.1 | First launch without config | Run `microclaw start` with no `microclaw.config.yaml` present | In a terminal: starts `microclaw setup`; without one: error that names `microclaw setup` |
+| 1.2 | Normal startup | Fill `microclaw.config.yaml`, run `microclaw start` | Logs: Database initialized / Memory manager initialized / Scheduler started |
 | 1.3 | Missing required field | Remove `api_key` from config, start | Error message that names the problem; the file is left as it is |
-| 1.4 | Invalid timezone | Set `timezone: "Mars/Olympus"` | Startup error with invalid timezone message |
+| 1.4 | Invalid timezone | Set `override_timezone: "Mars/Olympus"` | Startup error "Invalid timezone: Mars/Olympus" |
+| 1.4a | Removed key | Set `timezone: "UTC"` (renamed in 1.0) | Load error naming `override_timezone`; `microclaw upgrade --dry-run` reports it |
 | 1.5 | CLI help | `microclaw help` | Full output: commands, features, config docs |
 | 1.6 | CLI version | `microclaw version` | Output: `microclaw {VERSION}` |
-| 1.7 | Unknown command | `microclaw foobar` | "Unknown command: foobar" + help text |
+| 1.7 | Unknown command | `microclaw foobar` | "unrecognized subcommand 'foobar'" + usage hint; non-zero exit |
 | 1.8 | Setup | `microclaw setup` | Question-by-question prompts; live model and channel checks; a second run edits the existing file |
 | 1.9 | MICROCLAW_CONFIG env var | `MICROCLAW_CONFIG=/tmp/test.yaml microclaw start` | Loads config from specified path |
 
@@ -86,7 +89,7 @@ Since MicroClaw is a multi-platform bot with external dependencies (LLM APIs, Te
 | # | User Story | Steps | Expected |
 |---|-----------|-------|----------|
 | 4.1 | Voice transcription (with key) | Send voice message (openai_api_key configured) | Bot transcribes via Whisper, processes as text |
-| 4.2 | Voice without key | Send voice message (no openai_api_key) | "Voice messages not supported (no Whisper API key configured)" |
+| 4.2 | Voice without key | Send voice message (`voice_provider: openai`, no openai_api_key) | "Voice messages not supported (no Whisper API key configured)" |
 | 4.3 | Transcription failure | Send corrupted audio file | Embeds `[transcription failed: {error}]`, no crash |
 | 4.4 | Long voice message | Send 2-minute voice message | Transcribed and processed normally |
 
@@ -114,9 +117,9 @@ Since MicroClaw is a multi-platform bot with external dependencies (LLM APIs, Te
 | 6.1 | No @mention = no reply | Send plain message in group | Bot does not reply; message is stored in DB |
 | 6.2 | @mention triggers reply | Send `@botusername hello` | Bot responds |
 | 6.3 | Group catch-up | Multiple users send messages, then @bot "summarize" | Bot's response covers ALL messages since its last reply |
-| 6.4 | allowed_groups whitelist (allowed) | Configure allowed_groups with current group ID | @mention works normally |
-| 6.5 | allowed_groups whitelist (blocked) | Configure allowed_groups WITHOUT current group ID | @mention gets no response; messages still stored |
-| 6.6 | allowed_groups empty | Set allowed_groups to [] or omit | All groups can @mention and get replies |
+| 6.4 | allowed_groups whitelist (allowed) | Configure `channels.telegram.allowed_groups` with current group ID | @mention works normally |
+| 6.5 | allowed_groups whitelist (blocked) | Configure `channels.telegram.allowed_groups` WITHOUT current group ID | @mention gets no response; messages still stored |
+| 6.6 | allowed_groups empty | Set `channels.telegram.allowed_groups` to [] or omit | All groups can @mention and get replies |
 | 6.7 | Multi-group isolation | Chat in Group A, then @mention in Group B | Group B has independent session/memory, unaffected by Group A |
 
 ---
@@ -128,7 +131,7 @@ Since MicroClaw is a multi-platform bot with external dependencies (LLM APIs, Te
 | 7.1 | Simple command | "Run `echo hello world`" | Returns "hello world" |
 | 7.2 | Non-zero exit code | "Run `exit 1`" | Reports exit code 1 |
 | 7.3 | stderr output | "Run `ls /nonexistent 2>&1`" | Returns stderr content |
-| 7.4 | Command timeout | "Run `sleep 300`" | Times out after 120s |
+| 7.4 | Command timeout | "Run `sleep 300`" | Times out after 120s (default; the model may ask for up to `max_bash_timeout_secs`) |
 | 7.5 | Output truncation | Command producing >30KB output | Output truncated with marker |
 | 7.6 | Multi-step command | "Count the .rs files in this directory" | Bot uses bash correctly, returns result |
 
@@ -193,11 +196,11 @@ Since MicroClaw is a multi-platform bot with external dependencies (LLM APIs, Te
 
 | # | User Story | Steps | Expected |
 |---|-----------|-------|----------|
-| 12.1 | Write chat memory | "Remember I like Rust" | Written to `<data_dir>/groups/{chat_id}/AGENTS.md` |
+| 12.1 | Write chat memory | "Remember I like Rust" | Stored in the memory store; `/memory` lists it |
 | 12.2 | Read chat memory | "What language do I like?" | Bot recalls "Rust" from memory |
 | 12.3 | Memory persists across /reset | `/reset`, then "What do I like?" | Still recalls (memory is independent of session) |
-| 12.4 | Memory persists across restart | Restart bot, then ask | Still recalls (memory is file-persisted) |
-| 12.5 | Write global memory (control) | From control chat, write global memory | Written to `<data_dir>/groups/AGENTS.md` |
+| 12.4 | Memory persists across restart | Restart bot, then ask | Still recalls (memory is persisted in the database) |
+| 12.5 | Write global memory (control) | From control chat, write global memory | Written to the global AGENTS.md document (`memory_documents`, scope `global`) |
 | 12.6 | Write global memory (regular) | From regular chat, attempt global write | "Permission denied: chat {id} cannot write global memory" |
 | 12.7 | Read empty memory | New chat, first read | "No memory file found (not yet created)." |
 | 12.8 | Memory overwrite | Write twice with different content | Second write completely replaces first |
@@ -218,7 +221,7 @@ Since MicroClaw is a multi-platform bot with external dependencies (LLM APIs, Te
 | 13.6 | Resume task | "Resume task #1" | Confirmed resumed; task resumes firing |
 | 13.7 | Cancel task | "Cancel task #1" | Confirmed cancelled; permanently stopped |
 | 13.8 | View execution history | "Show task #1 execution history" | Shows recent runs (time, duration, success/fail, summary) |
-| 13.9 | Nonexistent task | "Pause task #9999" | "Task #9999 not found" |
+| 13.9 | Nonexistent task | "Pause task #9999" | "Task #9999 not found." |
 | 13.10 | Invalid cron expression | Pass "not a cron" | Invalid cron expression error |
 | 13.11 | Invalid timezone | Create task with timezone "invalid" | Invalid timezone error |
 | 13.12 | Cross-chat schedule (regular) | Regular chat schedules for other chat_id | Permission denied |
@@ -259,13 +262,13 @@ Since MicroClaw is a multi-platform bot with external dependencies (LLM APIs, Te
 
 | # | User Story | Steps | Expected |
 |---|-----------|-------|----------|
-| 16.1 | Spawn subagent run | Ask the bot to delegate repo inspection work | Bot creates a `sessions_spawn` run and returns a durable run ID |
-| 16.2 | Inspect active runs | Ask to list or inspect the latest run | `subagents_list` / `subagents_info` show status, budget, and result fields |
+| 16.1 | Spawn subagent run | Ask the bot to delegate repo inspection work | `sessions_spawn` returns `accepted` with a durable run ID at once; the result is reported to the chat when the run ends |
+| 16.2 | Inspect active runs | Ask to list or inspect the latest run | `subagents_list` / `subagents_info` show status, token totals, and result fields |
 | 16.3 | Continue focused run | Focus a run, then send follow-up work | `subagents_send` continues the same run instead of creating a fresh one |
 | 16.4 | Cancel stale run | Cancel an active run | `subagents_kill` marks the run cancelled and the run stops progressing |
-| 16.5 | Orchestrated fan-out | Ask for a bounded multi-worker delegation task | `subagents_orchestrate` creates multiple child runs within configured limits |
-| 16.6 | Budget handling | Run a large task with too-small token budget | Run ends with `budget_exceeded` and reports input/output totals |
-| 16.7 | Configured budget increase | Raise `subagents.max_tokens_per_run`, rerun the task | The same task completes successfully or gets materially farther |
+| 16.5 | Orchestrated fan-out | Ask for a bounded multi-worker delegation task | `subagents_orchestrate` creates multiple child runs within `subagents.max_active_per_chat` |
+| 16.6 | Budget handling | Spawn a large task with a too-small `token_budget` | Run ends with `budget_exceeded` and reports the token total |
+| 16.7 | No default cap | Rerun the task without `token_budget` | The same task completes (runs have no default token or time cap; a run with no progress for `subagents.stall_timeout_secs` is alerted on, then cancelled) |
 
 ---
 
@@ -297,7 +300,7 @@ Since MicroClaw is a multi-platform bot with external dependencies (LLM APIs, Te
 | # | User Story | Steps | Expected |
 |---|-----------|-------|----------|
 | 18.1 | /skills list | Send `/skills` | Lists all available skills (name + description) |
-| 18.2 | /skills when empty | Delete skills directory, send `/skills` | "No skills available." |
+| 18.2 | Built-ins restored | Delete the skills directory, restart, send `/skills` | Built-in skills are reinstalled at startup and listed |
 | 18.3 | Activate skill | Ask bot to use a specific skill | Bot uses activate_skill to load full instructions |
 | 18.4 | Skill auto-discovery | Add new skill directory + SKILL.md under `<data_dir>/skills/` | After restart, `/skills` shows new skill |
 
@@ -307,9 +310,9 @@ Since MicroClaw is a multi-platform bot with external dependencies (LLM APIs, Te
 
 | # | User Story | Steps | Expected |
 |---|-----------|-------|----------|
-| 19.1 | MCP tools loaded | Configure mcp.json, start bot | Log: "MCP initialized: N tools available" |
+| 19.1 | MCP tools loaded | Configure `<data_dir>/mcp.json` (or `<data_dir>/mcp.d/*.json`), start bot | Log: "MCP initialized: N tools available" |
 | 19.2 | MCP tool usage | Ask bot to use an MCP-provided tool | MCP server called, result returned |
-| 19.3 | No MCP config | Start without mcp.json | Normal startup, no MCP logs |
+| 19.3 | No MCP config | Start without `mcp.json` / `mcp.d` | Normal startup, no MCP logs |
 
 ---
 
@@ -397,7 +400,7 @@ Since MicroClaw is a multi-platform bot with external dependencies (LLM APIs, Te
 
 | # | User Story | Steps | Expected |
 |---|-----------|-------|----------|
-| 25.1 | Install service | `microclaw gateway install` | macOS: LaunchAgent; Linux: systemd service |
+| 25.1 | Install service | `microclaw gateway install` | macOS: LaunchAgent; Linux: systemd user service; Windows: Windows service |
 | 25.2 | Start service | `microclaw gateway start` | Service starts |
 | 25.3 | Check status | `microclaw gateway status` | Reports running state |
 | 25.4 | View logs | `microclaw gateway logs 50` | Shows last 50 log lines |

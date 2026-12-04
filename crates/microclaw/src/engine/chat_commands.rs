@@ -84,6 +84,7 @@ pub fn build_help_response() -> String {
         "  /reset memory        Clear this chat's long-term memory (AGENTS.md)",
         "  /stop                Abort the run currently in progress",
         "  /archive             Archive the current session to disk",
+        "  /plan [off]          Plan mode: research read-only, present a plan before changing anything",
         "",
         "Model & provider",
         "  /model [name|reset]  Show or set the model for this chat",

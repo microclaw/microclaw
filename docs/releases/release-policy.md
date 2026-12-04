@@ -2,14 +2,15 @@
 
 ## Release Shape
 
-MicroClaw releases from tagged commits (`v*`).
+MicroClaw releases from tagged commits on `main` (`v<version>`). One tag covers both products: the Server archives and container image, and the `microclaw` library crate on crates.io, at the same version. The Server package itself is not published to crates.io.
 
 Each release should have:
 
 - green required CI jobs
-- generated release notes
-- packaged binaries for supported platforms
+- release notes taken from the version's `CHANGELOG.md` section
+- packaged binaries for supported platforms, with `SHA256SUMS.txt`
 - official container images for Linux (`linux/amd64`, `linux/arm64`)
+- the `microclaw` crate at the same version on crates.io
 - upgrade notes when migrations or config changes are involved
 - rollback instructions recorded in the PR or release checklist
 
@@ -17,7 +18,8 @@ Each release should have:
 
 Current release asset target set:
 
-- Linux x86_64
+- Linux x86_64 (glibc 2.35 or newer)
+- Linux arm64 (glibc 2.35 or newer)
 - macOS x86_64
 - macOS arm64
 - Windows x86_64
@@ -28,13 +30,14 @@ If a target is temporarily missing, the release notes should say so explicitly.
 
 Release candidates should satisfy:
 
-- `cargo fmt --all --check`
-- `cargo clippy --all-targets -- -D warnings`
-- `cargo test`
+- `cargo fmt --all -- --check`
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `cargo test --workspace`
 - `npm --prefix web run build`
 - `npm --prefix site run build`
 - `node scripts/generate_docs_artifacts.mjs --check`
-- security dependency audit
+- security dependency audit (`cargo audit`, `cargo deny check advisories bans licenses`)
+- library public API unchanged or changed on purpose (`scripts/ci/check_sdk_semver.sh`)
 - release asset packaging smoke
 - container image build/publish smoke
 

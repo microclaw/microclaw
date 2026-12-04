@@ -39,12 +39,13 @@ title: Channel Setup - Slack
 - **Direct message:** open the app under **Apps** and write to it (needs step 7).
 - **Channel:** invite it first (`/invite @YourBot`), then mention it: `@YourBot hello`. In a group DM the bot also needs a mention.
 - **Threads:** a mention inside a thread is answered in that thread, and each thread is its own chat with its own session.
-- **No catch-up in channels:** unlike Telegram and Discord, channel messages that do not mention the bot are not stored, so the bot does not see earlier channel talk when it is mentioned later.
+- **Catch-up in channels:** channel messages that do not mention the bot are stored and not answered, so the bot sees the earlier channel talk when it is mentioned later (since 1.8.2). Their files are not downloaded.
+- **`allowed_channels`** limits channels only; a direct message always reaches the bot.
 - **Commands:** Slack keeps every message that starts with `/` for its own commands and answers "not a valid command". Put a space before the slash (` /usage`, ` /skills`), or in a channel mention the bot first (`@YourBot /usage`).
 - **Approval prompts** come with three Block Kit buttons: approve once, always for this chat, deny (needs step 8). Typing `1`, `2` or `3` works as well.
 - **Files:** the bot uploads with Slack's current upload calls (`files.getUploadURLExternal` and `files.completeUploadExternal`), which need the `files:write` scope. An empty file cannot be sent.
 
-`microclaw setup` checks both tokens with Slack (the bot token with `auth.test`, the app-level token by opening a Socket Mode connection). It also names which of these scopes the bot token lacks: `chat:write`, `app_mentions:read`, `im:history`, `channels:history`, `files:write`. The other scopes in the list above are not checked by setup.
+`microclaw setup` checks both tokens with Slack (the bot token with `auth.test`, the app-level token by opening a Socket Mode connection). It also names which of the bot scopes listed above the token lacks.
 
 ## Account-based Setup
 

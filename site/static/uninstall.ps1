@@ -120,6 +120,9 @@ if ($removed -eq 0) {
 
 Write-Info ""
 Write-Info "microclaw has been removed."
+Write-Info "If you had installed the background service ('microclaw gateway install'), it is still registered."
+Write-Info "Remove it from an elevated prompt: sc.exe stop MicroClawGateway; sc.exe delete MicroClawGateway"
+Write-Info "Next time, run 'microclaw gateway uninstall' before this script."
 Write-Info "Optional cleanup (not removed automatically):"
 Write-Info "  Remove-Item -Recurse -Force $HOME\\.microclaw\\runtime"
 Write-Info "  Remove-Item -Force .\\microclaw.config.yaml,.\\microclaw.config.yml"

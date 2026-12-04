@@ -945,8 +945,15 @@ async fn translate_message(
     }
 
     let mut text = msg.text().unwrap_or("").to_string();
+    // A photo or file carries its words in the caption, so a mention there
+    // addresses the bot just like one in a text message.
     let addressed = chat_kind == ConversationKind::Private
-        || is_bot_addressed(msg, &text, &tg_ctx.bot_username, tg_ctx.bot_user_id);
+        || is_bot_addressed(
+            msg,
+            msg.text().or(msg.caption()).unwrap_or(""),
+            &tg_ctx.bot_username,
+            tg_ctx.bot_user_id,
+        );
     let sender_name = msg
         .from
         .as_ref()
@@ -1158,12 +1165,16 @@ fn is_bot_addressed(
         .contains(&bot_mention.to_ascii_lowercase());
     let text_mentions_bot = bot_user_id
         .map(|bot_id| {
-            msg.entities().is_some_and(|entities| {
-                entities.iter().any(|e| match &e.kind {
-                    teloxide::types::MessageEntityKind::TextMention { user } => user.id.0 == bot_id,
-                    _ => false,
+            msg.entities()
+                .or(msg.caption_entities())
+                .is_some_and(|entities| {
+                    entities.iter().any(|e| match &e.kind {
+                        teloxide::types::MessageEntityKind::TextMention { user } => {
+                            user.id.0 == bot_id
+                        }
+                        _ => false,
+                    })
                 })
-            })
         })
         .unwrap_or(false);
     let replied_to_bot = msg

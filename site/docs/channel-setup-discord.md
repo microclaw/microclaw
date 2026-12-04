@@ -53,7 +53,9 @@ channels:
 Notes:
 
 - Each token maps to one Discord bot application.
-- With Message Content Intent off, Discord refuses the connection (`4014`). MicroClaw logs a warning and connects again without the intent; server messages can then arrive with empty text and are skipped. Turn the intent on.
+- With Message Content Intent off, Discord refuses the first connection (`4014`). MicroClaw logs a warning and connects again without the intent; direct messages and mentions still work, other server messages arrive with empty text and are skipped. Turn the intent on.
+- Image attachments (up to 4 per message, 10 MB each) are shown to the model when the message addresses the bot; a message with only an image is answered too.
+- `allowed_channels` limits server channels only; a direct message always reaches the bot.
 - A Discord thread has its own channel id, so it is a separate chat with its own session.
 
 ## Verify

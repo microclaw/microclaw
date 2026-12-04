@@ -1949,14 +1949,8 @@ mod tests {
     #[tokio::test]
     async fn test_config_self_check_detects_otlp_missing_endpoint() {
         let mut cfg = test_config_template();
-        cfg.channels.insert(
-            "observability".to_string(),
-            serde_yaml::to_value(serde_json::json!({
-                "otlp_enabled": true,
-                "otlp_retry_max_attempts": 1
-            }))
-            .unwrap(),
-        );
+        cfg.observability =
+            Some(serde_yaml::to_value(serde_json::json!({"otlp_enabled": true})).unwrap());
         let state = test_state_with_config(Box::new(DummyLlm), cfg);
         let web_state = test_web_state_from_app_state(state, WebLimits::default());
         let app = build_router(web_state);
@@ -1980,11 +1974,7 @@ mod tests {
         let has_missing_endpoint = warnings.iter().any(|w| {
             w.get("code").and_then(|v| v.as_str()) == Some("otlp_enabled_without_endpoint")
         });
-        let has_low_retry = warnings
-            .iter()
-            .any(|w| w.get("code").and_then(|v| v.as_str()) == Some("otlp_retry_attempts_too_low"));
         assert!(has_missing_endpoint);
-        assert!(has_low_retry);
     }
 
     #[tokio::test]

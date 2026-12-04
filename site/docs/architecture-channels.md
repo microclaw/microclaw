@@ -65,8 +65,7 @@ its own run path because it streams events to the browser.
 3. Add the quoted message of a reply as context.
 4. Resolve the chat and store the message. A group message is stored whether
    or not the bot answers it; that is how the bot catches up when it is
-   mentioned later. (The Slack adapter is the exception: it does not hand
-   unaddressed channel messages to the pipeline, so they are not stored.)
+   mentioned later.
 5. Stop unless the bot is addressed (always true in private chats).
 6. Forward the message to a focused sub-agent run, if the chat has one.
 7. Start a turn, or queue the message behind the running one. A queued

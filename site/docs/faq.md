@@ -10,7 +10,7 @@ Yes. Review the security model and run it on a locked-down host for production d
 
 ## Does it support images, voice, or files?
 
-Telegram accepts text, images and document uploads. Voice messages on Telegram, Discord and Slack are transcribed when `openai_api_key` is set (`voice_provider: "openai"`, the default) or when `voice_provider: "local"` has a `voice_transcription_command`.  
+Telegram accepts text, images and document uploads; Discord and Slack accept text and images. Voice messages on Telegram, Discord and Slack are transcribed when `openai_api_key` is set (`voice_provider: "openai"`, the default) or when `voice_provider: "local"` has a `voice_transcription_command`.  
 For tool-driven outbound attachments, `send_message` supports Telegram / Discord / Slack via `attachment_path` (+ optional `caption`). On Slack the bot token needs the `files:write` scope.
 
 ## Can I restrict who can run commands?

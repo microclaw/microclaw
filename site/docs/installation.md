@@ -47,7 +47,7 @@ It does not fall back to Homebrew or Cargo automatically.
 
 - Install directory: `/usr/local/bin` when it is writable, otherwise `~/.local/bin`. Set `MICROCLAW_INSTALL_DIR` to choose another.
 - `MICROCLAW_VERSION=1.8.0` installs that release instead of the latest one.
-- On a first install the script runs `microclaw` once, which prints the help. Pass `--skip-run` (`curl ... | bash -s -- --skip-run`) to leave that out.
+- On a first install the script runs `microclaw --version` once to confirm the binary starts, then tells you to run `microclaw setup`. Pass `--skip-run` (`curl ... | bash -s -- --skip-run`) to leave the check out.
 - `GITHUB_TOKEN` or `GH_TOKEN`, when set, is sent to the GitHub API. Use one when the script fails with `403` (GitHub's hourly limit for requests without a token).
 
 

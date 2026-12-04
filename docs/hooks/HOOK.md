@@ -7,6 +7,8 @@ hooks/<hook-name>/HOOK.md
 hooks/<hook-name>/<script files>
 ```
 
+Hooks are discovered in `<data_dir>/hooks/` and in `./hooks/` (relative to the working directory of the process).
+
 `HOOK.md` must start with YAML frontmatter:
 
 ```md
@@ -31,18 +33,20 @@ Free-form notes for maintainers.
   - `BeforeLLMCall`
   - `BeforeToolCall`
   - `AfterToolCall`
-- `command` (required): shell command executed in hook folder.
+  - `AfterTurn` (fires once when an interactive turn is final; observational)
+- `command` (required): shell command executed in hook folder (`sh -lc`, `cmd /C` on Windows), with `MICROCLAW_HOOK_EVENT` and `MICROCLAW_HOOK_NAME` set.
 - `enabled` (optional, default `true`): default enable state.
-- `timeout_ms` (optional, default `1500`): execution timeout.
+- `timeout_ms` (optional, default `1500`): execution timeout, clamped to 10-120000.
 - `priority` (optional, default `100`): lower runs first.
 
 ## Hook I/O Contract
 
-Hook runtime writes one JSON object to stdin:
+Hook runtime writes one JSON object to stdin. Every payload has `event`, `chat_id` and `caller_channel`:
 
-- `BeforeLLMCall`: includes `system_prompt`, `iteration`, message/tool counts.
-- `BeforeToolCall`: includes `tool_name` and `tool_input`.
-- `AfterToolCall`: includes `tool_name`, `tool_input`, and tool `result`.
+- `BeforeLLMCall`: includes `system_prompt`, `iteration`, message/tool counts (`messages_len`, `tools_len`).
+- `BeforeToolCall`: includes `iteration`, `tool_name` and `tool_input`.
+- `AfterToolCall`: includes `iteration`, `tool_name`, `tool_input`, and tool `result` (`content`, `is_error`, `status_code`, `bytes`, `duration_ms`, `error_type`).
+- `AfterTurn`: includes `iterations`, `tools_used` and `response_preview`.
 
 Hook command must print JSON to stdout:
 
@@ -57,6 +61,8 @@ Hook command must print JSON to stdout:
 ```json
 {"action":"modify","patch":{"system_prompt":"..."}}
 ```
+
+Empty stdout counts as `allow`. A hook that exits non-zero, times out or prints no parseable JSON is logged and skipped. The outcome of an `AfterTurn` hook is ignored.
 
 ## Modify Patch Fields
 
@@ -79,7 +85,7 @@ Hook command must print JSON to stdout:
 
 Enable/disable state is persisted in:
 
-`<runtime>/hooks_state.json`
+`<data_dir>/runtime/hooks_state.json`
 
 ## Runtime Switches
 

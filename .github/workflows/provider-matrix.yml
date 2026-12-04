@@ -9,6 +9,10 @@ name: Provider Matrix
 # reported as `not run (no key)`; it does not fail the job. A failing cell
 # fails the job after the reports have been published.
 #
+# The tag trigger only fires for a tag pushed by a person: release tags are
+# created by the Tag Release workflow, and a tag pushed by a workflow starts
+# no other workflow, so for a release dispatch this by hand with the tag.
+#
 # See site/docs/provider-matrix.md.
 
 on:

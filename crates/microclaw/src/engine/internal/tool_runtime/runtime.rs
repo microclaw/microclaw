@@ -268,7 +268,7 @@ pub fn validate_execution_policy(
                 Ok(())
             } else {
                 Err(format!(
-                    "Tool '{name}' requires sandbox runtime (policy: {}). Enable sandbox and ensure docker runtime is available.",
+                    "Tool '{name}' requires sandbox runtime (policy: {}). Turn the sandbox on (`sandbox.mode`) and make sure its backend is available (`microclaw doctor sandbox`).",
                     policy.as_str()
                 ))
             }

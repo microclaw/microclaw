@@ -306,7 +306,7 @@ fn unattended(draft: &mut Draft, world: &World<'_>, lang: Lang) -> Result<(), Mi
             draft.channel_mut("discord").identity = name;
             if let Ok(app) = verify::discord_app(&world.endpoints, token) {
                 if !app.message_content {
-                    println!("Warning: Message Content Intent is off; Discord will refuse the bot's connection until it is turned on (discord.com/developers → Bot).");
+                    println!("Warning: Message Content Intent is off; the bot still connects, but in a server it only reads messages that mention it until it is turned on (discord.com/developers → Bot).");
                 }
                 if !app.in_a_server {
                     println!("Add the bot to a server: {}", app.invite_url());

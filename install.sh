@@ -39,7 +39,7 @@ print_help() {
 Usage: install.sh [--skip-run]
 
 Options:
-  --skip-run   Do not auto-run microclaw after install.
+  --skip-run   Do not run 'microclaw --version' after install.
 
 Environment:
   MICROCLAW_VERSION       Install this release (for example 1.0.0 or 0.31.0) instead of
@@ -309,23 +309,23 @@ main() {
     log "Make sure '$HOME/.local/bin' is in PATH."
     log "Example: export PATH=\"\$HOME/.local/bin:\$PATH\""
   fi
-  log "${BIN_NAME}"
   if should_skip_run; then
-    log "Skipping auto-run (--skip-run)."
+    log "Skipping the version check (--skip-run)."
   elif [ "$had_existing_bin" -eq 1 ]; then
-    log "Skipping auto-run (upgrade detected)."
+    log "Upgrade done. If the background service is installed, restart it: ${BIN_NAME} gateway restart"
   elif need_cmd "${BIN_NAME}"; then
-    log "Running: ${BIN_NAME}"
-    if ! "${BIN_NAME}"; then
-      err "Auto-run failed. Try running: ${BIN_NAME}"
+    if ! "${BIN_NAME}" --version; then
+      err "${BIN_NAME} did not start. Try running: ${BIN_NAME} --version"
     fi
+    log ""
+    log "Next: run '${BIN_NAME} setup' to connect a model and a chat channel."
   else
     log "Could not find '${BIN_NAME}' in PATH."
     log "Add this directory to PATH: ${install_dir}"
     if [ "$install_dir" = "$HOME/.local/bin" ]; then
       log "Example: export PATH=\"\$HOME/.local/bin:\$PATH\""
     fi
-    log "Then run: ${install_dir}/${BIN_NAME}"
+    log "Then run: ${install_dir}/${BIN_NAME} setup"
   fi
 }
 

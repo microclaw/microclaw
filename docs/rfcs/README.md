@@ -1,6 +1,6 @@
-# RFC Index: Feature Completion Program
+# RFC Index
 
-This directory tracks RFCs for the MicroClaw feature-completion program.
+This directory holds the MicroClaw RFCs. RFCs 0001-0004 came out of the feature-completion program; later ones cover sub-agents, the plugin host and the embeddable SDK. An RFC records the design at the time it was written (see its `Status` line); current behavior is described by the guides under `site/docs/` and by the code.
 
 ## Scope
 
@@ -9,6 +9,8 @@ This directory tracks RFCs for the MicroClaw feature-completion program.
 - Session forking data/API model
 - Metrics and tracing naming standard
 - Session-native subagents runtime model
+- TypeScript plugin host and its runtime decision
+- Embeddable runtime, SDK and Worker boundary
 
 ## RFCs
 
@@ -23,7 +25,7 @@ This directory tracks RFCs for the MicroClaw feature-completion program.
 
 ## Status Lifecycle
 
-- `Draft`: open for comments
+- `Draft` / `Proposed`: open for comments
 - `Accepted`: implementation approved
 - `In Progress`: at least one implementation PR merged
 - `Implemented`: all planned PRs merged and validated

@@ -4,6 +4,29 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## 1.8.2 - 2026-12-04
+
+A patch from checking every documentation page against the code: where the two disagreed and the code was wrong, the code is fixed here.
+
+### Changed
+- **Slack: channel messages that do not mention the bot are stored.** They are still not answered, and their files are not downloaded. Before, Slack was the one channel that dropped them, so the bot saw none of the earlier channel talk when it was mentioned later.
+- **Discord and Slack: `allowed_channels` no longer drops direct messages.** The list limits which server channels the bot listens in; a direct message is not a channel and always reaches the bot. If you relied on the list to keep people from messaging the bot directly, set `operators` for the channel (high-risk tools are then refused for everyone else).
+- **`bash` runs for up to 120 s by default, as intended.** The stock `default_tool_timeout_secs` (30) overrode the longer built-in timeouts of `bash` (120), the image and audio tools (60 to 300), so a build or an image generation was cut at 30 s. A tool with a longer built-in timeout now keeps it while `default_tool_timeout_secs` is left at 30; a value you changed still applies to every tool, `tool_timeout_overrides.<tool>` still wins, and no tool gets less than 30 s.
+- **Install scripts:** a first install runs `microclaw --version` and points to `microclaw setup` instead of printing the whole help. `install.ps1` uses the x64 build on Windows on Arm (there is no Arm64 build; it failed before) and sends `GITHUB_TOKEN` / `GH_TOKEN` to the GitHub API when set. The uninstall scripts say how to remove a background service that was left installed.
+
+### Added
+- **Discord: the bot sees images.** Image attachments (up to 4 per message, 10 MB each) are shown to the model when the message addresses the bot. A message with only an image was dropped before.
+
+### Fixed
+- **Telegram: a mention in a photo or file caption counts.** In a group, `@bot` in the caption of a photo or document was not treated as addressing the bot, so it did not answer.
+- **`microclaw setup`, Slack:** the scope check now also names `groups:history`, `mpim:history` and `files:read` when the bot token lacks them (private channels, group DMs, reading images and audio).
+- **`microclaw setup`, Discord:** the warning for a disabled Message Content Intent said Discord would refuse the connection. The bot does connect; in a server it then only reads messages that mention it. The warning says so.
+- **Web console self-check:** the OTLP check read a section that does not exist (`channels.observability`), so "OTLP enabled without an endpoint" never showed. It reads the top-level `observability` section now. Two warnings about keys nothing reads (`otlp_queue_capacity`, `otlp_retry_max_attempts`) are gone.
+- **Texts shown to the model and to users:** `/help` lists `/plan`; the system prompt no longer presents the ClawHub tools as always available; `write_memory` says an expired memory is archived, not deleted; a sandbox-only tool's error and `doctor sandbox`'s help no longer assume Docker; `upgrade --migrate` marks a removed key as "removed" instead of "removed in 1.0".
+
+### Docs
+- Every page of the documentation site was checked against the code and corrected, the architecture diagrams are drawn with Mermaid, and the landing page is complete in all ten languages. The example config and the MCP example files lost an invalid protocol version, a comment for a removed key and a link to the old domain.
+
 ## 1.8.1 - 2026-12-04
 
 A patch from live tests of Telegram and Discord in a real client: private chat, first-chat onboarding, commands, approval buttons, group mentions and file sending all work on both; one bug turned up.

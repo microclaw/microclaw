@@ -462,4 +462,14 @@ mod tests {
         assert_eq!(config.tool_timeout_secs("bash", 120), 75);
         assert_eq!(config.tool_timeout_secs("browser", 120), 45);
     }
+
+    #[test]
+    fn test_tool_timeout_keeps_a_longer_built_in_value_at_the_stock_default() {
+        let config = test_config();
+        assert_eq!(config.default_tool_timeout_secs, 30);
+        // bash and the media tools need longer than the stock 30 s.
+        assert_eq!(config.tool_timeout_secs("bash", 120), 120);
+        // A shorter built-in value never cuts below the stock default.
+        assert_eq!(config.tool_timeout_secs("web_fetch", 15), 30);
+    }
 }

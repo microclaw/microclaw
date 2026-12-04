@@ -110,7 +110,7 @@ impl DoctorReport {
         microclaw doctor             Run the offline preflight checks\n  \
         microclaw doctor --online    …and verify the API key/model with a live request\n  \
         microclaw doctor delivery    Inspect durable delivery and retry health\n  \
-        microclaw doctor sandbox     Check container runtime + image readiness\n  \
+        microclaw doctor sandbox     Check the shell sandbox (OS sandbox, or Docker runtime + image)\n  \
         microclaw doctor --json      Machine-readable report"
 )]
 struct DoctorCli {

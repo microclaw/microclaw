@@ -396,9 +396,6 @@ struct ChannelCase {
 enum Unaddressed {
     /// Stored for group catch-up, not answered.
     Stored,
-    /// Dropped before the pipeline: the channel keeps unaddressed chatter
-    /// out of session history on purpose.
-    DroppedByAdapter,
 }
 
 struct Harness {
@@ -723,7 +720,7 @@ async fn unaddressed_group_message_is_not_answered(case: &'static ChannelCase) {
                 h.base()
             );
         }
-        None => assert_eq!(expected, Unaddressed::DroppedByAdapter, "{}", h.base()),
+        None => panic!("{}: an adapter must not drop group chatter", h.base()),
     }
     assert!(h.adapter.sent().is_empty(), "{}: nothing is sent", h.base());
     assert_eq!(h.calls(), 0);
@@ -1631,8 +1628,7 @@ contract!(
         chat_types: &[("slack_dm", Private), ("slack", Group)],
         has_message_ids: true,
         has_timestamps: true,
-        // Slack keeps unaddressed channel chatter out of session history.
-        unaddressed_group: Some(Unaddressed::DroppedByAdapter),
+        unaddressed_group: Some(Unaddressed::Stored),
     }
 );
 

@@ -1327,7 +1327,7 @@ pub fn migrate_config_text(text: &str) -> Result<ConfigRewrite, String> {
             ));
         } else {
             lines.push(format!(
-                "{indent}# {body}  # removed in 1.0 (was ignored by 0.31)"
+                "{indent}# {body}  # removed: no longer a config key"
             ));
             changes.push(format!(
                 "{}: commented out (0.31 ignored it; nothing changes)",
@@ -1565,7 +1565,7 @@ mod tests {
         let rewrite = migrate_config_text(before).unwrap();
         assert_eq!(
             rewrite.text,
-            "# my bot\n\nversion: 1\nllm_provider: deepseek\napi_key: k   # secret\n# timezone: \"Asia/Shanghai\"  # removed in 1.0 (was ignored by 0.31)\n# web_auth_token: old  # removed in 1.0 (was ignored by 0.31)\nprovider_presets:\n  fast:\n    provider: openai\nchannels:\n  web:\n    enabled: true\n    # auth_token: x  # removed in 1.0 (was ignored by 0.31)\n  telegram:\n    bot_token: t\n    provider_preset: fast  # preset\n"
+            "# my bot\n\nversion: 1\nllm_provider: deepseek\napi_key: k   # secret\n# timezone: \"Asia/Shanghai\"  # removed: no longer a config key\n# web_auth_token: old  # removed: no longer a config key\nprovider_presets:\n  fast:\n    provider: openai\nchannels:\n  web:\n    enabled: true\n    # auth_token: x  # removed: no longer a config key\n  telegram:\n    bot_token: t\n    provider_preset: fast  # preset\n"
         );
         assert_eq!(rewrite.changes.len(), 5);
         let reparsed: serde_yaml::Value = serde_yaml::from_str(&rewrite.text).unwrap();

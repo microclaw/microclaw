@@ -22,13 +22,25 @@ This guide describes an indirect integration pattern: run a HAPI bridge as an ex
 mkdir -p <data_dir>/mcp.d
 ```
 
-2. Copy template:
+2. Create the fragment `<data_dir>/mcp.d/hapi-bridge.json`:
 
-```sh
-cp mcp.hapi-bridge.example.json <data_dir>/mcp.d/hapi-bridge.json
+```json
+{
+  "mcpServers": {
+    "hapi_bridge": {
+      "transport": "streamable_http",
+      "endpoint": "http://127.0.0.1:3010/mcp",
+      "request_timeout_secs": 180,
+      "max_retries": 1,
+      "maxConcurrentRequests": 2,
+      "queueWaitMs": 500,
+      "rateLimitPerMinute": 60
+    }
+  }
+}
 ```
 
-3. Adjust endpoint/limits in `<data_dir>/mcp.d/hapi-bridge.json`.
+3. Adjust endpoint/limits in the fragment.
 
 4. Start bridge first, then start MicroClaw:
 
@@ -44,7 +56,7 @@ microclaw start
 microclaw doctor
 ```
 
-2. Check startup logs include MCP connected lines for `hapi_bridge`.
+2. Check startup logs include `MCP server 'hapi_bridge' connected (N tools)`.
 
 3. Ask the agent to call one tool exposed by the bridge and confirm tool result is returned.
 

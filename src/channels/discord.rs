@@ -13,7 +13,7 @@ use tracing::{error, info, warn};
 
 use crate::channels::capabilities;
 use crate::channels::inbound::{
-    process_button_tap, process_inbound, ButtonTap, InboundMessage, ReplyQuote,
+    process_button_tap, process_inbound, ButtonTap, InboundImage, InboundMessage, ReplyQuote,
 };
 use crate::channels::registry::{ChannelDescriptor, ChannelRuntime};
 use crate::channels::startup_guard::mark_channel_started;
@@ -166,6 +166,9 @@ const DISCORD_MAX_LEN: usize = 2000;
 
 /// Largest audio attachment that is downloaded for transcription.
 const MAX_AUDIO_BYTES: u32 = 25 * 1024 * 1024;
+/// Largest image attachment handed to the model, and how many per message.
+const MAX_IMAGE_BYTES: u32 = 10 * 1024 * 1024;
+const MAX_IMAGES_PER_MESSAGE: usize = 4;
 
 pub struct DiscordAdapter {
     name: String,
@@ -626,11 +629,65 @@ struct DiscordInbound {
     timestamp_ms: i64,
     reply_quote: Option<ReplyQuote>,
     voice: bool,
+    images: Vec<InboundImage>,
 }
 
-/// An empty allow-list admits every channel.
-fn channel_allowed(allowed_channels: &[u64], channel_id: u64) -> bool {
-    allowed_channels.is_empty() || allowed_channels.contains(&channel_id)
+/// `allowed_channels` limits which server channels the bot listens in. An
+/// empty list admits every channel, and a direct message is never a server
+/// channel, so it always passes.
+fn channel_allowed(allowed_channels: &[u64], channel_id: u64, in_guild: bool) -> bool {
+    !in_guild || allowed_channels.is_empty() || allowed_channels.contains(&channel_id)
+}
+
+/// Direct messages always address the bot; a server message does when it
+/// mentions the bot or the account answers without a mention.
+fn discord_addressed(runtime: &DiscordRuntimeContext, in_guild: bool, mentions_bot: bool) -> bool {
+    !in_guild || runtime.no_mention || mentions_bot
+}
+
+fn is_image_attachment(att: &serenity::model::channel::Attachment) -> bool {
+    att.content_type
+        .as_deref()
+        .is_some_and(|c| c.starts_with("image/"))
+}
+
+/// Download the image attachments of a message for the model to look at.
+async fn download_image_attachments(
+    attachments: &[serenity::model::channel::Attachment],
+) -> Vec<InboundImage> {
+    use base64::Engine;
+    let client = reqwest::Client::new();
+    let mut images = Vec::new();
+    for att in attachments.iter().filter(|a| is_image_attachment(a)) {
+        if images.len() >= MAX_IMAGES_PER_MESSAGE {
+            break;
+        }
+        if att.size > MAX_IMAGE_BYTES {
+            warn!(
+                "Discord: skipping image attachment {}; size={} exceeds 10MB",
+                att.filename, att.size
+            );
+            continue;
+        }
+        match client.get(&att.url).send().await {
+            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                Ok(bytes) => images.push(InboundImage {
+                    base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                    media_type: att
+                        .content_type
+                        .as_deref()
+                        .and_then(|c| c.split(';').next())
+                        .unwrap_or("image/jpeg")
+                        .trim()
+                        .to_string(),
+                }),
+                Err(e) => warn!("Discord: failed to read image bytes: {e}"),
+            },
+            Ok(resp) => warn!("Discord: image download HTTP {}", resp.status()),
+            Err(e) => warn!("Discord: failed to download image: {e}"),
+        }
+    }
+    images
 }
 
 /// Translate a Discord message into the channel-neutral inbound message. A
@@ -650,8 +707,9 @@ fn translate_discord_message(
         sender_id: Some(event.author_id.to_string()),
         timestamp_ms: Some(event.timestamp_ms),
         reply_quote: event.reply_quote,
-        addressed: !event.in_guild || runtime.no_mention || event.mentions_bot,
+        addressed: discord_addressed(runtime, event.in_guild, event.mentions_bot),
         voice: event.voice,
+        images: event.images,
         fallback_chat_id: Some(event.channel_id as i64),
         bot_username: runtime.bot_username.clone(),
         ..InboundMessage::text_message(
@@ -770,11 +828,11 @@ impl EventHandler for Handler {
             return;
         }
         let channel_id = msg.channel_id.get();
-        if !channel_allowed(&self.runtime.allowed_channels, channel_id) {
+        let in_guild = msg.guild_id.is_some();
+        if !channel_allowed(&self.runtime.allowed_channels, channel_id, in_guild) {
             return;
         }
 
-        let in_guild = msg.guild_id.is_some();
         let transcripts = transcribe_audio_attachments(
             &self.app_state.config,
             &msg.author.name,
@@ -787,7 +845,8 @@ impl EventHandler for Handler {
         } else {
             msg.content.clone()
         };
-        if text.is_empty() {
+        let has_image = msg.attachments.iter().any(is_image_attachment);
+        if text.is_empty() && !has_image {
             if in_guild {
                 info!(
                     "Discord message content is empty in guild channel {}. If this persists, enable Message Content Intent in Discord Developer Portal (Bot -> Privileged Gateway Intents).",
@@ -800,6 +859,16 @@ impl EventHandler for Handler {
         let mentions_bot = {
             let bot_id = ctx.cache.current_user().id;
             msg.mentions.iter().any(|u| u.id == bot_id)
+        };
+        // Images are only fetched for a message the bot will answer; a slash
+        // command is plain text.
+        let images = if has_image
+            && discord_addressed(&self.runtime, in_guild, mentions_bot)
+            && !crate::chat_commands::is_slash_command(&text)
+        {
+            download_image_attachments(&msg.attachments).await
+        } else {
+            Vec::new()
         };
         let inbound = translate_discord_message(
             &self.runtime,
@@ -817,6 +886,7 @@ impl EventHandler for Handler {
                     text: quoted.content.clone(),
                 }),
                 voice,
+                images,
             },
         );
         process_inbound(self.app_state.clone(), inbound).await;
@@ -926,6 +996,7 @@ pub(crate) fn contract_inbound(
             timestamp_ms: sample.timestamp_ms,
             reply_quote: None,
             voice: false,
+            images: Vec::new(),
         },
     ))
 }
@@ -957,6 +1028,7 @@ mod tests {
             timestamp_ms: 1_700_000_000_000,
             reply_quote: None,
             voice: false,
+            images: Vec::new(),
         }
     }
 
@@ -1021,9 +1093,11 @@ mod tests {
 
     #[test]
     fn allow_list_filters_channels() {
-        assert!(channel_allowed(&[], 7));
-        assert!(channel_allowed(&[5, 7], 7));
-        assert!(!channel_allowed(&[5], 7));
+        assert!(channel_allowed(&[], 7, true));
+        assert!(channel_allowed(&[5, 7], 7, true));
+        assert!(!channel_allowed(&[5], 7, true));
+        // A direct message is not a server channel: the list never drops it.
+        assert!(channel_allowed(&[5], 7, false));
     }
 
     #[test]
