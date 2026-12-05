@@ -739,6 +739,16 @@ async fn run_agent_task(
                     delivery_status: "none",
                     delivery_id: None,
                 }
+            } else if response == microclaw::engine::run_control::STOPPED_TEXT {
+                // `/stop` ended the run and has answered in the chat.
+                info!("Scheduler: task #{} was stopped from the chat", task.id);
+                TaskRunResult {
+                    success: true,
+                    summary: Some("stopped from the chat".to_string()),
+                    error: None,
+                    delivery_status: "none",
+                    delivery_id: None,
+                }
             } else if contract_failed {
                 // The evidence goes into the run record and the (rate-limited)
                 // failure notice rather than into the chat on every run.

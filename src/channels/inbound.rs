@@ -1070,6 +1070,11 @@ async fn run_turn_and_deliver(
 
             let outcome = if streamed {
                 InboundOutcome::Replied
+            // A stopped run was already answered by whoever stopped it
+            // (`/stop`, the Stop button): the engine's own "aborted" line
+            // would be a second, English-only notice.
+            } else if response == microclaw::engine::run_control::STOPPED_TEXT {
+                InboundOutcome::ReplySuppressed
             // A final reply that only repeats what `send_message` already
             // delivered is not sent a second time. Anything else is the rest
             // of the answer and is shown. An approval prompt is the turn's
@@ -1657,7 +1662,9 @@ pub async fn process_button_tap(state: Arc<AppState>, tap: ButtonTap) -> bool {
             } else {
                 tap_result.without_repeated_answer(response)
             };
-            if response.trim().is_empty() {
+            if response == microclaw::engine::run_control::STOPPED_TEXT {
+                // Whoever stopped the run has already said so.
+            } else if response.trim().is_empty() {
                 // As in the main path: a turn never ends in silence.
                 if !tap_result.approval_requested && tap_result.sent_texts.is_empty() {
                     out.notice(EMPTY_REPLY_FALLBACK, &out.in_thread()).await;

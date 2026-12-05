@@ -911,8 +911,12 @@ async fn handle_message(
     state: Arc<AppState>,
     tg_ctx: TelegramRuntimeContext,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // The dispatcher hands over one update per chat at a time. Translating
+    // stays in that order; the pipeline runs on its own task, so a message
+    // sent while a turn runs (`/stop`, a follow-up) is seen at once and not
+    // after the turn. The pipeline itself keeps one turn per chat.
     if let Some(inbound) = translate_message(&bot, &msg, &state, &tg_ctx).await {
-        process_inbound(state, inbound).await;
+        tokio::spawn(process_inbound(state, inbound));
     }
     Ok(())
 }
@@ -1226,7 +1230,9 @@ async fn handle_callback_query(
         .username
         .clone()
         .unwrap_or_else(|| q.from.first_name.clone());
-    process_button_tap(
+    // On its own task, like a message: a tap (an approval for a waiting
+    // coding agent, Stop on an alert) must not wait behind the chat's turn.
+    tokio::spawn(process_button_tap(
         state,
         ButtonTap {
             channel: ctx.channel_name.clone(),
@@ -1241,8 +1247,7 @@ async fn handle_callback_query(
             thread,
             bot_username: ctx.bot_username.clone(),
         },
-    )
-    .await;
+    ));
     Ok(())
 }
 
