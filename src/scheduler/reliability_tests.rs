@@ -773,7 +773,7 @@ async fn schedule_task_records_a_non_operator_creator_and_its_run_is_restricted(
 /// Only text a successful `send_message` call put into the task's own chat
 /// counts as already delivered.
 #[test]
-fn texts_sent_to_chat_keeps_successful_same_chat_sends() {
+fn run_send_summary_keeps_successful_same_chat_sends() {
     use crate::agent_engine::AgentEvent;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let call = |id: &str, input: serde_json::Value, is_error: bool| {
@@ -812,13 +812,18 @@ fn texts_sent_to_chat_keeps_successful_same_chat_sends() {
         true,
     );
 
-    let sent = texts_sent_to_chat(&mut rx, WEB_CHAT);
-    assert_eq!(sent, ["here", "no chat id"]);
-    assert!(crate::channels::event_tap::reply_repeats_sent_text(
-        "here", &sent
-    ));
-    assert!(!crate::channels::event_tap::reply_repeats_sent_text(
-        "something the chat has not seen yet",
-        &sent
-    ));
+    tx.send(AgentEvent::FinalResponse {
+        text: "here".into(),
+    })
+    .unwrap();
+
+    let sent = run_send_summary(&mut rx, WEB_CHAT);
+    assert_eq!(sent.sent_texts, ["here", "no chat id"]);
+    assert!(sent.final_reply_repeats_sent_text("here"));
+    assert!(!sent.final_reply_repeats_sent_text("something the chat has not seen yet"));
+    // A notice in front of the repeated answer is what is left to send.
+    assert_eq!(
+        sent.without_repeated_answer("First-contact notice.\n\nhere".into()),
+        "First-contact notice."
+    );
 }

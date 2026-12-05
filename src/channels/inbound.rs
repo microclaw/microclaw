@@ -1060,6 +1060,13 @@ async fn run_turn_and_deliver(
             }
             while tap.replay_rx.recv().await.is_some() {}
             let tap_result = tap.join.await.unwrap_or_default();
+            // A crisis reply or first-contact notice in front of a repeated
+            // answer is still owed to the chat.
+            let response = if streamed || tap_result.approval_requested {
+                response
+            } else {
+                tap_result.without_repeated_answer(response)
+            };
 
             let outcome = if streamed {
                 InboundOutcome::Replied
@@ -1645,6 +1652,11 @@ pub async fn process_button_tap(state: Arc<AppState>, tap: ButtonTap) -> bool {
 
     match result {
         Ok(response) => {
+            let response = if tap_result.approval_requested {
+                response
+            } else {
+                tap_result.without_repeated_answer(response)
+            };
             if response.trim().is_empty() {
                 // As in the main path: a turn never ends in silence.
                 if !tap_result.approval_requested && tap_result.sent_texts.is_empty() {

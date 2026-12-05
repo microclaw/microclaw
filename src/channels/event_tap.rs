@@ -30,9 +30,35 @@ pub struct EventTapResult {
     /// (`ApprovalRequired` observed). Channel adapters use this to attach
     /// interactive approve/deny buttons to the approval prompt.
     pub approval_requested: bool,
+    /// The model's own final text (`FinalResponse`). What the engine returns
+    /// can carry a fixed text in front of it: the crisis reply, the
+    /// first-contact notice.
+    pub final_text: Option<String>,
 }
 
 impl EventTapResult {
+    /// The reply with a repeated answer removed. When the model's own final
+    /// text repeats what `send_message` delivered, only a fixed text the
+    /// engine put in front of it (crisis reply, first-contact notice) is
+    /// left: that part has not been shown yet and must not be held back
+    /// with the repeat.
+    pub fn without_repeated_answer(&self, reply: String) -> String {
+        if !self.used_send_message_tool {
+            return reply;
+        }
+        let Some(own) = self.final_text.as_deref().filter(|t| !t.is_empty()) else {
+            return reply;
+        };
+        match reply.strip_suffix(own).map(str::trim) {
+            Some(prefix)
+                if !prefix.is_empty() && reply_repeats_sent_text(own, &self.sent_texts) =>
+            {
+                prefix.to_string()
+            }
+            _ => reply,
+        }
+    }
+
     /// `true` when the turn's final reply says nothing that `send_message`
     /// has not already delivered, so showing it would be a second copy.
     pub fn final_reply_repeats_sent_text(&self, reply: &str) -> bool {
@@ -289,6 +315,9 @@ impl EventTap {
                     AgentEvent::ApprovalRequired { .. } => {
                         result.approval_requested = true;
                     }
+                    AgentEvent::FinalResponse { text } => {
+                        result.final_text = Some(text.clone());
+                    }
                     AgentEvent::SubagentStarted { .. } => {
                         subagents_running += 1;
                     }
@@ -487,6 +516,34 @@ mod tests {
 
         assert_eq!(received.len(), 3);
         assert!(!result.used_send_message_tool);
+    }
+
+    /// A fixed text in front of a repeated answer is still delivered; the
+    /// repeated answer is not.
+    #[test]
+    fn a_notice_in_front_of_a_repeated_answer_survives() {
+        let tap = EventTapResult {
+            used_send_message_tool: true,
+            sent_texts: vec!["Here is the long plan for day one.".into()],
+            final_text: Some("Here is the long plan for day one.".into()),
+            ..Default::default()
+        };
+        let wrapped = "I am an AI assistant.\n\nHere is the long plan for day one.".to_string();
+        let left = tap.without_repeated_answer(wrapped);
+        assert_eq!(left, "I am an AI assistant.");
+        assert!(!tap.final_reply_repeats_sent_text(&left));
+
+        // Nothing in front: the repeat is held back as before.
+        let plain = tap.without_repeated_answer("Here is the long plan for day one.".into());
+        assert!(tap.final_reply_repeats_sent_text(&plain));
+
+        // A different answer keeps its notice and its text.
+        let other = EventTapResult {
+            final_text: Some("And this is day two.".into()),
+            ..tap.clone()
+        };
+        let reply = "I am an AI assistant.\n\nAnd this is day two.".to_string();
+        assert_eq!(other.without_repeated_answer(reply.clone()), reply);
     }
 
     #[tokio::test]

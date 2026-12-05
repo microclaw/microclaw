@@ -4,7 +4,9 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
-## Unreleased
+## 1.8.3 - 2026-12-05
+
+A patch for replies that went missing or were shown as delivered when they were not, found while using the bot on Telegram for a day, and for the related gaps a review of the same paths turned up.
 
 ### Fixed
 - **A reply could be lost after `send_message`.** When the agent sent a first message with the `send_message` tool and put the rest of its answer in the final reply, the final reply was dropped on every chat channel (and not stored on Web): any `send_message` call with text counted as "the answer was delivered". The final reply is now held back only when it repeats the text `send_message` already sent.
@@ -29,6 +31,7 @@ The format is loosely based on Keep a Changelog. Dates use UTC.
 - **The name given in the first conversation lost against the account name.** The system prompt called the account name the bot's name with "highest priority"; with a personality file, the name in it is now the bot's name and the account name is the fallback.
 - **`complete_onboarding` said the new personality applies from the next message even when it does not.** With a role active in the chat or a configured `soul_path`, the written file is not read; the tool result now says so and why.
 - **System prompt:** it claimed the todo list shows progress to the user (no chat channel renders it), and did not say that text written in the same step as a tool call is not shown on chat channels. Both are stated now, so the model puts the answer into its final text or `send_message`.
+- **A first-contact notice or crisis reply could be lost with a repeated answer.** These fixed texts are put in front of the final reply; when that reply was held back because `send_message` had already delivered it, they went with it, and the first-contact notice was marked as shown. They are now sent on their own.
 - **macOS: `microclaw gateway restart` failed on a running service.** Current macOS answers the load step for an already loaded service with "Bootstrap failed: 5: Input/output error", so `restart` (and `start`) stopped there and the old process kept running. A loaded service is now restarted directly.
 
 ## 1.8.2 - 2026-12-04

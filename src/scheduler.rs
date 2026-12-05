@@ -535,15 +535,17 @@ async fn run_exec_task(
     deliver_run_output(state, task, routing, &text).await
 }
 
-/// The texts successful `send_message` calls of a finished run sent to
-/// `chat_id` (a call to another chat is not a repeat of this chat's reply).
-fn texts_sent_to_chat(
+/// What a finished run sent: the texts successful `send_message` calls put
+/// into `chat_id` (a call to another chat is not a repeat of this chat's
+/// reply) and the model's own final text.
+fn run_send_summary(
     events: &mut tokio::sync::mpsc::UnboundedReceiver<crate::agent_engine::AgentEvent>,
     chat_id: i64,
-) -> Vec<String> {
+) -> crate::channels::event_tap::EventTapResult {
     use crate::agent_engine::AgentEvent;
     let mut calls = HashMap::new();
     let mut sent = Vec::new();
+    let mut final_text = None;
     while let Ok(event) = events.try_recv() {
         match event {
             AgentEvent::ToolStart {
@@ -573,10 +575,16 @@ fn texts_sent_to_chat(
                     }
                 }
             }
+            AgentEvent::FinalResponse { text } => final_text = Some(text),
             _ => {}
         }
     }
-    sent
+    crate::channels::event_tap::EventTapResult {
+        used_send_message_tool: !sent.is_empty(),
+        sent_texts: sent,
+        final_text,
+        ..Default::default()
+    }
 }
 
 /// How long a scheduled run waits for a turn already running in its chat.
@@ -712,6 +720,11 @@ async fn run_agent_task(
             // (bounded retry) instead of being recorded as done.
             let (response, contract_failed) =
                 verify_task_contract(state, task, routing, experience_run_id, response).await;
+            // What `send_message` already put into the chat during the run.
+            // A crisis reply or first-contact notice in front of a repeated
+            // answer is still delivered.
+            let sent = run_send_summary(&mut event_rx, task.chat_id);
+            let response = sent.without_repeated_answer(response);
             if response.starts_with(crate::agent_engine::TOKEN_BUDGET_REFUSAL_PREFIX) {
                 // Budget-refused turn: don't deliver the canned notice to the
                 // chat; record it in the run history instead.
@@ -741,12 +754,7 @@ async fn run_agent_task(
                     delivery_status: "none",
                     delivery_id: None,
                 }
-            } else if !response.is_empty()
-                && crate::channels::event_tap::reply_repeats_sent_text(
-                    &response,
-                    &texts_sent_to_chat(&mut event_rx, task.chat_id),
-                )
-            {
+            } else if !response.is_empty() && sent.final_reply_repeats_sent_text(&response) {
                 // `send_message` already delivered this text during the run.
                 info!(
                     "Scheduler: task #{} final text repeats what send_message delivered; not sending it again",
