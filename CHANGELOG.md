@@ -4,9 +4,9 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
-## 1.8.4 - 2026-12-05
+## 1.8.5 - 2026-12-05
 
-A patch for scheduled tasks that duplicated themselves, found on a daily task after one day of use.
+A patch for scheduled tasks that duplicated themselves, found on a daily task after one day of use. (1.8.4 was not released.)
 
 ### Fixed
 - **A scheduled task could schedule a second copy of itself.** While a task runs its status is `running`, and the chat's task list (the `list_scheduled_tasks` tool, `/status`, dreaming) only showed `active` and `paused` tasks. A run that looked at the list therefore saw "no scheduled tasks", concluded its own task had failed or was gone, created a replacement and told the user so; from the next day the chat got everything twice. A running task is now listed, marked as in progress and as staying scheduled.

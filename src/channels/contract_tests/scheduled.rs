@@ -340,7 +340,7 @@ pub(super) async fn messages_and_tasks_at_once_keep_one_whole_session(case: &'st
     }
 }
 
-/// 1.8.4: a run that listed the chat's tasks did not see its own (it is
+/// 1.8.5: a run that listed the chat's tasks did not see its own (it is
 /// `running` meanwhile), concluded the task was gone and scheduled a copy.
 pub(super) async fn run_sees_its_own_task_in_the_list(case: &'static ChannelCase) {
     let steps = Arc::new(Mutex::new(std::collections::VecDeque::new()));

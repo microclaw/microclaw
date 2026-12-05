@@ -1,6 +1,6 @@
 [package]
 name = "microclaw"
-version = "1.8.4"
+version = "1.8.5"
 edition = "2021"
 license.workspace = true
 authors.workspace = true

@@ -271,7 +271,7 @@ impl Database {
 
     /// The chat's live tasks: `active`, `paused` and `running`. A task is
     /// `running` for the length of its own run; leaving it out made the run
-    /// itself see "no tasks" and schedule a second copy (1.8.4).
+    /// itself see "no tasks" and schedule a second copy (1.8.5).
     pub fn get_tasks_for_chat(&self, chat_id: i64) -> Result<Vec<ScheduledTask>, MicroClawError> {
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(
@@ -1341,7 +1341,7 @@ mod tests {
         cleanup(&dir);
     }
 
-    /// 1.8.4: a task disappeared from its chat's list for the length of its
+    /// 1.8.5: a task disappeared from its chat's list for the length of its
     /// own run, so the run saw "no tasks" and scheduled a second copy.
     #[test]
     fn a_running_task_is_listed_and_keeps_a_pause_or_cancel_made_during_its_run() {
