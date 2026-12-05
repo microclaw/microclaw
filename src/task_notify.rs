@@ -236,6 +236,95 @@ pub async fn settle_task_run_deliveries(state: &Arc<AppState>) -> usize {
     count
 }
 
+/// Sender name of notes the runtime leaves in a chat for the model.
+const RUNTIME_SENDER: &str = "runtime";
+const UNDELIVERED_PREVIEW_CHARS: usize = 400;
+
+/// The note the model reads on its next turn about a reply that never
+/// arrived.
+pub(crate) fn undelivered_reply_note(reply: &str, error: &str) -> String {
+    format!(
+        "[undelivered reply] A reply you wrote in this chat could not be delivered after repeated attempts ({}). The user has NOT seen it, although it is in your conversation history. It began: \"{}\". If it still matters, say it again (shorter, or in parts) instead of referring to it.",
+        clip(error, NOTICE_ERROR_CHARS),
+        clip(reply, UNDELIVERED_PREVIEW_CHARS)
+    )
+}
+
+/// Leave a note for the model's next turn in this chat.
+async fn store_runtime_note(state: &Arc<AppState>, chat_id: i64, content: String) {
+    let note = StoredMessage {
+        id: uuid::Uuid::new_v4().to_string(),
+        chat_id,
+        sender_name: RUNTIME_SENDER.to_string(),
+        content,
+        is_from_bot: false,
+        timestamp: chrono::Utc::now().to_rfc3339(),
+    };
+    if let Err(e) = call_blocking(state.db.clone(), move |db| db.store_message(&note)).await {
+        warn!("could not record a runtime note for chat {chat_id}: {e}");
+    }
+}
+
+/// A scheduled run's reply was withheld because its completion check
+/// failed. The reply is in the session, so the model is told the chat never
+/// saw it.
+pub async fn note_withheld_task_reply(state: &Arc<AppState>, task_id: i64, chat_id: i64) {
+    store_runtime_note(
+        state,
+        chat_id,
+        format!(
+            "[withheld reply] Your reply for scheduled task #{task_id} was NOT shown to this chat: the task's completion check failed, and the run was recorded as failed. Do not refer to that reply as something the user has read."
+        ),
+    )
+    .await;
+}
+
+/// The outbox gave up on a reply. A scheduled run's reply is reported by
+/// [`settle_task_run_deliveries`]; any other reply is reported here: a note
+/// for the model's next turn, and a short direct notice to the chat (then
+/// the fallback chat) so the person knows something is missing.
+pub async fn report_undelivered_reply(
+    state: &Arc<AppState>,
+    row: &microclaw::engine::storage::db::OutboxMessageRecord,
+    error: &str,
+) {
+    let delivery_id = row.delivery_id.clone();
+    let task_reply = call_blocking(state.db.clone(), move |db| {
+        db.delivery_belongs_to_task_run(&delivery_id)
+    })
+    .await
+    .unwrap_or(false);
+    if task_reply {
+        return;
+    }
+    let chat_id = row.chat_id;
+    let reply = if row.full_payload_text.trim().is_empty() {
+        row.payload_text.as_str()
+    } else {
+        row.full_payload_text.as_str()
+    };
+    store_runtime_note(state, chat_id, undelivered_reply_note(reply, error)).await;
+    let reason = clip(error, NOTICE_ERROR_CHARS);
+    let text = if chat_speaks_chinese(state, chat_id).await {
+        format!("我有一条回复多次重试后仍然没能发出来（{reason}）。需要的话请让我再说一遍。")
+    } else {
+        format!(
+            "One of my replies could not be delivered after repeated attempts ({reason}). \
+             Ask me to say it again if you need it."
+        )
+    };
+    let Err(target_error) = send_direct(state, chat_id, &text).await else {
+        return;
+    };
+    warn!("outbox: the undelivered-reply notice did not reach chat {chat_id}: {target_error}");
+    if let Some(fallback) = fallback_chat_id(&state.config, chat_id) {
+        let relayed = format!("{text}\n(Chat {chat_id} could not be reached: {target_error})");
+        if let Err(e) = send_direct(state, fallback, &relayed).await {
+            warn!("outbox: the notice also failed to reach fallback chat {fallback}: {e}");
+        }
+    }
+}
+
 /// Whether the people in this chat write Chinese: the notices are written in
 /// the chat's language (Chinese or English), judged from its latest messages.
 pub(crate) async fn chat_speaks_chinese(state: &Arc<AppState>, chat_id: i64) -> bool {

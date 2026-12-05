@@ -9,7 +9,8 @@
 //! before it arrived), so a retry resumes at the part that failed and never
 //! repeats a delivered one. The full message is stored in chat history once
 //! its last part is out. After `MAX_ATTEMPTS` the part and the ones behind it
-//! are marked `failed` and kept for post-mortem; nothing is silently deleted.
+//! are marked `failed` and kept for post-mortem; nothing is silently deleted,
+//! and the chat and the model are told (`task_notify::report_undelivered_reply`).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -120,10 +121,14 @@ async fn flush_due_rows(state: &Arc<AppState>, max_batch: usize) -> (usize, usiz
                     );
                 }
                 let id = row.id;
+                let error_text = err.clone();
                 let _ = call_blocking(state.db.clone(), move |db| {
                     db.mark_outbox_retry(id, next_attempts, next_at.as_deref(), &err, terminal)
                 })
                 .await;
+                if terminal {
+                    crate::task_notify::report_undelivered_reply(state, &row, &error_text).await;
+                }
             }
         }
         processed += 1;

@@ -769,3 +769,56 @@ async fn schedule_task_records_a_non_operator_creator_and_its_run_is_restricted(
         "the unattended run keeps the creator's restriction"
     );
 }
+
+/// Only text a successful `send_message` call put into the task's own chat
+/// counts as already delivered.
+#[test]
+fn texts_sent_to_chat_keeps_successful_same_chat_sends() {
+    use crate::agent_engine::AgentEvent;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let call = |id: &str, input: serde_json::Value, is_error: bool| {
+        tx.send(AgentEvent::ToolStart {
+            call_id: id.into(),
+            name: "send_message".into(),
+            input,
+        })
+        .unwrap();
+        tx.send(AgentEvent::ToolResult {
+            call_id: id.into(),
+            name: "send_message".into(),
+            is_error,
+            preview: String::new(),
+            duration_ms: 1,
+            status_code: None,
+            bytes: 0,
+            error_type: None,
+        })
+        .unwrap();
+    };
+    call(
+        "a",
+        serde_json::json!({"chat_id": WEB_CHAT, "text": "here"}),
+        false,
+    );
+    call("b", serde_json::json!({"text": "no chat id"}), false);
+    call(
+        "c",
+        serde_json::json!({"chat_id": FLAKY_CHAT, "text": "elsewhere"}),
+        false,
+    );
+    call(
+        "d",
+        serde_json::json!({"chat_id": WEB_CHAT, "text": "failed"}),
+        true,
+    );
+
+    let sent = texts_sent_to_chat(&mut rx, WEB_CHAT);
+    assert_eq!(sent, ["here", "no chat id"]);
+    assert!(crate::channels::event_tap::reply_repeats_sent_text(
+        "here", &sent
+    ));
+    assert!(!crate::channels::event_tap::reply_repeats_sent_text(
+        "something the chat has not seen yet",
+        &sent
+    ));
+}

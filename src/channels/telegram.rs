@@ -1717,16 +1717,48 @@ async fn send_streaming_response(
     } else {
         &answer
     };
-    let final_edit = bot.edit_message_text(chat_id, streaming_state.message_id, final_text);
-
-    // Try to edit - ParseMode doesn't work the same way for edits
-    if final_edit.await.is_err() {
+    // One message holds 4096 UTF-16 units: a longer reply cannot be an edit.
+    // The placeholder is removed and the caller sends the reply in parts.
+    if final_text.encode_utf16().count() > TELEGRAM_MAX_LEN {
         let _ = bot
-            .edit_message_text(chat_id, streaming_state.message_id, final_text)
+            .delete_message(chat_id, streaming_state.message_id)
             .await;
+        return Err("the reply is longer than one Telegram message".into());
     }
 
-    Ok(())
+    let mut last_error = None;
+    for attempt in 0..2 {
+        match bot
+            .edit_message_text(chat_id, streaming_state.message_id, final_text)
+            .await
+        {
+            Ok(_) => return Ok(()),
+            // The last streamed edit already showed exactly this text.
+            Err(e) if edit_left_text_in_place(&e.to_string()) => return Ok(()),
+            Err(e) => {
+                last_error = Some(e.to_string());
+                if attempt == 0 {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+            }
+        }
+    }
+    // The message still shows a placeholder or a partial text: remove it, so
+    // the caller's regular send (with the outbox behind it) is the reply.
+    let _ = bot
+        .delete_message(chat_id, streaming_state.message_id)
+        .await;
+    Err(format!(
+        "the final edit of the streamed reply failed: {}",
+        last_error.unwrap_or_default()
+    )
+    .into())
+}
+
+/// Telegram refuses an edit that changes nothing; the text is then already
+/// what the message shows.
+fn edit_left_text_in_place(error: &str) -> bool {
+    error.to_ascii_lowercase().contains("not modified")
 }
 
 /// Returns `true` if the chunk reached Telegram through any of the attempts
@@ -2478,6 +2510,15 @@ mod tests {
         let chunks = split_response_text("");
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0], "");
+    }
+
+    #[test]
+    fn an_unchanged_edit_counts_as_shown() {
+        assert!(edit_left_text_in_place(
+            "Bad Request: message is not modified: specified new message content and reply markup are exactly the same"
+        ));
+        assert!(!edit_left_text_in_place("Bad Request: MESSAGE_TOO_LONG"));
+        assert!(!edit_left_text_in_place("Too Many Requests: retry after 5"));
     }
 
     #[test]

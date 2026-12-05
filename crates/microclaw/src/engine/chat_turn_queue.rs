@@ -10,6 +10,13 @@ use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use tracing::{debug, info, warn};
 
+/// How long a turn waits for the chat's running turn before giving up. A
+/// turn that started without the lock would load and save the same session
+/// next to the running one, and the later save would erase the other turn.
+pub const TURN_WAIT_LIMIT: Duration = Duration::from_secs(3600);
+/// A waiting turn logs once per interval.
+const TURN_WAIT_LOG_EVERY: Duration = Duration::from_secs(60);
+
 /// Key identifying a specific chat across channels.
 type ChatKey = (String, i64);
 
@@ -108,9 +115,21 @@ impl ChatTurnQueue {
             .clone()
     }
 
-    /// Acquire the turn for a chat. Blocks until the previous run completes.
-    /// Returns a [`TurnGuard`] that releases the turn when dropped.
+    /// Acquire the turn for a chat. Waits until the run that holds it ends,
+    /// so two turns never load and save the same session side by side.
+    /// Returns a [`TurnGuard`] that releases the turn when dropped, or `None`
+    /// when the chat stayed busy for [`TURN_WAIT_LIMIT`].
     pub async fn acquire(self: &Arc<Self>, channel: &str, chat_id: i64) -> Option<TurnGuard> {
+        self.acquire_within(channel, chat_id, TURN_WAIT_LIMIT).await
+    }
+
+    /// [`ChatTurnQueue::acquire`] with an explicit wait limit.
+    pub async fn acquire_within(
+        self: &Arc<Self>,
+        channel: &str,
+        chat_id: i64,
+        limit: Duration,
+    ) -> Option<TurnGuard> {
         let key: ChatKey = (channel.to_string(), chat_id);
         let slot_arc = self.get_slot(&key).await;
 
@@ -119,18 +138,29 @@ impl ChatTurnQueue {
             slot.turn_lock.clone()
         };
 
-        // Acquire with timeout to prevent deadlock (e.g., recursive same-chat calls).
-        let guard = match tokio::time::timeout(Duration::from_secs(60), turn_lock.lock_owned())
-            .await
-        {
-            Ok(guard) => guard,
-            Err(_) => {
-                warn!(
-                    channel = %key.0,
-                    chat_id = key.1,
-                    "ChatTurnQueue: timeout waiting for turn lock (60s); proceeding without lock"
-                );
-                return None;
+        let started = tokio::time::Instant::now();
+        let mut lock = Box::pin(turn_lock.lock_owned());
+        let guard = loop {
+            let remaining = limit.saturating_sub(started.elapsed());
+            match tokio::time::timeout(remaining.min(TURN_WAIT_LOG_EVERY), &mut lock).await {
+                Ok(guard) => break guard,
+                Err(_) if started.elapsed() >= limit => {
+                    warn!(
+                        channel = %key.0,
+                        chat_id = key.1,
+                        waited_secs = started.elapsed().as_secs(),
+                        "ChatTurnQueue: the chat stayed busy for the whole wait limit; giving up on the turn lock"
+                    );
+                    return None;
+                }
+                Err(_) => {
+                    info!(
+                        channel = %key.0,
+                        chat_id = key.1,
+                        waited_secs = started.elapsed().as_secs(),
+                        "ChatTurnQueue: still waiting for the running turn to end"
+                    );
+                }
             }
         };
 
@@ -323,6 +353,28 @@ mod tests {
         // Can acquire again
         let guard2 = q.acquire("telegram", 1).await;
         assert!(guard2.is_some());
+    }
+
+    /// A turn that runs longer than a minute keeps the lock: a second
+    /// caller waits for it instead of starting next to it.
+    #[tokio::test(start_paused = true)]
+    async fn a_waiting_turn_outlasts_a_long_running_one() {
+        let q = make_queue();
+        let guard = q.acquire("tg", 7).await.unwrap();
+        let q2 = q.clone();
+        let waiter = tokio::spawn(async move { q2.acquire("tg", 7).await.is_some() });
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert!(!waiter.is_finished(), "the second turn must still wait");
+        drop(guard);
+        assert!(waiter.await.unwrap(), "it gets the lock once the turn ends");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_wait_limit_ends_without_a_lock() {
+        let q = make_queue();
+        let _guard = q.acquire("tg", 8).await.unwrap();
+        let none = q.acquire_within("tg", 8, Duration::from_secs(90)).await;
+        assert!(none.is_none());
     }
 
     #[tokio::test]

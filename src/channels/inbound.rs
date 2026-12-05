@@ -1362,14 +1362,11 @@ async fn wait_for_turn(
     channel: &str,
     chat_id: i64,
 ) -> Option<crate::chat_turn_queue::TurnGuard> {
-    // `acquire` gives up after 60 s without the lock.
-    for _ in 0..60 {
-        if let Some(guard) = state.chat_turn_queue.acquire(channel, chat_id).await {
-            return Some(guard);
-        }
+    let guard = state.chat_turn_queue.acquire(channel, chat_id).await;
+    if guard.is_none() {
+        warn!("{channel}: chat {chat_id} stayed busy for an hour; a queued follow-up waits for the next turn");
     }
-    warn!("{channel}: chat {chat_id} stayed busy for an hour; a queued follow-up waits for the next turn");
-    None
+    guard
 }
 
 /// Where and as whom a follow-up turn on a chat channel answers.
@@ -1607,7 +1604,16 @@ pub async fn process_button_tap(state: Arc<AppState>, tap: ButtonTap) -> bool {
 
     // The engine consumes the pending-approval marker and reads the stored
     // reply.
-    let turn_guard = state.chat_turn_queue.acquire(&tap.channel, chat_id).await;
+    let Some(turn_guard) = state.chat_turn_queue.acquire(&tap.channel, chat_id).await else {
+        // Another turn held the chat the whole time; running next to it
+        // would overwrite its session. The stored choice is read by the
+        // next turn.
+        warn!(
+            "{}: chat {chat_id} stayed busy; the button choice waits for the next turn",
+            tap.channel
+        );
+        return true;
+    };
     let usage_watermark = microclaw::engine::budget::usage_watermark(state.db.clone()).await;
     let _scope = microclaw::engine::turn_scope::enter(
         &tap.channel,
@@ -1630,7 +1636,7 @@ pub async fn process_button_tap(state: Arc<AppState>, tap: ButtonTap) -> bool {
         None,
         None,
         Some(&event_tx),
-        turn_guard,
+        Some(turn_guard),
     )
     .await;
     drop(event_tx);
@@ -1639,9 +1645,20 @@ pub async fn process_button_tap(state: Arc<AppState>, tap: ButtonTap) -> bool {
 
     match result {
         Ok(response) => {
-            if (tap_result.approval_requested
-                || !tap_result.final_reply_repeats_sent_text(&response))
-                && !response.is_empty()
+            if response.trim().is_empty() {
+                // As in the main path: a turn never ends in silence.
+                if !tap_result.approval_requested && tap_result.sent_texts.is_empty() {
+                    out.notice(EMPTY_REPLY_FALLBACK, &out.in_thread()).await;
+                    store_bot_message(
+                        &state,
+                        chat_id,
+                        &bot_username,
+                        EMPTY_REPLY_FALLBACK.to_string(),
+                    )
+                    .await;
+                }
+            } else if tap_result.approval_requested
+                || !tap_result.final_reply_repeats_sent_text(&response)
             {
                 let footer = microclaw::engine::budget::turn_footer(
                     &state.config,

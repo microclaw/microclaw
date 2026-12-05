@@ -107,6 +107,8 @@ struct RecordingAdapter {
     part_limit: AtomicUsize,
     /// Fail the n-th (1-based) reply part once (0 = none).
     fail_part_once: AtomicUsize,
+    /// `send_text` refuses exactly this text (what an outbox retry sends).
+    fail_text: Mutex<Option<String>>,
     next_id: AtomicUsize,
 }
 
@@ -145,6 +147,9 @@ impl ChannelAdapter for RecordingAdapter {
     }
 
     async fn send_text(&self, _chat: &str, text: &str) -> Result<(), String> {
+        if self.fail_text.lock().unwrap().as_deref() == Some(text) {
+            return Err("platform refused the text".to_string());
+        }
         self.record(Sent::Text(text.to_string()));
         Ok(())
     }
@@ -450,6 +455,7 @@ impl Harness {
             fail_replies: AtomicBool::new(false),
             part_limit: AtomicUsize::new(0),
             fail_part_once: AtomicUsize::new(0),
+            fail_text: Mutex::new(None),
             next_id: AtomicUsize::new(0),
         });
         let mut registry = ChannelRegistry::new();
@@ -937,6 +943,64 @@ async fn failed_send_lands_in_the_outbox(case: &'static ChannelCase) {
         "{}",
         h.base()
     );
+}
+
+/// The outbox gives up on a reply: the chat gets a short notice, and a note
+/// for the model's next turn says the reply was never seen.
+async fn a_reply_the_outbox_gives_up_on_is_reported(case: &'static ChannelCase) {
+    let h = Harness::new(case, Script::Reply, |_, _| {});
+    let base = h.base();
+    h.adapter.fail_replies.store(true, Ordering::SeqCst);
+    *h.adapter.fail_text.lock().unwrap() = Some("reply from agent".to_string());
+    let msg = h.private("answer me").await;
+    assert_eq!(
+        h.run(msg.clone()).await,
+        InboundOutcome::ReplyQueuedToOutbox,
+        "{base}"
+    );
+
+    // One attempt short of the limit, due now.
+    let due = chrono::Utc::now().to_rfc3339();
+    let rows = h.state.db.list_due_outbox_messages(&due, 10).unwrap();
+    assert_eq!(rows.len(), 1, "{base}");
+    h.state
+        .db
+        .mark_outbox_retry(rows[0].id, 7, Some("2000-01-01T00:00:00Z"), "down", false)
+        .unwrap();
+    crate::outbox::flush_outbox_once(&h.state, 50).await;
+
+    assert_eq!(h.state.db.count_outbox_pending().unwrap(), 0, "{base}");
+    let notices: Vec<String> = h
+        .adapter
+        .sent()
+        .into_iter()
+        .filter_map(|s| match s {
+            Sent::Text(text) => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices.len(), 1, "{base}: one notice, {notices:?}");
+    assert!(
+        notices[0].contains("could not be delivered"),
+        "{base}: {notices:?}"
+    );
+    let stored = h.stored(&msg);
+    assert!(
+        stored.iter().any(|(content, from_bot)| !from_bot
+            && content.starts_with("[undelivered reply]")
+            && content.contains("reply from agent")),
+        "{base}: the model is told on its next turn: {stored:?}"
+    );
+
+    // Giving up is reported once.
+    crate::outbox::flush_outbox_once(&h.state, 50).await;
+    let texts = h
+        .adapter
+        .sent()
+        .iter()
+        .filter(|s| matches!(s, Sent::Text(_)))
+        .count();
+    assert_eq!(texts, 1, "{base}");
 }
 
 /// A reply split into three parts whose second part fails: the first part
@@ -1552,6 +1616,11 @@ macro_rules! contract {
             #[tokio::test]
             async fn failed_send_lands_in_the_outbox() {
                 super::failed_send_lands_in_the_outbox(&CASE).await;
+            }
+
+            #[tokio::test]
+            async fn a_reply_the_outbox_gives_up_on_is_reported() {
+                super::a_reply_the_outbox_gives_up_on_is_reported(&CASE).await;
             }
 
             #[tokio::test]

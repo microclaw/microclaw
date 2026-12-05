@@ -470,7 +470,7 @@ impl ToolRegistry {
                 memory_backend.clone(),
             )),
             Box::new(agenda::AgendaTool::new(db.clone())),
-            Box::new(onboarding::CompleteOnboardingTool::new(&config.data_dir)),
+            Box::new(onboarding::CompleteOnboardingTool::with_config(config)),
             Box::new(knowledge_graph::KnowledgeGraphQueryTool::new(db.clone())),
             Box::new(knowledge_graph::KnowledgeGraphAddTool::new(db.clone())),
             Box::new(session_search::SessionSearchTool::new(db.clone())),

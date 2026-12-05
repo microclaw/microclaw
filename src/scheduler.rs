@@ -535,6 +535,54 @@ async fn run_exec_task(
     deliver_run_output(state, task, routing, &text).await
 }
 
+/// The texts successful `send_message` calls of a finished run sent to
+/// `chat_id` (a call to another chat is not a repeat of this chat's reply).
+fn texts_sent_to_chat(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<crate::agent_engine::AgentEvent>,
+    chat_id: i64,
+) -> Vec<String> {
+    use crate::agent_engine::AgentEvent;
+    let mut calls = HashMap::new();
+    let mut sent = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        match event {
+            AgentEvent::ToolStart {
+                call_id,
+                name,
+                input,
+                ..
+            } if name == "send_message" => {
+                let same_chat = input
+                    .get("chat_id")
+                    .and_then(|v| v.as_i64())
+                    .is_none_or(|target| target == chat_id);
+                let text = input
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .filter(|text| !text.trim().is_empty());
+                if let (true, Some(text)) = (same_chat, text) {
+                    calls.insert(call_id, text.to_string());
+                }
+            }
+            AgentEvent::ToolResult {
+                call_id, is_error, ..
+            } => {
+                if let Some(text) = calls.remove(&call_id) {
+                    if !is_error {
+                        sent.push(text);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    sent
+}
+
+/// How long a scheduled run waits for a turn already running in its chat.
+/// Kept short: the scheduler tick waits for its runs.
+const TASK_TURN_WAIT: Duration = Duration::from_secs(600);
+
 /// Run an agent task: one LLM turn over the stored prompt, bounded by a
 /// wall-clock timeout, verified against its completion contract, then
 /// delivered. Failures are returned, not posted: the caller sends one
@@ -549,10 +597,22 @@ async fn run_agent_task(
     // the task's creator (`operators`) and counts against the per-task-run
     // budget.
     let actor = task_actor(state, task, &routing.channel_name).await;
-    let turn_guard = state
+    let Some(turn_guard) = state
         .chat_turn_queue
-        .acquire(&routing.channel_name, task.chat_id)
-        .await;
+        .acquire_within(&routing.channel_name, task.chat_id, TASK_TURN_WAIT)
+        .await
+    else {
+        // Running next to the chat's own turn would overwrite its session.
+        let reason = "the chat was busy with another turn for 10 minutes, so the run did not start";
+        warn!("Scheduler: task #{} skipped: {reason}", task.id);
+        return TaskRunResult {
+            success: false,
+            summary: Some(reason.to_string()),
+            error: Some(reason.to_string()),
+            delivery_status: "none",
+            delivery_id: None,
+        };
+    };
     let usage_watermark = microclaw::engine::budget::usage_watermark(state.db.clone()).await;
     let scope = microclaw::engine::turn_scope::enter(
         &routing.channel_name,
@@ -564,6 +624,10 @@ async fn run_agent_task(
             ..Default::default()
         },
     );
+    // The run's events are kept to learn what `send_message` already put
+    // into the chat (read after the run; nothing consumes them meanwhile).
+    let (event_tx, mut event_rx) =
+        tokio::sync::mpsc::unbounded_channel::<crate::agent_engine::AgentEvent>();
     let mut agent_future = Box::pin(crate::agent_engine::run_agent_turn(
         state,
         crate::agent_engine::AgentTurn::new(AgentRequestContext {
@@ -573,7 +637,8 @@ async fn run_agent_task(
         })
         .override_prompt(Some(&task.prompt))
         .experience_run_id(Some(experience_run_id.to_string()))
-        .turn_guard(turn_guard),
+        .events(Some(&event_tx))
+        .turn_guard(Some(turn_guard)),
     ));
     let timeout = Duration::from_secs(SCHEDULED_TASK_TIMEOUT_SECS);
     match tokio::time::timeout(timeout, &mut agent_future).await {
@@ -664,6 +729,7 @@ async fn run_agent_task(
             } else if contract_failed {
                 // The evidence goes into the run record and the (rate-limited)
                 // failure notice rather than into the chat on every run.
+                crate::task_notify::note_withheld_task_reply(state, task.id, task.chat_id).await;
                 let summary_end = floor_char_boundary(&response, 200);
                 TaskRunResult {
                     success: false,
@@ -673,6 +739,24 @@ async fn run_agent_task(
                     )),
                     error: Some(format!("completion contract failed: {response}")),
                     delivery_status: "none",
+                    delivery_id: None,
+                }
+            } else if !response.is_empty()
+                && crate::channels::event_tap::reply_repeats_sent_text(
+                    &response,
+                    &texts_sent_to_chat(&mut event_rx, task.chat_id),
+                )
+            {
+                // `send_message` already delivered this text during the run.
+                info!(
+                    "Scheduler: task #{} final text repeats what send_message delivered; not sending it again",
+                    task.id
+                );
+                TaskRunResult {
+                    success: true,
+                    summary: Some(clip_summary(&response)),
+                    error: None,
+                    delivery_status: "delivered",
                     delivery_id: None,
                 }
             } else if !response.is_empty() {

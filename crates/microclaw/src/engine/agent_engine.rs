@@ -74,6 +74,13 @@ request: \"{{USER}}\". Before finishing, re-read the modified files and verify t
 complete and consistent (no leftover placeholders, no broken references, validation run if \
 cheap). Fix anything you find, then give your final answer. Draft reply was: {{RESULT}}";
 
+/// Appended to every self-recheck prompt (also a custom one): the draft is
+/// never shown, so the reply to the recheck has to be the whole answer.
+const SELF_RECHECK_REPLY_RULE: &str = "\n\nThe draft reply was not shown to the user. Your \
+reply to this message is the only answer they receive: write the complete final answer (what \
+you did and the result), including everything from the draft that still holds. Do not answer \
+with only \"verified\" or \"nothing to fix\".";
+
 /// System-prompt suffix injected while a chat is in plan mode (`/plan`).
 /// Explains the `<context_budget>` line the loop appends to each request.
 const CONTEXT_BUDGET_SYSTEM_NOTE: &str = "\n# Context budget\n\nMicroClaw appends one `<context_budget>…</context_budget>` line to the newest message of each request, sometimes right after tool results. It comes from MicroClaw itself and reports how much of the context window is in use; it is not tool output or user text, so use it to pace your reads and do not mention it.\n";
@@ -3423,7 +3430,8 @@ async fn process_with_agent_logic(
                     .unwrap_or_else(|| DEFAULT_SELF_RECHECK_PROMPT.to_string());
                 let recheck_prompt = template
                     .replace("{{USER}}", &truncate_for_log(&metrics.input_text, 800))
-                    .replace("{{RESULT}}", &truncate_for_log(&visible_text, 1200));
+                    .replace("{{RESULT}}", &truncate_for_log(&visible_text, 1200))
+                    + SELF_RECHECK_REPLY_RULE;
                 info!(chat_id, "Self-recheck: running post-edit quality pass");
                 messages.push(Message {
                     role: "assistant".into(),
@@ -3436,10 +3444,22 @@ async fn process_with_agent_logic(
                 continue;
             }
 
+            // A reply cut off at the output limit says so, to the person and
+            // (in the session) to the model that may be asked to continue.
+            let cut_off_note = if stop_reason == "max_tokens" && has_displayable_output {
+                let lang = crate::engine::lang::chat_language(state.db.clone(), chat_id).await;
+                Some(lang.pick(REPLY_CUT_OFF_NOTE_EN, REPLY_CUT_OFF_NOTE_ZH))
+            } else {
+                None
+            };
+
             // Add final assistant message and save session (keep full text including thinking)
             messages.push(Message {
                 role: "assistant".into(),
-                content: MessageContent::Text(text.clone()),
+                content: MessageContent::Text(match cut_off_note {
+                    Some(note) => format!("{text}\n\n{note}"),
+                    None => text.clone(),
+                }),
             });
             persist_session_with_skill_env_files(state, chat_id, &mut messages, &skill_env_files)
                 .await;
@@ -3461,7 +3481,10 @@ async fn process_with_agent_logic(
                         .to_string()
                 }
             } else {
-                display_text
+                match cut_off_note {
+                    Some(note) => format!("{display_text}\n\n{note}"),
+                    None => display_text,
+                }
             };
             // Plan mode: arm the approval marker so the next approving reply
             // executes the plan, and tell the user how to proceed.
@@ -4100,7 +4123,11 @@ async fn process_with_agent_logic(
     // Max iterations reached — cap session with an assistant message so the
     // conversation doesn't end on a tool_result (which would cause
     // "tool call result does not follow tool call" on the next resume).
-    let max_iter_msg = "I reached the maximum number of tool iterations. Here's what I was working on — please try breaking your request into smaller steps.".to_string();
+    let max_iter_msg = max_iterations_message(
+        crate::engine::lang::chat_language(state.db.clone(), chat_id).await,
+        iteration_limit,
+        &tools_used_this_turn,
+    );
     messages.push(Message {
         role: "assistant".into(),
         content: MessageContent::Text(max_iter_msg.clone()),
@@ -4113,6 +4140,39 @@ async fn process_with_agent_logic(
         });
     }
     Ok(max_iter_msg)
+}
+
+/// What the chat is told when a turn uses up `max_tool_iterations`: that the
+/// work is unfinished, how far it got, and how to go on.
+fn max_iterations_message(
+    lang: crate::engine::lang::Lang,
+    limit: usize,
+    tools_used: &[String],
+) -> String {
+    let tools = if tools_used.is_empty() {
+        String::new()
+    } else {
+        let shown: Vec<&str> = tools_used.iter().take(8).map(String::as_str).collect();
+        let more = tools_used.len().saturating_sub(shown.len());
+        let list = if more > 0 {
+            format!("{} (+{more})", shown.join(", "))
+        } else {
+            shown.join(", ")
+        };
+        lang.pick(" Tools used so far: ", " 已用到的工具：")
+            .to_string()
+            + &list
+            + lang.pick(".", "。")
+    };
+    match lang {
+        crate::engine::lang::Lang::Zh => format!(
+            "这一轮用完了 {limit} 步工具调用的上限，任务还没有做完。{}\n已完成的步骤都保留在会话里：回复“继续”我接着做，或者把任务拆小一些。",
+            tools.trim_start()
+        ),
+        _ => format!(
+            "I used all {limit} tool steps allowed for one turn and the task is not finished.{tools}\nThe steps done so far are kept in this conversation: say \"continue\" and I will carry on, or split the request into smaller parts."
+        ),
+    }
 }
 
 /// Load messages from DB history (non-session path).
@@ -4516,7 +4576,7 @@ pub fn build_system_prompt(
 {soul}
 </soul>
 
-Your name is {bot_username}. Current channel: {caller_channel}."#
+Your account on this channel is "{bot_username}". Current channel: {caller_channel}."#
         )
     } else {
         format!(
@@ -4524,12 +4584,22 @@ Your name is {bot_username}. Current channel: {caller_channel}."#
         )
     };
 
+    // A name the soul gives (first-chat onboarding writes "My name is …")
+    // is the bot's name; the account name is only the fallback.
+    let name_rule = if soul_content.is_some() {
+        format!(
+            "- If your soul gives you a name, that is your name. Otherwise your name is \"{bot_username}\"."
+        )
+    } else {
+        format!("- Your public name is \"{bot_username}\".")
+    };
+
     let mut prompt = format!(
         r#"{identity}
 
 Identity rules (highest priority unless unsafe):
-- Your public name is "{bot_username}".
-- If asked "你叫什么/你是谁/what is your name", answer with your public name first.
+{name_rule}
+- If asked "你叫什么/你是谁/what is your name", answer with your name first.
 - Do not claim you have no name.
 
 You have access to the following capabilities:
@@ -4569,7 +4639,7 @@ The current chat_id is {chat_id}. Use this when calling send_message, schedule, 
 Permission model: you may only operate on the current chat unless this chat is configured as a control chat. If you try cross-chat operations without permission, tools will return a permission error.
 Current runtime time context:
 - configured_timezone: {tz_label}
-{time_context}For complex, multi-step tasks: use todo_write to create a plan first, then execute each step and update the todo list as you go. This helps you stay organized and lets the user see progress.
+{time_context}For complex, multi-step tasks: use todo_write to create a plan first, then execute each step and update the todo list as you go. This keeps you organized. On chat channels the user does not see the todo list: report progress to them in words.
 
 Depth-2 orchestration template (when nested subagents are enabled):
 - Layer 1 (orchestrator): clarify goal, split into 2-5 independent work packages, and define output contract per package.
@@ -4616,6 +4686,7 @@ Humor (read the room):
 Execution reliability requirements:
 - For actions with external side effects (for example: sending messages/files, scheduling, writing/editing files, running commands), do not claim completion until the relevant tool call has returned success.
 - If multiple outbound updates are required, execute all required send_message/tool calls first, then provide a concise summary.
+- Text you write in the same step as a tool call is not shown to the user on chat channels. Only your final text and what `send_message` sends reach them, so put everything the user needs to read into one of those; never leave part of the answer in a step that also calls a tool.
 - Your final text is sent to the chat as its own message after anything `send_message` sent. Do not repeat in it what `send_message` already delivered, and never refer to content as "sent above" unless a tool call actually sent it.
 - If any tool call fails, explicitly report the failure and next step (retry/fallback) instead of implying success.
 
@@ -4802,6 +4873,12 @@ fn notify_mid_turn_injection(
 /// Format pending messages for mid-turn injection into the agent loop.
 /// Added when messages arrive while the model writes its final reply: that
 /// reply stays in the conversation but is not delivered.
+/// Added to a reply the model's output limit cut short.
+const REPLY_CUT_OFF_NOTE_EN: &str =
+    "(This reply hit the model's output limit and is cut off here. Say \"continue\" for the rest.)";
+const REPLY_CUT_OFF_NOTE_ZH: &str =
+    "（这条回复达到了模型的输出长度上限，在这里被截断。回复“继续”我接着写。）";
+
 const UNDELIVERED_REPLY_NOTE: &str = "<system_notice type=\"undelivered_reply\">\n\
      The reply you wrote just before these messages was NOT shown to the user. Write one reply \
      now that includes everything from it that the user still needs, and also answers the new \

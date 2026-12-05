@@ -1055,6 +1055,18 @@ impl Database {
         Ok(previous)
     }
 
+    /// Whether a scheduled run is waiting on this outbox delivery (its
+    /// outcome is then reported as a task notice).
+    pub fn delivery_belongs_to_task_run(&self, delivery_id: &str) -> Result<bool, MicroClawError> {
+        let conn = self.lock_conn();
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM task_run_logs WHERE delivery_id = ?1",
+            params![delivery_id],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
     /// Move runs whose queued reply reached a final outbox state from
     /// `pending` to `delivered` / `delivery_failed`, and return them.
     pub fn sync_task_run_deliveries(&self) -> Result<Vec<TaskRunDeliveryChange>, MicroClawError> {

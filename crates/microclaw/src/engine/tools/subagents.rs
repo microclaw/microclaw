@@ -2957,6 +2957,21 @@ struct OrchestratePackage {
 /// (produced by completion_contract::render_report).
 const CONTRACT_FAILED_MARKER: &str = "[completion contract] FAILED";
 
+/// What an orchestrate result says about work packages that were not
+/// started (`null` when all were).
+fn not_started_note(tasks: &[String], allowed_workers: usize) -> serde_json::Value {
+    if tasks.is_empty() {
+        return serde_json::Value::Null;
+    }
+    json!({
+        "count": tasks.len(),
+        "reason": format!(
+            "only {allowed_workers} worker(s) may run at once here; these packages were NOT started. Call subagents_orchestrate again for them once the current workers finish."
+        ),
+        "tasks": tasks,
+    })
+}
+
 pub struct SubagentsOrchestrateTool {
     config: Config,
     db: Arc<Database>,
@@ -3148,9 +3163,14 @@ impl Tool for SubagentsOrchestrateTool {
             Some(total) => max_workers.min((total / 2_000).max(1) as usize),
             None => max_workers,
         };
-        if packages.len() > allowed_workers {
-            packages.truncate(allowed_workers);
-        }
+        // Packages beyond the worker limit are not started; the result names
+        // them so the caller can run them in a later call.
+        let not_started: Vec<String> = packages
+            .iter()
+            .skip(allowed_workers)
+            .map(|pkg| pkg.task.clone())
+            .collect();
+        packages.truncate(allowed_workers);
         // 0 = unlimited per worker.
         let each_budget = total_budget
             .map(|total| (total / packages.len() as i64).clamp(2_000, total))
@@ -3241,6 +3261,7 @@ impl Tool for SubagentsOrchestrateTool {
                     "run_ids": spawned,
                     "token_budget_total": total_budget,
                     "token_budget_each": each_budget,
+                    "not_started": not_started_note(&not_started, allowed_workers),
                 })
                 .to_string(),
             );
@@ -3436,6 +3457,7 @@ impl Tool for SubagentsOrchestrateTool {
                 "goal": goal,
                 "workers": spawned.len(),
                 "run_ids": spawned,
+                "not_started": not_started_note(&not_started, allowed_workers),
                 "retried": retried,
                 "runs": runs.into_iter().map(|r| json!({
                     "run_id": r.run_id,
