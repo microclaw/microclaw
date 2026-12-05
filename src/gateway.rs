@@ -2272,8 +2272,21 @@ fn start_macos() -> Result<()> {
     }
     let gui_target = format!("gui/{}", current_uid()?);
     let plist_path_str = plist_path.to_string_lossy().to_string();
-    let bootstrap = run_command("launchctl", &["bootstrap", &gui_target, &plist_path_str])?;
-    if !bootstrap.status.success() {
+    // A loaded service is only restarted. Current macOS answers `bootstrap`
+    // for a loaded service with "Bootstrap failed: 5: Input/output error",
+    // which says nothing about the cause, so ask launchd first.
+    let already_loaded = run_command("launchctl", &["print", &target])
+        .map(|output| output.status.success())
+        .unwrap_or(false);
+    let bootstrap = if already_loaded {
+        None
+    } else {
+        Some(run_command(
+            "launchctl",
+            &["bootstrap", &gui_target, &plist_path_str],
+        )?)
+    };
+    if let Some(bootstrap) = bootstrap.filter(|output| !output.status.success()) {
         let stderr = String::from_utf8_lossy(&bootstrap.stderr);
         if !(stderr.contains("already loaded") || stderr.contains("already exists")) {
             return Err(anyhow!(

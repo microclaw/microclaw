@@ -16,6 +16,7 @@ The format is loosely based on Keep a Changelog. Dates use UTC.
 - **`send_message` with a file, a `caption` and `text` dropped the text.** The text is sent as its own message after the file.
 - **No reply at all when the model provider was unreachable.** A network error towards the provider was hidden from the chat entirely. The chat now gets one plain sentence asking to try again (still without the request URL).
 - **`skill_manage patch` could leave an unreadable skill**, and the tool described skill names as allowing underscores, which are refused. A patch that breaks the frontmatter is rejected; the description states the real rule.
+- **macOS: `microclaw gateway restart` failed on a running service.** Current macOS answers the load step for an already loaded service with "Bootstrap failed: 5: Input/output error", so `restart` (and `start`) stopped there and the old process kept running. A loaded service is now restarted directly.
 
 ## 1.8.2 - 2026-12-04
 
