@@ -1,7 +1,7 @@
 {
   "name": "microclaw-web-ui",
   "private": true,
-  "version": "1.8.3",
+  "version": "1.8.4",
   "type": "module",
   "engines": {
     "node": ">=22"

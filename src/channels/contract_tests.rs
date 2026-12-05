@@ -269,6 +269,8 @@ pub(crate) enum Planned {
     Empty,
     /// End the turn with this text, cut off at the output limit.
     CutOff(String),
+    /// Call this tool with this input.
+    Tool(&'static str, serde_json::Value),
     /// Note the message being answered in `seen`, wait for a gate permit,
     /// then end the turn with this text.
     Gated(String),
@@ -376,6 +378,16 @@ impl LlmProvider for ScriptedLlm {
                         id: format!("plan-send-{call}"),
                         name: "send_message".into(),
                         input: json!({ "text": text }),
+                        thought_signature: None,
+                    }],
+                    stop_reason: Some("tool_use".into()),
+                    usage: None,
+                },
+                Some(Planned::Tool(name, input)) => MessagesResponse {
+                    content: vec![ResponseContentBlock::ToolUse {
+                        id: format!("plan-call-{call}"),
+                        name: name.into(),
+                        input,
                         thought_signature: None,
                     }],
                     stop_reason: Some("tool_use".into()),
@@ -1692,6 +1704,11 @@ macro_rules! contract {
             #[tokio::test]
             async fn scheduled_run_whose_answer_is_refused_is_delivered_later() {
                 super::scheduled::run_whose_answer_is_refused_is_delivered_later(&CASE).await;
+            }
+
+            #[tokio::test]
+            async fn scheduled_run_sees_its_own_task_in_the_list() {
+                super::scheduled::run_sees_its_own_task_in_the_list(&CASE).await;
             }
 
             #[tokio::test]

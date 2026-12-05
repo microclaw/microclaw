@@ -269,12 +269,15 @@ impl Database {
         Ok(tasks)
     }
 
+    /// The chat's live tasks: `active`, `paused` and `running`. A task is
+    /// `running` for the length of its own run; leaving it out made the run
+    /// itself see "no tasks" and schedule a second copy (1.8.4).
     pub fn get_tasks_for_chat(&self, chat_id: i64) -> Result<Vec<ScheduledTask>, MicroClawError> {
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(
             "SELECT id, chat_id, prompt, schedule_type, schedule_value, timezone, next_run, last_run, status, created_at, exit_criteria, run_count, max_runs, not_after, kind, consecutive_failures
              FROM scheduled_tasks
-             WHERE chat_id = ?1 AND status IN ('active', 'paused')
+             WHERE chat_id = ?1 AND status IN ('active', 'paused', 'running')
              ORDER BY id",
         )?;
         let tasks = stmt
@@ -414,10 +417,14 @@ impl Database {
         Ok(task)
     }
 
+    /// Set a task's status. Making a `running` task `active` is refused
+    /// (returns `false`): the scheduler would claim it a second time while
+    /// its run is still going; the run itself makes it `active` again.
     pub fn update_task_status(&self, task_id: i64, status: &str) -> Result<bool, MicroClawError> {
         let conn = self.lock_conn();
         let rows = conn.execute(
-            "UPDATE scheduled_tasks SET status = ?1 WHERE id = ?2",
+            "UPDATE scheduled_tasks SET status = ?1
+             WHERE id = ?2 AND NOT (?1 = 'active' AND status = 'running')",
             params![status, task_id],
         )?;
         Ok(rows > 0)
@@ -465,9 +472,11 @@ impl Database {
             Some(next) => {
                 // Recurring task: reschedule and stay active regardless of this
                 // run's outcome (a transient failure retries on the next tick).
+                // A task paused or cancelled during its own run stays so.
                 conn.execute(
                     "UPDATE scheduled_tasks
-                     SET last_run = ?1, next_run = ?2, status = 'active',
+                     SET last_run = ?1, next_run = ?2,
+                         status = CASE WHEN status = 'running' THEN 'active' ELSE status END,
                          run_count = run_count + 1
                      WHERE id = ?3",
                     params![last_run, next, task_id],
@@ -485,7 +494,9 @@ impl Database {
                 };
                 conn.execute(
                     "UPDATE scheduled_tasks
-                     SET last_run = ?1, status = ?2, run_count = run_count + 1
+                     SET last_run = ?1,
+                         status = CASE WHEN status = 'cancelled' THEN status ELSE ?2 END,
+                         run_count = run_count + 1
                      WHERE id = ?3",
                     params![last_run, status, task_id],
                 )?;
@@ -1327,6 +1338,56 @@ mod tests {
         let tasks = db.get_tasks_for_chat(100).unwrap();
         assert_eq!(tasks.len(), 1);
         assert_eq!(tasks[0].status, "paused");
+        cleanup(&dir);
+    }
+
+    /// 1.8.4: a task disappeared from its chat's list for the length of its
+    /// own run, so the run saw "no tasks" and scheduled a second copy.
+    #[test]
+    fn a_running_task_is_listed_and_keeps_a_pause_or_cancel_made_during_its_run() {
+        let (db, dir) = test_db();
+        let due = "2024-01-01T00:00:00Z";
+        let cron = db
+            .create_scheduled_task(100, "daily", "cron", "0 0 8 * * *", due)
+            .unwrap();
+        let once = db
+            .create_scheduled_task(100, "one shot", "once", due, due)
+            .unwrap();
+        let claimed = db.claim_due_tasks("2024-01-01T00:01:00Z", 10).unwrap();
+        assert_eq!(claimed.len(), 2);
+
+        let listed = db.get_tasks_for_chat(100).unwrap();
+        assert_eq!(listed.len(), 2, "running tasks are still the chat's tasks");
+        assert!(listed.iter().all(|t| t.status == "running"));
+
+        // "Resume" must not re-arm a task whose run is still going.
+        assert!(!db.update_task_status(cron, "active").unwrap());
+        assert_eq!(db.get_task_by_id(cron).unwrap().unwrap().status, "running");
+        assert!(db
+            .claim_due_tasks("2024-01-01T00:02:00Z", 10)
+            .unwrap()
+            .is_empty());
+
+        // Paused and cancelled during the run: the end of the run keeps that.
+        assert!(db.update_task_status(cron, "paused").unwrap());
+        assert!(db.update_task_status(once, "cancelled").unwrap());
+        db.update_task_after_run(
+            cron,
+            "2024-01-01T00:03:00Z",
+            Some("2024-01-02T08:00:00Z"),
+            true,
+        )
+        .unwrap();
+        db.update_task_after_run(once, "2024-01-01T00:03:00Z", None, true)
+            .unwrap();
+        let cron_task = db.get_task_by_id(cron).unwrap().unwrap();
+        assert_eq!(cron_task.status, "paused");
+        assert_eq!(cron_task.next_run, "2024-01-02T08:00:00Z");
+        assert_eq!(cron_task.run_count, 1);
+        assert_eq!(
+            db.get_task_by_id(once).unwrap().unwrap().status,
+            "cancelled"
+        );
         cleanup(&dir);
     }
 

@@ -339,3 +339,36 @@ pub(super) async fn messages_and_tasks_at_once_keep_one_whole_session(case: &'st
         assert!(session.contains(job), "{}: session lost {job:?}", h.base());
     }
 }
+
+/// 1.8.4: a run that listed the chat's tasks did not see its own (it is
+/// `running` meanwhile), concluded the task was gone and scheduled a copy.
+pub(super) async fn run_sees_its_own_task_in_the_list(case: &'static ChannelCase) {
+    let steps = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+    let h = Harness::new(case, Script::Plan(steps.clone()), |_, _| {});
+    let msg = h.private("unused").await;
+    let chat = chat_id(&h, &msg);
+    let task = add_task(&h, &msg, "the daily lesson");
+    *steps.lock().unwrap() = vec![
+        Planned::Tool("list_scheduled_tasks", json!({ "chat_id": chat })),
+        Planned::Tool("resume_scheduled_task", json!({ "task_id": task })),
+        Planned::Final("lesson sent".into()),
+    ]
+    .into();
+    crate::scheduler::run_due_tasks(&h.state).await;
+
+    let session = session_text(&h, &msg);
+    assert!(
+        session.contains(&format!("#{task} [running]")) && session.contains("in progress"),
+        "{}: the run did not see its own task: {session}",
+        h.base()
+    );
+    assert!(
+        session.contains("nothing to resume"),
+        "{}: {session}",
+        h.base()
+    );
+    let after = h.state.db.get_task_by_id(task).unwrap().unwrap();
+    assert_eq!(after.status, "active", "{}", h.base());
+    assert_eq!(after.run_count, 1, "{}: the task ran once", h.base());
+    assert_eq!(h.state.db.get_task_run_logs(task, 10).unwrap().len(), 1);
+}

@@ -565,6 +565,15 @@ impl Tool for ListTasksTool {
                     } else {
                         String::new()
                     };
+                    // The run that is listing its own task must not take it
+                    // for missing or broken and schedule a replacement.
+                    let countdown = if t.status == "running" {
+                        " (a run of this task is in progress right now; \
+                         it stays scheduled, do not create it again)"
+                            .to_string()
+                    } else {
+                        countdown
+                    };
                     let mut lifecycle = String::new();
                     match t.max_runs {
                         Some(max) => lifecycle.push_str(&format!(" | runs: {}/{max}", t.run_count)),
@@ -722,6 +731,11 @@ impl Tool for ResumeTaskTool {
             return ToolResult::error(e);
         }
 
+        if task.status == "running" {
+            return ToolResult::success(format!(
+                "Task #{task_id} is running right now and stays scheduled; nothing to resume."
+            ));
+        }
         match call_blocking(self.db.clone(), move |db| {
             db.update_task_status(task_id, "active")
         })

@@ -1260,7 +1260,8 @@ pub async fn build_status_response(
 
             for task in tasks {
                 match task.status.as_str() {
-                    "active" => active += 1,
+                    // A task is `running` only for the length of its run.
+                    "active" | "running" => active += 1,
                     "paused" => paused += 1,
                     "completed" => completed += 1,
                     "cancelled" => cancelled += 1,

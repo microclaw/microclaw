@@ -4,6 +4,18 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## 1.8.4 - 2026-12-05
+
+A patch for scheduled tasks that duplicated themselves, found on a daily task after one day of use.
+
+### Fixed
+- **A scheduled task could schedule a second copy of itself.** While a task runs its status is `running`, and the chat's task list (the `list_scheduled_tasks` tool, `/status`, dreaming) only showed `active` and `paused` tasks. A run that looked at the list therefore saw "no scheduled tasks", concluded its own task had failed or was gone, created a replacement and told the user so; from the next day the chat got everything twice. A running task is now listed, marked as in progress and as staying scheduled.
+- **A task paused or cancelled during its own run came back.** The end of the run set the task to `active` again whatever had happened meanwhile. A pause or cancel made during the run now stays.
+- **Resuming a running task could start it twice.** `resume_scheduled_task` made a running task `active`, so the scheduler could claim it again while its run was still going. It now answers that the task is running and leaves it alone.
+
+### Tests
+- A delivery invariant checked over 120 generated turns per channel, the real Telegram adapter and dispatcher against a local Bot API stand-in, the real Slack and Discord adapters against HTTP stand-ins, and scheduled runs and concurrent messages end to end through the real scheduler poll. No behaviour change from these.
+
 ## 1.8.3 - 2026-12-05
 
 A patch for replies that went missing or were shown as delivered when they were not, found while using the bot on Telegram for a day, and for the related gaps a review of the same paths turned up.

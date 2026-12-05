@@ -34,7 +34,7 @@ OpenTelemetry, ACP or the WebSocket transport appear in the `standard` tree.
 ### The Agent Engine (default)
 
 ```toml
-microclaw = { version = "1.8.3" }
+microclaw = { version = "1.8.4" }
 ```
 
 Providers, built-in and custom tools, memory, Skills, MCP, hooks, sub-agents,
@@ -43,7 +43,7 @@ sessions and the shell sandbox.
 ### Protocol only
 
 ```toml
-microclaw = { version = "1.8.3", default-features = false, features = ["minimal"] }
+microclaw = { version = "1.8.4", default-features = false, features = ["minimal"] }
 ```
 
 The request, result, event, control, and Worker wire types, with no async
@@ -53,7 +53,7 @@ add `runtime` for them.
 ### Your own executor, with a remote Worker transport
 
 ```toml
-microclaw = { version = "1.8.3", default-features = false, features = ["runtime", "remote-worker"] }
+microclaw = { version = "1.8.4", default-features = false, features = ["runtime", "remote-worker"] }
 ```
 
 For a control-plane application that submits work to another process, or a
