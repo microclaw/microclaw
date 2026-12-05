@@ -172,7 +172,7 @@ async fn deliver_scheduler_message_with_backoff(
     }
 }
 
-async fn run_due_tasks(state: &Arc<AppState>) {
+pub(crate) async fn run_due_tasks(state: &Arc<AppState>) {
     let now = Utc::now().to_rfc3339();
     let now_for_claim = now.clone();
     let tasks = match call_blocking(state.db.clone(), move |db| {

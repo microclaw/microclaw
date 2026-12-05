@@ -174,6 +174,8 @@ pub struct DiscordAdapter {
     name: String,
     token: String,
     http_client: reqwest::Client,
+    /// `DISCORD_API` except in tests, which point it at a stand-in.
+    api_base: String,
 }
 
 fn format_reqwest_error(prefix: &str, err: &reqwest::Error) -> String {
@@ -306,7 +308,14 @@ impl DiscordAdapter {
             name,
             token,
             http_client: reqwest::Client::new(),
+            api_base: DISCORD_API.to_string(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_api_base(mut self, api_base: impl Into<String>) -> Self {
+        self.api_base = api_base.into();
+        self
     }
 
     fn channel_id(external_chat_id: &str) -> Result<u64, String> {
@@ -315,8 +324,8 @@ impl DiscordAdapter {
             .map_err(|_| format!("Invalid Discord external_chat_id '{}'", external_chat_id))
     }
 
-    fn messages_url(channel_id: u64) -> String {
-        format!("{DISCORD_API}/channels/{channel_id}/messages")
+    fn messages_url(&self, channel_id: u64) -> String {
+        format!("{}/channels/{channel_id}/messages", self.api_base)
     }
 
     /// Send one authorized request; a non-2xx status is an error. `action`
@@ -354,7 +363,7 @@ impl DiscordAdapter {
         let resp = self
             .request(
                 self.http_client
-                    .post(Self::messages_url(channel_id))
+                    .post(self.messages_url(channel_id))
                     .json(body),
                 "send Discord message",
             )
@@ -467,7 +476,7 @@ impl ChannelAdapter for DiscordAdapter {
         let message_id = message_id
             .parse::<u64>()
             .map_err(|_| format!("Invalid Discord message id '{message_id}'"))?;
-        let url = format!("{}/{message_id}", Self::messages_url(channel_id));
+        let url = format!("{}/{message_id}", self.messages_url(channel_id));
         self.request(
             self.http_client.patch(url).json(&message_body(text)),
             "edit Discord message",
@@ -496,8 +505,10 @@ impl ChannelAdapter for DiscordAdapter {
             .as_deref()
             .and_then(parse_interaction_callback_token)
             .ok_or_else(|| "Discord button tap has no interaction token".to_string())?;
-        let url =
-            format!("{DISCORD_API}/interactions/{interaction_id}/{interaction_token}/callback");
+        let url = format!(
+            "{}/interactions/{interaction_id}/{interaction_token}/callback",
+            self.api_base
+        );
         self.request(
             self.http_client
                 .post(url)
@@ -514,7 +525,7 @@ impl ChannelAdapter for DiscordAdapter {
         _ctx: &OutboundContext,
     ) -> Result<(), String> {
         let channel_id = Self::channel_id(external_chat_id)?;
-        let url = format!("{DISCORD_API}/channels/{channel_id}/typing");
+        let url = format!("{}/channels/{channel_id}/typing", self.api_base);
         self.request(
             self.http_client
                 .post(url)
@@ -554,7 +565,7 @@ impl ChannelAdapter for DiscordAdapter {
 
         self.request(
             self.http_client
-                .post(Self::messages_url(channel_id))
+                .post(self.messages_url(channel_id))
                 .multipart(form),
             "send Discord attachment",
         )

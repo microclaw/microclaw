@@ -543,6 +543,12 @@ impl SlackAdapter {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_api_base(mut self, api_base: impl Into<String>) -> Self {
+        self.api_base = api_base.into();
+        self
+    }
+
     /// The parsed response of a Web API call; `ok: false` is an error.
     async fn api_result(
         method: &str,

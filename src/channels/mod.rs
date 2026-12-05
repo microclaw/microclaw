@@ -19,6 +19,8 @@ pub mod web_channel;
 
 #[cfg(test)]
 mod contract_tests;
+#[cfg(all(test, feature = "channel-slack", feature = "channel-discord"))]
+mod outbound_stand_in_tests;
 
 #[cfg(feature = "channel-discord")]
 pub mod discord;

@@ -3022,3 +3022,7 @@ commands:
         }
     }
 }
+
+#[cfg(test)]
+#[path = "telegram_stand_in_tests.rs"]
+mod stand_in_tests;

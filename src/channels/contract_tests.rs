@@ -256,8 +256,29 @@ impl ChannelAdapter for RecordingAdapter {
 // Scripted model
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy)]
-enum Script {
+/// One model response of a planned turn (`Script::Plan`).
+#[derive(Clone, Debug)]
+pub(crate) enum Planned {
+    /// Call `send_message` with this text.
+    Send(String),
+    /// Write this text and call a harmless tool in the same step.
+    Aside(String),
+    /// End the turn with this text.
+    Final(String),
+    /// End the turn with no visible text.
+    Empty,
+    /// End the turn with this text, cut off at the output limit.
+    CutOff(String),
+    /// Note the message being answered in `seen`, wait for a gate permit,
+    /// then end the turn with this text.
+    Gated(String),
+}
+
+#[derive(Clone)]
+pub(crate) enum Script {
+    /// Answer every model call that offers tools with the next planned
+    /// response; an exhausted plan answers `plan exhausted`.
+    Plan(Arc<Mutex<std::collections::VecDeque<Planned>>>),
     /// Answer with text.
     Reply,
     /// Call `send_message`, then answer with different text.
@@ -331,9 +352,54 @@ impl LlmProvider for ScriptedLlm {
             stop_reason: Some("tool_use".into()),
             usage: None,
         };
+        if let (Script::Plan(plan), true) = (&self.script, tools.is_some()) {
+            let call = self.calls.load(Ordering::SeqCst);
+            let text_block = |text: String| ResponseContentBlock::Text { text };
+            let end = |text: String, reason: &str| MessagesResponse {
+                content: vec![text_block(text)],
+                stop_reason: Some(reason.into()),
+                usage: None,
+            };
+            let next = plan.lock().unwrap().pop_front();
+            if let Some(Planned::Gated(text)) = next {
+                self.seen.lock().unwrap().push(last_user_text(&messages));
+                self.gate.acquire().await.expect("gate stays open").forget();
+                return Ok(end(text, "end_turn"));
+            }
+            return Ok(match next {
+                None | Some(Planned::Gated(_)) => end("plan exhausted".into(), "end_turn"),
+                Some(Planned::Final(text)) => end(text, "end_turn"),
+                Some(Planned::CutOff(text)) => end(text, "max_tokens"),
+                Some(Planned::Empty) => end(String::new(), "end_turn"),
+                Some(Planned::Send(text)) => MessagesResponse {
+                    content: vec![ResponseContentBlock::ToolUse {
+                        id: format!("plan-send-{call}"),
+                        name: "send_message".into(),
+                        input: json!({ "text": text }),
+                        thought_signature: None,
+                    }],
+                    stop_reason: Some("tool_use".into()),
+                    usage: None,
+                },
+                Some(Planned::Aside(text)) => MessagesResponse {
+                    content: vec![
+                        text_block(text),
+                        ResponseContentBlock::ToolUse {
+                            id: format!("plan-tool-{call}"),
+                            name: "get_current_time".into(),
+                            input: json!({}),
+                            thought_signature: None,
+                        },
+                    ],
+                    stop_reason: Some("tool_use".into()),
+                    usage: None,
+                },
+            });
+        }
         // Side calls without tools (titles, reviewers) just get text.
         if tools.is_some() && !has_tool_result(&messages) {
-            match self.script {
+            match &self.script {
+                Script::Plan(_) => {}
                 Script::Reply => {}
                 Script::LongReply => {
                     return Ok(MessagesResponse {
@@ -422,6 +488,73 @@ struct Harness {
     _dir: tempfile::TempDir,
 }
 
+/// An `AppState` whose model is a script and whose only channel is
+/// `adapter`. The contract harness uses it with the recording adapter; the
+/// platform stand-in tests use it with a channel's real adapter.
+pub(crate) struct ScriptedState {
+    pub state: Arc<AppState>,
+    pub llm_calls: Arc<AtomicUsize>,
+    /// `Script::GatedReply` takes one permit per turn.
+    pub gate: Arc<tokio::sync::Semaphore>,
+    pub seen: Arc<Mutex<Vec<String>>>,
+}
+
+pub(crate) fn scripted_state(
+    cfg: &Config,
+    adapter: Arc<dyn ChannelAdapter>,
+    script: Script,
+) -> ScriptedState {
+    let runtime_dir = cfg.runtime_data_dir();
+    std::fs::create_dir_all(&runtime_dir).unwrap();
+    let mut registry = ChannelRegistry::new();
+    registry.register(adapter);
+    let channel_registry = Arc::new(registry);
+
+    let db = Arc::new(Database::new(&runtime_dir).unwrap());
+    let memory_backend = Arc::new(crate::memory_backend::MemoryBackend::local_only(db.clone()));
+    let llm_calls = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let llm: Box<dyn LlmProvider> = Box::new(ScriptedLlm {
+        script,
+        calls: llm_calls.clone(),
+        gate: gate.clone(),
+        seen: seen.clone(),
+    });
+    let state = Arc::new(AppState {
+        config: cfg.clone(),
+        channel_registry: channel_registry.clone(),
+        db: db.clone(),
+        memory: Arc::new(crate::memory::MemoryManager::new(&runtime_dir)),
+        skills: Arc::new(crate::skills::SkillManager::from_skills_dir(
+            &cfg.skills_data_dir(),
+        )),
+        hooks: Arc::new(crate::hooks::HookManager::for_tests()),
+        llm: Arc::from(llm),
+        llm_provider_overrides: Arc::new(tokio::sync::RwLock::new(Default::default())),
+        llm_model_overrides: Arc::new(tokio::sync::RwLock::new(Default::default())),
+        embedding: None,
+        memory_backend: memory_backend.clone(),
+        tools: Arc::new(crate::tools::ToolRegistry::new(
+            cfg,
+            channel_registry,
+            db,
+            memory_backend,
+        )),
+        chat_turn_queue: Arc::new(crate::chat_turn_queue::ChatTurnQueue::new(20)),
+        skill_review_queue: crate::skill_review::build_skill_review_channel().0,
+        metric_exporter: None,
+        trace_exporter: None,
+        log_exporter: None,
+    });
+    ScriptedState {
+        state,
+        llm_calls,
+        gate,
+        seen,
+    }
+}
+
 impl Harness {
     fn new(
         case: &'static ChannelCase,
@@ -458,47 +591,12 @@ impl Harness {
             fail_text: Mutex::new(None),
             next_id: AtomicUsize::new(0),
         });
-        let mut registry = ChannelRegistry::new();
-        registry.register(adapter.clone());
-        let channel_registry = Arc::new(registry);
-
-        let db = Arc::new(Database::new(&runtime_dir).unwrap());
-        let memory_backend = Arc::new(crate::memory_backend::MemoryBackend::local_only(db.clone()));
-        let llm_calls = Arc::new(AtomicUsize::new(0));
-        let gate = Arc::new(tokio::sync::Semaphore::new(0));
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let llm: Box<dyn LlmProvider> = Box::new(ScriptedLlm {
-            script,
-            calls: llm_calls.clone(),
-            gate: gate.clone(),
-            seen: seen.clone(),
-        });
-        let state = Arc::new(AppState {
-            config: cfg.clone(),
-            channel_registry: channel_registry.clone(),
-            db: db.clone(),
-            memory: Arc::new(crate::memory::MemoryManager::new(&runtime_dir)),
-            skills: Arc::new(crate::skills::SkillManager::from_skills_dir(
-                &cfg.skills_data_dir(),
-            )),
-            hooks: Arc::new(crate::hooks::HookManager::for_tests()),
-            llm: Arc::from(llm),
-            llm_provider_overrides: Arc::new(tokio::sync::RwLock::new(Default::default())),
-            llm_model_overrides: Arc::new(tokio::sync::RwLock::new(Default::default())),
-            embedding: None,
-            memory_backend: memory_backend.clone(),
-            tools: Arc::new(crate::tools::ToolRegistry::new(
-                &cfg,
-                channel_registry,
-                db,
-                memory_backend,
-            )),
-            chat_turn_queue: Arc::new(crate::chat_turn_queue::ChatTurnQueue::new(20)),
-            skill_review_queue: crate::skill_review::build_skill_review_channel().0,
-            metric_exporter: None,
-            trace_exporter: None,
-            log_exporter: None,
-        });
+        let ScriptedState {
+            state,
+            llm_calls,
+            gate,
+            seen,
+        } = scripted_state(&cfg, adapter.clone(), script);
         Harness {
             case,
             state,
@@ -1553,6 +1651,9 @@ async fn subagent_report_turn_acts_for_the_requester_fail_closed(case: &'static 
 
 // --- the channels ----------------------------------------------------------
 
+mod invariant;
+mod scheduled;
+
 macro_rules! contract {
     ($module:ident, $feature:literal, $case:expr) => {
         #[cfg(feature = $feature)]
@@ -1571,6 +1672,36 @@ macro_rules! contract {
                         .capabilities(),
                     CASE.declaration.capabilities
                 );
+            }
+
+            #[tokio::test]
+            async fn delivery_invariant_holds_for_generated_turns() {
+                super::invariant::holds_for_generated_turns(&CASE).await;
+            }
+
+            #[tokio::test]
+            async fn scheduled_run_that_sends_its_answer_delivers_it_once() {
+                super::scheduled::run_that_sends_its_answer_delivers_it_once(&CASE).await;
+            }
+
+            #[tokio::test]
+            async fn scheduled_run_delivers_tool_text_and_a_different_answer() {
+                super::scheduled::run_delivers_tool_text_and_a_different_answer(&CASE).await;
+            }
+
+            #[tokio::test]
+            async fn scheduled_run_whose_answer_is_refused_is_delivered_later() {
+                super::scheduled::run_whose_answer_is_refused_is_delivered_later(&CASE).await;
+            }
+
+            #[tokio::test]
+            async fn scheduled_run_waits_for_the_turn_in_its_chat() {
+                super::scheduled::run_waits_for_the_turn_in_its_chat(&CASE).await;
+            }
+
+            #[tokio::test]
+            async fn messages_and_tasks_at_once_keep_one_whole_session() {
+                super::scheduled::messages_and_tasks_at_once_keep_one_whole_session(&CASE).await;
             }
 
             #[tokio::test]
