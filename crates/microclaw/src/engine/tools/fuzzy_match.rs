@@ -155,7 +155,9 @@ fn strategy_exact(content: &str, pattern: &str) -> Vec<(usize, usize)> {
     while let Some(pos) = content[start..].find(pattern) {
         let abs = start + pos;
         out.push((abs, abs + pattern.len()));
-        start = abs + 1;
+        // Non-overlapping, and always on a char boundary (`abs + 1` could land
+        // inside a multi-byte char such as a CJK character and panic).
+        start = abs + pattern.len();
     }
     out
 }
@@ -725,6 +727,19 @@ mod tests {
         // strategy to succeed.
         assert!(r.strategy == "line_trimmed" || r.strategy == "trimmed_boundary");
         assert!(r.new_content.contains("fn bar"));
+    }
+
+    #[test]
+    fn cjk_old_string_does_not_panic() {
+        // Regression: the exact scan stepped one byte past a match, which lands
+        // inside a multi-byte char when old_string starts with one.
+        let content = "## 推送节奏\n\n- **每天 19:30**：提醒\n- **每周日 21:00**：复盘\n";
+        let r = fuzzy_find_and_replace(content, "- **每天 19:30**：提醒", "- **每天 20:00**：提醒")
+            .unwrap();
+        assert_eq!(r.strategy, "exact");
+        assert!(r.new_content.contains("20:00"));
+        let err = fuzzy_find_and_replace("每天每天", "每天", "x").unwrap_err();
+        assert!(err.contains("2 matches"));
     }
 
     #[test]

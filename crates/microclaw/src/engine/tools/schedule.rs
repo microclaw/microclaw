@@ -59,6 +59,53 @@ fn parse_once_schedule_value(
     )
 }
 
+/// Models write the day-of-week field the standard cron way (0 or 7 = Sunday,
+/// 1 = Monday … 6 = Saturday), but the `cron` crate counts 1 = Sunday … 7 =
+/// Saturday, so `* * 1` silently meant Sunday and `* * 0` was refused. Numbers in
+/// that field are read the standard way and rewritten as day names, which both
+/// agree on. Steps after `/` stay numbers; anything unusual is left as it is.
+fn standard_cron_dow(cron_expr: &str) -> String {
+    const NAMES: [&str; 8] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"];
+    let mut fields: Vec<String> = cron_expr.split_whitespace().map(str::to_string).collect();
+    if fields.len() < 6 {
+        return cron_expr.to_string();
+    }
+    let dow = &fields[5];
+    if !dow.chars().any(|c| c.is_ascii_digit()) {
+        return cron_expr.to_string();
+    }
+    let rewrite = |token: &str| -> Option<String> {
+        let (range, step) = match token.split_once('/') {
+            Some((r, s)) => (r, Some(s)),
+            None => (token, None),
+        };
+        let range = if range == "*" {
+            range.to_string()
+        } else {
+            range
+                .split('-')
+                .map(|d| match d.parse::<usize>() {
+                    Ok(n) if n <= 7 => Some(NAMES[n].to_string()),
+                    Ok(_) => None,
+                    Err(_) => Some(d.to_string()),
+                })
+                .collect::<Option<Vec<_>>>()?
+                .join("-")
+        };
+        Some(match step {
+            Some(s) => format!("{range}/{s}"),
+            None => range,
+        })
+    };
+    match dow.split(',').map(rewrite).collect::<Option<Vec<_>>>() {
+        Some(parts) => {
+            fields[5] = parts.join(",");
+            fields.join(" ")
+        }
+        None => cron_expr.to_string(),
+    }
+}
+
 fn parse_cron_fields(cron_expr: &str) -> Vec<&str> {
     cron_expr.split_whitespace().collect()
 }
@@ -242,7 +289,7 @@ impl Tool for ScheduleTaskTool {
                     },
                     "schedule_value": {
                         "type": "string",
-                        "description": "cron: 6-field expression (e.g. '0 */5 * * * *'); once: ISO 8601 timestamp; random: a duration window like '2h..3d', '30m..4h', or '1d..2mo' (units s/m/h/d/w/mo; window between 1 minute and 366 days)"
+                        "description": "cron: 6-field expression (e.g. '0 */5 * * * *'; day of week as in standard cron, 0 or 7 = Sunday, 1 = Monday, or names like MON-FRI); once: ISO 8601 timestamp; random: a duration window like '2h..3d', '30m..4h', or '1d..2mo' (units s/m/h/d/w/mo; window between 1 minute and 366 days)"
                     },
                     "timezone": {
                         "type": "string",
@@ -323,6 +370,13 @@ impl Tool for ScheduleTaskTool {
         let schedule_value = match input.get("schedule_value").and_then(|v| v.as_str()) {
             Some(v) => v,
             None => return ToolResult::error("Missing required parameter: schedule_value".into()),
+        };
+        let cron_value;
+        let schedule_value = if schedule_type == "cron" {
+            cron_value = standard_cron_dow(schedule_value);
+            cron_value.as_str()
+        } else {
+            schedule_value
         };
         // Default: the chat's own timezone, else the server's. An explicit
         // timezone in a chat without one is remembered for the chat, so the
@@ -1228,6 +1282,27 @@ mod tests {
     fn test_compute_next_run_with_timezone() {
         let result = compute_next_run("0 */5 * * * *", "US/Eastern");
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn standard_cron_dow_reads_numbers_the_standard_way() {
+        assert_eq!(standard_cron_dow("0 0 21 * * 0"), "0 0 21 * * SUN");
+        assert_eq!(standard_cron_dow("0 0 21 * * 7"), "0 0 21 * * SUN");
+        assert_eq!(standard_cron_dow("0 0 9 * * 1-5"), "0 0 9 * * MON-FRI");
+        assert_eq!(
+            standard_cron_dow("0 0 9 * * 1,3,5"),
+            "0 0 9 * * MON,WED,FRI"
+        );
+        assert_eq!(standard_cron_dow("0 0 9 * * */2"), "0 0 9 * * */2");
+        assert_eq!(standard_cron_dow("0 0 9 * * MON"), "0 0 9 * * MON");
+        assert_eq!(standard_cron_dow("0 30 19 * * *"), "0 30 19 * * *");
+        // Sunday 2026-12-06 is the next Sunday after Saturday 2026-12-05.
+        let next = compute_next_run(&standard_cron_dow("0 0 21 * * 0"), "UTC").unwrap();
+        let day = chrono::DateTime::parse_from_rfc3339(&next).unwrap();
+        assert_eq!(chrono::Datelike::weekday(&day), chrono::Weekday::Sun);
+        let next = compute_next_run(&standard_cron_dow("0 0 21 * * 1"), "UTC").unwrap();
+        let day = chrono::DateTime::parse_from_rfc3339(&next).unwrap();
+        assert_eq!(chrono::Datelike::weekday(&day), chrono::Weekday::Mon);
     }
 
     #[test]

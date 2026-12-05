@@ -958,7 +958,27 @@ impl ToolRegistry {
             );
             ToolResult::error(operator_refusal(name)).with_error_type("operator_required")
         } else {
-            self.execute_with_auth_checked(name, input, auth).await
+            // A bug inside one tool must not end the whole turn: a panic becomes
+            // a tool error the model can see and work around.
+            use futures_util::FutureExt;
+            match std::panic::AssertUnwindSafe(self.execute_with_auth_checked(name, input, auth))
+                .catch_unwind()
+                .await
+            {
+                Ok(result) => result,
+                Err(payload) => {
+                    let message = payload
+                        .downcast_ref::<&str>()
+                        .map(|s| s.to_string())
+                        .or_else(|| payload.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "unknown panic".into());
+                    tracing::error!(tool = name, chat_id = auth.caller_chat_id, %message, "Tool panicked");
+                    ToolResult::error(format!(
+                        "Tool `{name}` failed with an internal error. Do not retry it unchanged."
+                    ))
+                    .with_error_type("tool_panicked")
+                }
+            }
         };
         if self.config.tool_audit.enabled {
             if let Some(db) = self.audit_db.clone() {
