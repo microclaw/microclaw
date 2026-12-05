@@ -860,6 +860,8 @@ pub fn apply_review_action(
             scan_or_reject(&patched[body_start..])?;
             let next_version = bump_version(target.version.as_deref());
             let with_bumped = bump_version_in_frontmatter(&patched, next_version);
+            // A patch may touch the frontmatter: refuse one that breaks it.
+            crate::engine::skills::check_generated_skill_md(&with_bumped)?;
             std::fs::write(&skill_md, with_bumped)
                 .map_err(|e| format!("failed to write {}: {e}", skill_md.display()))?;
             Ok(Some(AppliedAction {
@@ -912,13 +914,15 @@ fn write_skill_file(
     version: u32,
 ) -> Result<(), String> {
     let skill_dir = skills_root.join(name);
-    std::fs::create_dir_all(&skill_dir)
-        .map_err(|e| format!("failed to create {}: {e}", skill_dir.display()))?;
     let content = format!(
-        "---\nname: {name}\ndescription: {description}\nsource: agent-created\nversion: {version}\nupdated_at: \"{}\"\n---\n{}\n",
+        "---\nname: {name}\ndescription: {}\nsource: agent-created\nversion: {version}\nupdated_at: \"{}\"\n---\n{}\n",
+        crate::engine::skills::yaml_inline(description),
         chrono::Utc::now().to_rfc3339(),
         instructions
     );
+    crate::engine::skills::check_generated_skill_md(&content)?;
+    std::fs::create_dir_all(&skill_dir)
+        .map_err(|e| format!("failed to create {}: {e}", skill_dir.display()))?;
     std::fs::write(skill_dir.join("SKILL.md"), content)
         .map_err(|e| format!("failed to write SKILL.md: {e}"))
 }
@@ -1511,6 +1515,30 @@ mod tests {
         assert!(is_agent_created(body));
         let body_human = "---\nname: x\nsource: builtin\n---\nbody\n";
         assert!(!is_agent_created(body_human));
+    }
+
+    #[test]
+    fn a_description_with_a_colon_still_makes_a_loadable_skill() {
+        let root = skill_root();
+        let description = "Set up a multi-day program: plan file, progress log, \"daily\" task";
+        let applied = apply_review_action(
+            &root,
+            &[],
+            ReviewAction::Create {
+                name: "daily-program".into(),
+                description: description.into(),
+                instructions: "# Daily program\n\nSteps.".into(),
+            },
+        )
+        .expect("create")
+        .expect("applied");
+        assert_eq!(applied.name, "daily-program");
+        let content = read_skill(&root, "daily-program");
+        let (meta, _) =
+            crate::engine::skills::parse_skill_md(&content, &root.join("daily-program"))
+                .expect("the written SKILL.md loads");
+        assert_eq!(meta.description, description);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

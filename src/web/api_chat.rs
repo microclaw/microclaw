@@ -344,14 +344,40 @@ pub(crate) async fn send_and_store_response_with_events(
     let usage_watermark =
         microclaw::engine::budget::usage_watermark(state.app_state.db.clone()).await;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
-    let saw_send_message_tool = Arc::new(AtomicBool::new(false));
-    let saw_send_message_tool_forward = saw_send_message_tool.clone();
+    // The text `send_message` delivered in this run: a final reply that
+    // only repeats it is not stored a second time.
+    let sent_texts = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sent_texts_forward = sent_texts.clone();
     let state_for_events = state.clone();
     let upstream_event_tx = event_tx.cloned();
     let forward_task = tokio::spawn(async move {
+        let mut pending_sends = std::collections::HashMap::<String, String>::new();
         while let Some(evt) = rx.recv().await {
-            if matches!(&evt, AgentEvent::ToolStart { name, .. } if name == "send_message") {
-                saw_send_message_tool_forward.store(true, Ordering::SeqCst);
+            match &evt {
+                AgentEvent::ToolStart {
+                    call_id,
+                    name,
+                    input,
+                    ..
+                } if name == "send_message" => {
+                    if let Some(text) = input.get("text").and_then(|v| v.as_str()) {
+                        if !text.trim().is_empty() {
+                            pending_sends.insert(call_id.clone(), text.to_string());
+                        }
+                    }
+                }
+                AgentEvent::ToolResult {
+                    call_id, is_error, ..
+                } => {
+                    if let Some(text) = pending_sends.remove(call_id) {
+                        if !*is_error {
+                            if let Ok(mut sent) = sent_texts_forward.lock() {
+                                sent.push(text);
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
             if let Some(tx) = &upstream_event_tx {
                 let _ = tx.send(evt);
@@ -379,12 +405,15 @@ pub(crate) async fn send_and_store_response_with_events(
         m.llm_output_tokens += (after.output_tokens - before.output_tokens).max(0);
     }
 
-    if saw_send_message_tool.load(Ordering::SeqCst) {
+    let sent_texts = sent_texts.lock().map(|s| s.clone()).unwrap_or_default();
+    let repeats_sent_text = !sent_texts.is_empty()
+        && crate::channels::event_tap::reply_repeats_sent_text(&response, &sent_texts);
+    if repeats_sent_text {
         if !response.is_empty() {
             info!(
                 target: "web",
                 chat_id,
-                "Web: suppressing final response storage because send_message already delivered output"
+                "Web: not storing the final response again: send_message already delivered the same text"
             );
         }
     } else if !response.is_empty() {

@@ -152,7 +152,10 @@ impl SyncSkillsTool {
         let mut frontmatter = vec![
             "---".to_string(),
             format!("name: {}", target_name),
-            format!("description: {}", description),
+            format!(
+                "description: {}",
+                crate::engine::skills::yaml_inline(&description)
+            ),
             format!("source: remote:{}", source_repo),
             format!("version: {}", git_ref),
             format!("updated_at: {}", Utc::now().to_rfc3339()),

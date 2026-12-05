@@ -255,8 +255,10 @@ impl ChannelAdapter for RecordingAdapter {
 enum Script {
     /// Answer with text.
     Reply,
-    /// Call `send_message`, then answer with text.
+    /// Call `send_message`, then answer with different text.
     SendMessageThenReply,
+    /// Call `send_message` with the text of the final answer, then answer.
+    SendMessageSameAsReply,
     /// Call a high-risk tool (`bash`), then answer with text.
     HighRiskTool,
     /// Wait at the gate, then answer with `reply N` (N counts the turns).
@@ -339,6 +341,12 @@ impl LlmProvider for ScriptedLlm {
                 }
                 Script::SendMessageThenReply => {
                     return Ok(tool_use("send_message", json!({"text": "sent by tool"})))
+                }
+                Script::SendMessageSameAsReply => {
+                    return Ok(tool_use(
+                        "send_message",
+                        json!({"text": "reply from agent"}),
+                    ))
                 }
                 Script::HighRiskTool => {
                     return Ok(tool_use("bash", json!({"command": "echo contract"})))
@@ -735,18 +743,35 @@ async fn unaddressed_group_message_is_not_answered(case: &'static ChannelCase) {
     assert_eq!(h.replies(), ["reply from agent"]);
 }
 
-async fn final_reply_is_suppressed_after_send_message(case: &'static ChannelCase) {
-    let h = Harness::new(case, Script::SendMessageThenReply, |_, _| {});
+async fn final_reply_is_suppressed_when_it_repeats_send_message(case: &'static ChannelCase) {
+    let h = Harness::new(case, Script::SendMessageSameAsReply, |_, _| {});
     let msg = h.private("tell me through the tool").await;
     let outcome = h.run(msg.clone()).await;
     let sent = h.adapter.sent();
     assert_eq!(outcome, InboundOutcome::ReplySuppressed, "{}", h.base());
     assert!(
-        sent.contains(&Sent::Text("sent by tool".into())),
+        sent.contains(&Sent::Text("reply from agent".into())),
         "{}: send_message delivers through the adapter: {sent:?}",
         h.base()
     );
     assert!(h.replies().is_empty(), "{}: no second copy", h.base());
+    assert_eq!(h.calls(), 2);
+}
+
+/// `send_message` sent a first part; the final reply is the rest of the
+/// answer and must reach the chat.
+async fn final_reply_is_delivered_after_a_different_send_message(case: &'static ChannelCase) {
+    let h = Harness::new(case, Script::SendMessageThenReply, |_, _| {});
+    let msg = h.private("tell me in two parts").await;
+    let outcome = h.run(msg.clone()).await;
+    let sent = h.adapter.sent();
+    assert_eq!(outcome, InboundOutcome::Replied, "{}", h.base());
+    assert!(
+        sent.contains(&Sent::Text("sent by tool".into())),
+        "{}: send_message delivers through the adapter: {sent:?}",
+        h.base()
+    );
+    assert_eq!(h.replies(), ["reply from agent"], "{}", h.base());
     assert_eq!(h.calls(), 2);
 }
 
@@ -1505,8 +1530,13 @@ macro_rules! contract {
             }
 
             #[tokio::test]
-            async fn final_reply_is_suppressed_after_send_message() {
-                super::final_reply_is_suppressed_after_send_message(&CASE).await;
+            async fn final_reply_is_suppressed_when_it_repeats_send_message() {
+                super::final_reply_is_suppressed_when_it_repeats_send_message(&CASE).await;
+            }
+
+            #[tokio::test]
+            async fn final_reply_is_delivered_after_a_different_send_message() {
+                super::final_reply_is_delivered_after_a_different_send_message(&CASE).await;
             }
 
             #[tokio::test]

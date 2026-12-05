@@ -265,8 +265,13 @@ impl ChannelAdapter for TelegramAdapter {
     async fn send_text(&self, external_chat_id: &str, text: &str) -> Result<(), String> {
         let (telegram_chat_id, thread_id) =
             Self::parse_telegram_external_chat_id(external_chat_id)?;
-        send_response(&self.bot, telegram_chat_id, text, thread_id, None).await;
-        Ok(())
+        // The result decides whether the caller records the message as
+        // delivered or queues it for a retry.
+        if send_response(&self.bot, telegram_chat_id, text, thread_id, None).await {
+            Ok(())
+        } else {
+            Err("Telegram rejected at least one part of the message".to_string())
+        }
     }
 
     fn capabilities(&self) -> ChannelCapabilities {
@@ -319,17 +324,23 @@ impl ChannelAdapter for TelegramAdapter {
         ctx: &OutboundContext,
     ) -> Result<Option<String>, String> {
         let (chat, thread, reply_to) = Self::target(external_chat_id, ctx)?;
-        let mut req = self.bot.send_message(chat, text);
-        if let Some(tid) = thread {
-            req = req.message_thread_id(tid);
+        // A long notice (a command's answer, a diff) is sent in parts like
+        // any other text; the id of the first part is the one to edit.
+        let mut first_id = None;
+        for (index, part) in split_response_text(text).iter().enumerate() {
+            let mut req = self.bot.send_message(chat, part);
+            if let Some(tid) = thread {
+                req = req.message_thread_id(tid);
+            }
+            if let (0, Some(reply_id)) = (index, reply_to) {
+                req = req.reply_parameters(ReplyParameters::new(reply_id));
+            }
+            let sent = req
+                .await
+                .map_err(|e| format!("Telegram send failed: {e}"))?;
+            first_id.get_or_insert_with(|| sent.id.0.to_string());
         }
-        if let Some(reply_id) = reply_to {
-            req = req.reply_parameters(ReplyParameters::new(reply_id));
-        }
-        let sent = req
-            .await
-            .map_err(|e| format!("Telegram send failed: {e}"))?;
-        Ok(Some(sent.id.0.to_string()))
+        Ok(first_id)
     }
 
     async fn edit_text(

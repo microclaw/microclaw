@@ -3390,9 +3390,15 @@ async fn process_with_agent_logic(
                         role: "assistant".into(),
                         content: MessageContent::Text(text.clone()),
                     });
+                    // The reply written above is replaced by the next one and
+                    // never reaches the chat: say so, or the model treats it
+                    // as read and answers only the new messages.
                     messages.push(Message {
                         role: "user".into(),
-                        content: MessageContent::Text(format_mid_turn_injection(&pending)),
+                        content: MessageContent::Text(format!(
+                            "{}\n{UNDELIVERED_REPLY_NOTE}",
+                            format_mid_turn_injection(&pending)
+                        )),
                     });
                     continue;
                 }
@@ -4610,6 +4616,7 @@ Humor (read the room):
 Execution reliability requirements:
 - For actions with external side effects (for example: sending messages/files, scheduling, writing/editing files, running commands), do not claim completion until the relevant tool call has returned success.
 - If multiple outbound updates are required, execute all required send_message/tool calls first, then provide a concise summary.
+- Your final text is sent to the chat as its own message after anything `send_message` sent. Do not repeat in it what `send_message` already delivered, and never refer to content as "sent above" unless a tool call actually sent it.
 - If any tool call fails, explicitly report the failure and next step (retry/fallback) instead of implying success.
 
 Built-in execution playbook:
@@ -4793,6 +4800,14 @@ fn notify_mid_turn_injection(
 }
 
 /// Format pending messages for mid-turn injection into the agent loop.
+/// Added when messages arrive while the model writes its final reply: that
+/// reply stays in the conversation but is not delivered.
+const UNDELIVERED_REPLY_NOTE: &str = "<system_notice type=\"undelivered_reply\">\n\
+     The reply you wrote just before these messages was NOT shown to the user. Write one reply \
+     now that includes everything from it that the user still needs, and also answers the new \
+     messages. Do not refer to it as something the user has already read.\n\
+     </system_notice>";
+
 fn format_mid_turn_injection(pending: &[PendingMessage]) -> String {
     let header = if pending.iter().any(is_runtime_report) {
         "New messages arrived while you were working (`sub-agent report` lines are \

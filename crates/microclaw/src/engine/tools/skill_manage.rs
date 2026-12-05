@@ -152,7 +152,7 @@ impl Tool for SkillManageTool {
                     },
                     "skill_name": {
                         "type": "string",
-                        "description": "Name of the skill (alphanumeric, hyphens, underscores only)"
+                        "description": "Name of the skill: lowercase letters, digits and single hyphens (for example `daily-report`)"
                     },
                     "description": {
                         "type": "string",
@@ -292,12 +292,22 @@ impl SkillManageTool {
             })
             .unwrap_or_default();
 
-        let mut frontmatter = format!("---\nname: {skill_name}\ndescription: {description}\n");
+        let quoted_list = |items: &[String]| {
+            items
+                .iter()
+                .map(|item| crate::engine::skills::yaml_inline(item))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut frontmatter = format!(
+            "---\nname: {skill_name}\ndescription: {}\n",
+            crate::engine::skills::yaml_inline(description)
+        );
         if !platforms.is_empty() {
-            frontmatter.push_str(&format!("platforms: [{}]\n", platforms.join(", ")));
+            frontmatter.push_str(&format!("platforms: [{}]\n", quoted_list(&platforms)));
         }
         if !deps.is_empty() {
-            frontmatter.push_str(&format!("deps: [{}]\n", deps.join(", ")));
+            frontmatter.push_str(&format!("deps: [{}]\n", quoted_list(&deps)));
         }
         frontmatter.push_str(&format!(
             "source: agent-created\nversion: {version}\nupdated_at: \"{}\"\n",
@@ -306,6 +316,9 @@ impl SkillManageTool {
         frontmatter.push_str("---\n");
 
         let content = format!("{frontmatter}{instructions}\n");
+        if let Err(e) = crate::engine::skills::check_generated_skill_md(&content) {
+            return ToolResult::error(format!("{e}. Nothing was written."));
+        }
 
         if let Err(e) = std::fs::create_dir_all(&skill_dir) {
             return ToolResult::error(format!("Failed to create skill directory: {e}"));
@@ -404,6 +417,12 @@ impl SkillManageTool {
             return ToolResult::error(format!(
                 "Patched result failed security scan: {e}. No changes made."
             ));
+        }
+
+        // The search text may sit in the frontmatter: refuse a patch that
+        // leaves a file the loader would skip.
+        if let Err(e) = crate::engine::skills::check_generated_skill_md(&patched) {
+            return ToolResult::error(format!("{e}. No changes made."));
         }
 
         if let Err(e) = std::fs::write(&skill_md, &patched) {
@@ -613,8 +632,8 @@ mod tests {
         assert!(skill_md.exists());
         let content = std::fs::read_to_string(&skill_md).unwrap();
         assert!(content.contains("name: test-skill"));
-        assert!(content.contains("description: A test skill"));
-        assert!(content.contains("deps: [curl]"));
+        assert!(content.contains("description: \"A test skill\""));
+        assert!(content.contains("deps: [\"curl\"]"));
         assert!(content.contains("source: agent-created"));
         assert!(content.contains("Step 1: Do something."));
 
@@ -755,7 +774,7 @@ mod tests {
         assert!(result.content.contains("Updated skill 'edit-me'"));
 
         let content = std::fs::read_to_string(dir.join("edit-me").join("SKILL.md")).unwrap();
-        assert!(content.contains("description: Updated"));
+        assert!(content.contains("description: \"Updated\""));
         assert!(content.contains("Updated instructions"));
 
         cleanup(&dir);

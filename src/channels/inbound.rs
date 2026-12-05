@@ -1063,11 +1063,15 @@ async fn run_turn_and_deliver(
 
             let outcome = if streamed {
                 InboundOutcome::Replied
-            // An approval prompt is the turn's question to the person: it is
-            // shown even when `send_message` already delivered something.
-            } else if tap_result.used_send_message_tool && !tap_result.approval_requested {
+            // A final reply that only repeats what `send_message` already
+            // delivered is not sent a second time. Anything else is the rest
+            // of the answer and is shown. An approval prompt is the turn's
+            // question to the person: it is always shown.
+            } else if !tap_result.approval_requested
+                && tap_result.final_reply_repeats_sent_text(&response)
+            {
                 info!(
-                    "{}: suppressing final response for chat {chat_id} because send_message already delivered output",
+                    "{}: not sending the final response for chat {chat_id} again: send_message already delivered the same text",
                     out.channel
                 );
                 InboundOutcome::ReplySuppressed
@@ -1133,13 +1137,24 @@ async fn run_turn_and_deliver(
             while tap.replay_rx.recv().await.is_some() {}
             let _ = tap.join.await;
             error!("{}: error processing message: {e}", out.channel);
-            if !should_suppress_user_error(&e) {
-                out.notice(&format!("Error: {e}"), &turn.reply_ctx).await;
-            }
+            out.notice(&turn_error_notice(&e), &turn.reply_ctx).await;
             InboundOutcome::Failed
         }
     };
     outcome
+}
+
+/// What the chat is told when a turn fails. A network error towards the
+/// model provider carries the request URL, so it is replaced by a plain
+/// sentence; saying nothing would leave the person waiting for a reply.
+fn turn_error_notice(error: &anyhow::Error) -> String {
+    if should_suppress_user_error(error) {
+        "I could not reach the model service just now, so this message was not answered. \
+         Please send it again in a moment."
+            .to_string()
+    } else {
+        format!("Error: {error}")
+    }
 }
 
 /// Answer the messages that were queued while a turn ran. They are already
@@ -1624,7 +1639,8 @@ pub async fn process_button_tap(state: Arc<AppState>, tap: ButtonTap) -> bool {
 
     match result {
         Ok(response) => {
-            if (!tap_result.used_send_message_tool || tap_result.approval_requested)
+            if (tap_result.approval_requested
+                || !tap_result.final_reply_repeats_sent_text(&response))
                 && !response.is_empty()
             {
                 let footer = microclaw::engine::budget::turn_footer(
@@ -1654,9 +1670,7 @@ pub async fn process_button_tap(state: Arc<AppState>, tap: ButtonTap) -> bool {
         }
         Err(e) => {
             error!("{}: approval callback turn failed: {e}", tap.channel);
-            if !should_suppress_user_error(&e) {
-                out.notice(&format!("Error: {e}"), &out.in_thread()).await;
-            }
+            out.notice(&turn_error_notice(&e), &out.in_thread()).await;
         }
     }
     true

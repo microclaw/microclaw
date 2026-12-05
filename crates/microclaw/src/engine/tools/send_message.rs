@@ -8,11 +8,24 @@ use tracing::{info, warn};
 use super::{authorize_chat_access, schema_object, Tool, ToolResult};
 use crate::engine::config::WorkingDirIsolation;
 use crate::engine::internal::channels::channel::{
-    deliver_and_store_bot_message, enforce_channel_policy, get_required_chat_routing,
+    deliver_and_store_bot_message_with_status, enforce_channel_policy, get_required_chat_routing,
+    DeliveryOutcome,
 };
 use crate::engine::internal::channels::channel_adapter::ChannelRegistry;
 use crate::engine::internal::storage::db::{call_blocking, Database, StoredMessage};
 use crate::protocol::llm_types::ToolDefinition;
+
+/// What the model is told about a text send. A queued message has not
+/// reached the chat yet, and sending it again would deliver it twice.
+fn text_outcome_message(outcome: &DeliveryOutcome) -> String {
+    match outcome {
+        DeliveryOutcome::Delivered => "Message sent successfully.".to_string(),
+        DeliveryOutcome::Queued { .. } => "The message could not be delivered right now. It is \
+             queued and will be retried automatically, so it may arrive late: do not send it \
+             again, and do not tell the user it has arrived."
+            .to_string(),
+    }
+}
 
 pub struct SendMessageTool {
     registry: Arc<ChannelRegistry>,
@@ -212,6 +225,9 @@ impl Tool for SendMessageTool {
                 ));
             }
 
+            // With a caption, `text` is a message of its own: it is sent
+            // after the file instead of being dropped.
+            let text_after_file = (caption.is_some() && !text.is_empty()).then(|| text.clone());
             let used_caption = caption.or_else(|| {
                 if text.is_empty() {
                     None
@@ -247,12 +263,34 @@ impl Tool for SendMessageTool {
                         file_path.display()
                     );
                     let sender_name = self.bot_username_for_channel(&routing.channel_name);
-                    if let Err(e) = self.store_bot_message(chat_id, sender_name, content).await {
+                    if let Err(e) = self
+                        .store_bot_message(chat_id, sender_name.clone(), content)
+                        .await
+                    {
                         warn!(
                             "send_message store_bot_message failed: chat_id={}, error={}",
                             chat_id, e
                         );
                         return ToolResult::error(e);
+                    }
+                    if let Some(text) = text_after_file {
+                        return match deliver_and_store_bot_message_with_status(
+                            &self.registry,
+                            self.db.clone(),
+                            &sender_name,
+                            chat_id,
+                            &text,
+                        )
+                        .await
+                        {
+                            Ok(outcome) => ToolResult::success(format!(
+                                "Attachment sent successfully. {}",
+                                text_outcome_message(&outcome)
+                            )),
+                            Err(e) => ToolResult::error(format!(
+                                "The attachment was sent, but the text was not: {e}"
+                            )),
+                        };
                     }
                     ToolResult::success("Attachment sent successfully.".into())
                 }
@@ -272,7 +310,7 @@ impl Tool for SendMessageTool {
                     Ok(routing) => self.bot_username_for_channel(&routing.channel_name),
                     Err(_) => self.default_bot_username.clone(),
                 };
-            match deliver_and_store_bot_message(
+            match deliver_and_store_bot_message_with_status(
                 &self.registry,
                 self.db.clone(),
                 &sender_name,
@@ -281,9 +319,17 @@ impl Tool for SendMessageTool {
             )
             .await
             {
-                Ok(_) => {
-                    info!("send_message text sent: chat_id={}", chat_id);
-                    ToolResult::success("Message sent successfully.".into())
+                Ok(outcome) => {
+                    info!(
+                        "send_message text {}: chat_id={}",
+                        if matches!(outcome, DeliveryOutcome::Delivered) {
+                            "sent"
+                        } else {
+                            "queued for retry"
+                        },
+                        chat_id
+                    );
+                    ToolResult::success(text_outcome_message(&outcome))
                 }
                 Err(e) => {
                     warn!(

@@ -73,11 +73,12 @@ its own run path because it streams events to the browser.
 8. Show the typing indicator while the turn runs (capability *typing*).
 9. Run the agent with a live event tap: mid-turn acknowledgements, the
    progress heartbeat (capability *edit message*), file-diff messages.
-10. Deliver the final reply with `send_reply`, unless the agent already
-    delivered its answer as text with the `send_message` tool (a
-    `send_message` call that only sent a file, or that failed, does not
-    count, and an approval prompt is always shown). A failed send goes to
-    the delivery outbox and is retried with backoff.
+10. Deliver the final reply with `send_reply`. It is held back only when it
+    repeats text the agent already sent with the `send_message` tool in the
+    same turn; a final reply that says something else (for example the rest
+    of an answer whose first part went out with `send_message`) is always
+    delivered, and so is an approval prompt. A failed send goes to the
+    delivery outbox and is retried with backoff.
 11. If the turn paused on a high-risk tool, follow the text prompt with
     approval buttons (capability *buttons*). On a channel without buttons the
     prompt stays text and the user answers `1`, `2` or `3`.

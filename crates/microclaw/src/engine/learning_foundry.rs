@@ -673,11 +673,10 @@ pub async fn promote_learning_candidate(
         .map_err(|reason| format!("candidate injection scan failed: {reason}"))?;
     let skills_root = std::path::PathBuf::from(state.config.skills_data_dir());
     let skill_dir = skills_root.join(&candidate.skill_name);
-    std::fs::create_dir_all(&skill_dir).map_err(|error| error.to_string())?;
     let content = format!(
         "---\nname: {}\ndescription: {}\nsource: learning-foundry\nversion: 1\nupdated_at: \"{}\"\n---\n{}\n\n## Provenance\n\n```json\n{}\n```\n\n## Validation plan\n\n```json\n{}\n```\n",
         candidate.skill_name,
-        candidate.description.replace('\n', " "),
+        crate::engine::skills::yaml_inline(&candidate.description),
         Utc::now().to_rfc3339(),
         candidate.instructions,
         serde_json::to_string_pretty(&candidate.sources).unwrap_or_else(|_| "[]".into()),
@@ -685,6 +684,8 @@ pub async fn promote_learning_candidate(
     );
     crate::engine::internal::storage::memory_quality::scan_for_injection(&content)
         .map_err(|reason| format!("materialized skill injection scan failed: {reason}"))?;
+    crate::engine::skills::check_generated_skill_md(&content)?;
+    std::fs::create_dir_all(&skill_dir).map_err(|error| error.to_string())?;
     std::fs::write(skill_dir.join("SKILL.md"), &content).map_err(|error| error.to_string())?;
     state
         .db

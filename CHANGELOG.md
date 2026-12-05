@@ -4,6 +4,19 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## Unreleased
+
+### Fixed
+- **A reply could be lost after `send_message`.** When the agent sent a first message with the `send_message` tool and put the rest of its answer in the final reply, the final reply was dropped on every chat channel (and not stored on Web): any `send_message` call with text counted as "the answer was delivered". The final reply is now held back only when it repeats the text `send_message` already sent.
+- **Generated skills with a `:` in the description were unreadable.** A skill written by the end-of-turn skill review, `skill_manage`, `sync_skills` or the Learning Foundry put the description into the `SKILL.md` frontmatter unquoted, so a description such as `Set up a program: plan, log` was invalid YAML and the skill was skipped at the next load. Descriptions are quoted now, and a generated `SKILL.md` that the loader would not accept is refused instead of written.
+- **Telegram: a rejected message was recorded as delivered.** `send_message` text, scheduled task output and delivery-outbox retries all go through the adapter's plain text send, which ignored Telegram's answer. A failed send now fails, so the message is queued and retried and a task run is not marked `delivered` when nothing arrived.
+- **Telegram: a long command answer was dropped.** A notice over 4096 characters (the answer of `/memory`, `/usage` or `/agents`, a file diff) was refused by Telegram and only logged. It is sent in parts now.
+- **A finished reply could vanish when a new message arrived while it was being written.** The reply was kept in the conversation but never delivered, and the model then answered only the new message. The model is now told that reply was not shown and must be included.
+- **`send_message` said "sent" for a message that was only queued.** When the platform send fails and the message goes to the delivery outbox, the tool result says so, so the agent does not tell the user it arrived.
+- **`send_message` with a file, a `caption` and `text` dropped the text.** The text is sent as its own message after the file.
+- **No reply at all when the model provider was unreachable.** A network error towards the provider was hidden from the chat entirely. The chat now gets one plain sentence asking to try again (still without the request URL).
+- **`skill_manage patch` could leave an unreadable skill**, and the tool described skill names as allowing underscores, which are refused. A patch that breaks the frontmatter is rejected; the description states the real rule.
+
 ## 1.8.2 - 2026-12-04
 
 A patch from checking every documentation page against the code: where the two disagreed and the code was wrong, the code is fixed here.

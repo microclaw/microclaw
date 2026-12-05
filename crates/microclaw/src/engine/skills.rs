@@ -947,6 +947,22 @@ fn normalize_single_line_frontmatter(content: &str) -> Option<String> {
     Some(format!("---\n{yaml}\n---\n{body}"))
 }
 
+/// A value for one line of generated SKILL.md frontmatter: on a single line
+/// and double-quoted, so text with `: `, `#`, a leading `[` or quotes stays
+/// valid YAML. (A JSON string is a valid YAML double-quoted scalar.)
+pub(crate) fn yaml_inline(value: &str) -> String {
+    let one_line = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    serde_json::to_string(&one_line).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+/// Check generated SKILL.md text before it is written: a file the loader
+/// would skip must never reach the disk.
+pub(crate) fn check_generated_skill_md(content: &str) -> Result<(), String> {
+    parse_skill_md_checked(content, std::path::Path::new(""))
+        .map(|_| ())
+        .map_err(|reason| format!("generated SKILL.md is not valid: {reason}"))
+}
+
 /// Parse a SKILL.md file, extracting frontmatter via YAML and body.
 /// Returns None if the file lacks valid frontmatter with a name field.
 pub(crate) fn parse_skill_md(

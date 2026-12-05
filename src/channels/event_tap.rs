@@ -17,17 +17,65 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 use tokio::task::JoinHandle;
 
 /// Outcome of consuming the agent's event stream.
-#[derive(Default, Clone, Copy, Debug)]
+#[derive(Default, Clone, Debug)]
 pub struct EventTapResult {
     /// `true` if a `send_message` tool call that carried text finished
     /// without an error.
-    /// Channel adapters use this to suppress the duplicate final reply when
-    /// the agent already delivered output via the `send_message` tool.
     pub used_send_message_tool: bool,
+    /// The text of every `send_message` call that went out, in order. The
+    /// final reply is only held back when it repeats this text (see
+    /// [`EventTapResult::final_reply_repeats_sent_text`]).
+    pub sent_texts: Vec<String>,
     /// `true` if the turn paused on a high-risk tool approval
     /// (`ApprovalRequired` observed). Channel adapters use this to attach
     /// interactive approve/deny buttons to the approval prompt.
     pub approval_requested: bool,
+}
+
+impl EventTapResult {
+    /// `true` when the turn's final reply says nothing that `send_message`
+    /// has not already delivered, so showing it would be a second copy.
+    pub fn final_reply_repeats_sent_text(&self, reply: &str) -> bool {
+        self.used_send_message_tool && reply_repeats_sent_text(reply, &self.sent_texts)
+    }
+}
+
+/// How much of the final reply has to be found in the text `send_message`
+/// already delivered before the reply counts as a repeat.
+const REPEAT_OVERLAP: f64 = 0.8;
+
+/// Whether `reply` repeats what `send_message` already sent in this turn.
+///
+/// A final reply that follows a `send_message` call is usually one of two
+/// things: the same answer again (the model sent it with the tool and then
+/// also wrote it), or the rest of the answer (the tool sent a first bubble).
+/// Only the first may be dropped. The reply is a repeat when it is empty,
+/// when the sent text contains it, or when at least [`REPEAT_OVERLAP`] of its
+/// three-character sequences occur in the sent text (a light rewording).
+pub fn reply_repeats_sent_text(reply: &str, sent: &[String]) -> bool {
+    fn squeeze(text: &str) -> Vec<char> {
+        text.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+    let reply = squeeze(reply);
+    if reply.is_empty() {
+        return true;
+    }
+    let mut sent_chars: Vec<char> = Vec::new();
+    for text in sent {
+        sent_chars.extend(squeeze(text));
+        // A separator no squeezed text contains keeps sequences from
+        // spanning two messages.
+        sent_chars.push('\n');
+    }
+    if reply.len() < 3 {
+        return sent_chars
+            .windows(reply.len())
+            .any(|window| window == reply.as_slice());
+    }
+    let known: std::collections::HashSet<&[char]> = sent_chars.windows(3).collect();
+    let total = reply.len() - 2;
+    let found = reply.windows(3).filter(|w| known.contains(w)).count();
+    found as f64 >= total as f64 * REPEAT_OVERLAP
 }
 
 /// Concurrent event consumer.
@@ -190,7 +238,7 @@ impl EventTap {
             let mut explicit_percent: Option<u8> = None;
             let mut percent_floor: u8 = 0;
             let mut subagents_running: usize = 0;
-            let mut send_message_calls = std::collections::HashSet::new();
+            let mut send_message_calls = std::collections::HashMap::new();
             while let Some(event) = event_rx.recv().await {
                 match &event {
                     AgentEvent::MidTurnInjection { count } => {
@@ -207,12 +255,12 @@ impl EventTap {
                         // A `send_message` call that carries text is the
                         // answer itself. One that only sends a file is not:
                         // the final reply still has to be shown.
-                        let has_text = input
+                        let text = input
                             .get("text")
                             .and_then(|v| v.as_str())
-                            .is_some_and(|text| !text.trim().is_empty());
-                        if name == "send_message" && has_text {
-                            send_message_calls.insert(call_id.clone());
+                            .filter(|text| !text.trim().is_empty());
+                        if let (true, Some(text)) = (name == "send_message", text) {
+                            send_message_calls.insert(call_id.clone(), text.to_string());
                         }
                         // The agent's own progress reports double as the
                         // explicit percent source for the heartbeat bar.
@@ -228,8 +276,11 @@ impl EventTap {
                     AgentEvent::ToolResult {
                         call_id, is_error, ..
                     } => {
-                        if send_message_calls.remove(call_id) && !*is_error {
-                            result.used_send_message_tool = true;
+                        if let Some(text) = send_message_calls.remove(call_id) {
+                            if !*is_error {
+                                result.used_send_message_tool = true;
+                                result.sent_texts.push(text);
+                            }
                         }
                     }
                     AgentEvent::Iteration { iteration: i } => {
@@ -466,6 +517,41 @@ mod tests {
         while tap.replay_rx.recv().await.is_some() {}
         let result = tap.join.await.unwrap();
         assert!(result.used_send_message_tool);
+        assert_eq!(result.sent_texts, ["hi"]);
+        assert!(result.final_reply_repeats_sent_text("hi"));
+        assert!(!result.final_reply_repeats_sent_text("something else entirely"));
+    }
+
+    #[test]
+    fn only_a_repeat_of_the_sent_text_is_held_back() {
+        let sent = vec![
+            "计划搭好了：30 天，按周分阶段，详情在 toefl30/plan.md。Day 1 就是下面这条。"
+                .to_string(),
+        ];
+        // The rest of the answer is not a repeat.
+        let day_one = "Day 1 阅读：The Industrial Revolution changed how cities grew. \
+                       Question 1: What does the author imply about factories?";
+        assert!(!reply_repeats_sent_text(day_one, &sent));
+        // Nothing sent: nothing can repeat.
+        assert!(!reply_repeats_sent_text("hello", &[]));
+        // The same text, a part of it, or spacing differences are repeats.
+        assert!(reply_repeats_sent_text(&sent[0], &sent));
+        assert!(reply_repeats_sent_text(
+            "计划搭好了：30 天，\n按周分阶段",
+            &sent
+        ));
+        assert!(reply_repeats_sent_text("  ", &sent));
+        // A light rewording of what was sent is still a repeat.
+        let sent = vec!["The build passed and the release is tagged as v1.8.2.".to_string()];
+        assert!(reply_repeats_sent_text(
+            "The build passed and the release is tagged as v1.8.2",
+            &sent
+        ));
+        // A short acknowledgement is new text and is shown.
+        assert!(!reply_repeats_sent_text("Sent it to you.", &sent));
+        // Text split over two calls.
+        let sent = vec!["first bubble".to_string(), "second bubble".to_string()];
+        assert!(reply_repeats_sent_text("second bubble", &sent));
     }
 
     #[tokio::test]

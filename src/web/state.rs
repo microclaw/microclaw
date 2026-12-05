@@ -565,7 +565,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_send_stream_send_message_tool_does_not_store_final_response_twice() {
+    async fn test_send_stream_stores_a_final_response_that_differs_from_send_message() {
         let web_state = test_web_state(
             Box::new(SendMessageThenAnswerLlm {
                 calls: AtomicUsize::new(0),
@@ -606,8 +606,10 @@ mod tests {
             .await
             .unwrap();
         let bot_rows: Vec<_> = rows.into_iter().filter(|m| m.is_from_bot).collect();
-        assert_eq!(bot_rows.len(), 1);
-        assert_eq!(bot_rows[0].content, "tool reply");
+        // `send_message` sent a first message; the final reply says something
+        // else, so both are part of the chat.
+        let contents: Vec<&str> = bot_rows.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(contents, ["tool reply", "final reply"]);
     }
 
     #[tokio::test]
