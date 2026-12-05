@@ -4,6 +4,15 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## 1.8.6 - 2026-12-05
+
+A patch for a turn that ended with "Error: run ended without a terminal result", found in a real Telegram chat on the day 1.8.5 came out.
+
+### Fixed
+- **Editing a file with Chinese text could end the whole turn.** `edit_file` looked for further matches one byte after each match it found. When the text to replace started with a multi-byte character (any Chinese character, for example), that position fell inside the character and the server thread panicked; the chat got "Error: run ended without a terminal result", the edit was not made, and a message sent meanwhile was never answered. The search now continues after the whole match.
+- **A bug inside one tool ended the turn.** A panic in any tool now comes back to the model as a `tool_panicked` tool error, so the turn goes on and the model can try another way.
+- **Weekly scheduled tasks could land on the wrong day.** The cron library behind `schedule_task` counts weekdays from 1 = Sunday, while models write standard cron (0 or 7 = Sunday, 1 = Monday): "every Monday" became every Sunday, "every Sunday" written as `0` was refused and as `7` became Saturday. Numbers in the weekday field are now read the standard way and stored as day names (`MON`, `SUN`). Tasks created before keep their schedule.
+
 ## 1.8.5 - 2026-12-05
 
 A patch for scheduled tasks that duplicated themselves, found on a daily task after one day of use. (1.8.4 was not released.)
