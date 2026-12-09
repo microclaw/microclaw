@@ -18,6 +18,18 @@ pub struct ProviderPreset {
 // this order verbatim.
 pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
     ProviderPreset {
+        id: "aimlapi",
+        label: "AI/ML API",
+        protocol: ProviderProtocol::OpenAiCompat,
+        default_base_url: "https://api.aimlapi.com/v1",
+        models: &[
+            "anthropic/claude-sonnet-5.5",
+            "openai/gpt-5.6-sol",
+            "google/gemini-3.8-flash",
+            "deepseek/deepseek-v4.1-flash",
+        ],
+    },
+    ProviderPreset {
         id: "alibaba",
         label: "Alibaba Cloud (Qwen / DashScope)",
         protocol: ProviderProtocol::OpenAiCompat,

@@ -61,7 +61,7 @@ Run `microclaw setup` again to change one answer; comments and other settings in
 Built-in provider ids:
 - `anthropic`, `openai`, `openai-codex`, `openrouter`, `deepseek`, `google`, `ollama`
 - `alibaba`, `aliyun-bailian`, `qwen-portal`, `moonshot`, `zhipu`, `minimax`, `tencent`, `qianfan`, `volcengine`, `stepfun`, `xiaomi`
-- `azure`, `bedrock`, `mistral`, `cohere`, `xai`, `groq`, `cerebras`, `nvidia`, `huggingface`, `together`, `fireworks`, `deepinfra`, `venice`, `chutes`, `arcee`, `kilocode`, `synthetic`
+- `azure`, `bedrock`, `mistral`, `cohere`, `xai`, `groq`, `cerebras`, `nvidia`, `huggingface`, `together`, `fireworks`, `deepinfra`, `venice`, `chutes`, `arcee`, `kilocode`, `synthetic`, `aimlapi`
 - `litellm`, `lmstudio`, `vllm`, `sglang`, `inferrs`, `cloudflare-ai-gateway`, `vercel-ai-gateway`
 - `custom` (your own base URL and model)
 
