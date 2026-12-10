@@ -22,7 +22,7 @@
 
 rustPlatform.buildRustPackage (finalAttrs: {
   pname = "microclaw";
-  version = "1.8.6";
+  version = "1.8.7";
 
   __structuredAttrs = true;
 

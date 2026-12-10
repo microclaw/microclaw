@@ -4,6 +4,16 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## 1.8.7 - 2026-12-10
+
+A security patch for new `serde_json` advisories, with one contributed provider.
+
+### Security
+- **`serde_json` 1.0.157** (from 1.0.151) for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. The most serious one: parsing a JSON value from untrusted input could overflow the stack. MicroClaw parses JSON from outside (webhook channel messages, model responses, tool results). `serde` moves to 1.0.230 because 1.0.229 was yanked.
+
+### Added
+- **AI/ML API** as a provider preset (`llm_provider: aimlapi`, OpenAI-compatible, `AIMLAPI_API_KEY` detected by setup) and as a `web_search` backend (`web_search.backend: aimlapi` with `web_search.aimlapi_api_key`). Search requests go only to `tools.aimlapi.com`, and redirects to any other host are refused so the key is never sent elsewhere. Contributed in #587.
+
 ## 1.8.6 - 2026-12-05
 
 A patch for a turn that ended with "Error: run ended without a terminal result", found in a real Telegram chat on the day 1.8.5 came out.
