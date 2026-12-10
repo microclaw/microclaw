@@ -103,6 +103,7 @@ fn key_page(provider: &str) -> &'static str {
         "groq" => "https://console.groq.com/keys",
         "xai" => "https://console.x.ai",
         "mistral" => "https://console.mistral.ai/api-keys",
+        "aimlapi" => "https://aimlapi.com/app/keys",
         _ => "",
     }
 }

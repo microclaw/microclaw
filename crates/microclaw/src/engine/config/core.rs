@@ -543,7 +543,7 @@ pub struct Config {
     /// are screened like `web_fetch` URLs, cloud metadata hosts always.
     #[serde(default)]
     pub browser_allow_private_network: bool,
-    /// Pluggable web-search backend (duckduckgo | searxng | brave | tavily | keenable | specstream).
+    /// Pluggable web-search backend (duckduckgo | searxng | brave | tavily | keenable | specstream | aimlapi).
     /// Defaults to DuckDuckGo, preserving historical behavior.
     #[serde(default)]
     pub web_search: SearchProviderConfig,

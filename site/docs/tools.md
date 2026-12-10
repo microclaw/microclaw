@@ -303,7 +303,7 @@ Update structured memory content/category in place.
 
 ### web_search
 
-Search the web: DuckDuckGo by default, or SearXNG, Brave, Tavily, Keenable or SpecStream when configured.
+Search the web: DuckDuckGo by default, or SearXNG, Brave, Tavily, Keenable, SpecStream or AI/ML API when configured.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
