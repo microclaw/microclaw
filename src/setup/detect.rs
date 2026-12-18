@@ -35,6 +35,7 @@ const KEY_ENV: &[(&str, &[&str])] = &[
     ("qianfan", &["QIANFAN_API_KEY"]),
     ("venice", &["VENICE_API_KEY"]),
     ("aimlapi", &["AIMLAPI_API_KEY"]),
+    ("hopscotch", &["HOPSCOTCH_API_KEY"]),
 ];
 
 /// Providers shown first in the list, in this order.
@@ -347,6 +348,18 @@ mod tests {
         let found = ready_providers(&env, false);
         let ids: Vec<&str> = found.iter().map(|f| f.provider.as_str()).collect();
         assert_eq!(ids, vec!["openai", "aimlapi"]);
+    }
+
+    #[test]
+    fn hopscotch_key_is_detected() {
+        let env = |name: &str| match name {
+            "HOPSCOTCH_API_KEY" => Some("hop-test".to_string()),
+            _ => None,
+        };
+        let found = ready_providers(&env, false);
+        let ids: Vec<&str> = found.iter().map(|f| f.provider.as_str()).collect();
+        assert_eq!(ids, vec!["hopscotch"]);
+        assert_eq!(found[0].source, "HOPSCOTCH_API_KEY");
     }
 
     #[test]
