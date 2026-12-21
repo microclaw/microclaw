@@ -176,6 +176,17 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         ],
     },
     ProviderPreset {
+        id: "hopscotch",
+        label: "Hopscotch",
+        protocol: ProviderProtocol::OpenAiCompat,
+        default_base_url: "https://api.hopscotchlabs.ai/v1",
+        models: &[
+            "z-ai/glm-5.3",
+            "anthropic/claude-sonnet-5-5",
+            "moonshot-kimi/kimi-k3.1-pro",
+        ],
+    },
+    ProviderPreset {
         id: "huggingface",
         label: "Hugging Face",
         protocol: ProviderProtocol::OpenAiCompat,
