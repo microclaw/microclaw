@@ -46,6 +46,9 @@ pub enum SearchBackend {
     /// the `web/search` tool, Bearer key; the same key as the `aimlapi` LLM
     /// provider).
     Aimlapi,
+    /// SearchApi Google results (`GET /api/v1/search?engine=google`, Bearer
+    /// key).
+    Searchapi,
 }
 
 fn default_search_max_results() -> usize {
@@ -73,6 +76,8 @@ pub struct SearchProviderConfig {
     pub specstream_api_key: String,
     #[serde(default)]
     pub aimlapi_api_key: String,
+    #[serde(default)]
+    pub searchapi_api_key: String,
     #[serde(default = "default_search_max_results")]
     pub max_results: usize,
 }
@@ -87,6 +92,7 @@ impl Default for SearchProviderConfig {
             keenable_api_key: String::new(),
             specstream_api_key: String::new(),
             aimlapi_api_key: String::new(),
+            searchapi_api_key: String::new(),
             max_results: default_search_max_results(),
         }
     }
@@ -104,6 +110,7 @@ impl SearchProviderConfig {
         self.keenable_api_key = self.keenable_api_key.trim().to_string();
         self.specstream_api_key = self.specstream_api_key.trim().to_string();
         self.aimlapi_api_key = self.aimlapi_api_key.trim().to_string();
+        self.searchapi_api_key = self.searchapi_api_key.trim().to_string();
         if self.max_results == 0 {
             self.max_results = default_search_max_results();
         }
@@ -130,6 +137,9 @@ impl SearchProviderConfig {
             SearchBackend::Aimlapi if self.aimlapi_api_key.trim().is_empty() => {
                 SearchBackend::Duckduckgo
             }
+            SearchBackend::Searchapi if self.searchapi_api_key.trim().is_empty() => {
+                SearchBackend::Duckduckgo
+            }
             other => other,
         }
     }
@@ -139,10 +149,16 @@ impl SearchProviderConfig {
 pub fn format_search_hits(hits: &[SearchItem]) -> String {
     let mut output = String::new();
     for (i, item) in hits.iter().enumerate() {
+        let site = item
+            .source_site
+            .as_deref()
+            .map(|site| format!(" ({site})"))
+            .unwrap_or_default();
         output.push_str(&format!(
-            "{}. {}\n   {}\n   {}\n\n",
+            "{}. {}{}\n   {}\n   {}\n\n",
             i + 1,
             item.title,
+            site,
             item.url,
             item.snippet
         ));
@@ -169,6 +185,7 @@ pub async fn search_with_provider(
             specstream_hits(query, &config.specstream_api_key, t, max).await
         }
         SearchBackend::Aimlapi => aimlapi_hits(query, &config.aimlapi_api_key, t, max).await,
+        SearchBackend::Searchapi => searchapi_hits(query, &config.searchapi_api_key, t, max).await,
     }
 }
 
@@ -223,6 +240,7 @@ async fn searxng_hits(
             title: r.title,
             url: r.url,
             snippet: r.content,
+            source_site: None,
         })
         .collect())
 }
@@ -280,6 +298,7 @@ async fn brave_hits(
             title: r.title,
             url: r.url,
             snippet: r.description,
+            source_site: None,
         })
         .collect())
 }
@@ -337,6 +356,7 @@ async fn tavily_hits(
             title: r.title,
             url: r.url,
             snippet: r.content,
+            source_site: None,
         })
         .collect())
 }
@@ -415,6 +435,7 @@ async fn keenable_hits(
             } else {
                 r.snippet
             },
+            source_site: None,
         })
         .collect())
 }
@@ -476,6 +497,7 @@ async fn specstream_hits(
             title: r.title,
             url: r.url,
             snippet: r.snippet,
+            source_site: None,
         })
         .collect())
 }
@@ -582,6 +604,7 @@ fn aimlapi_parse_hits(parsed: AimlapiRunResponse, max: usize) -> Result<Vec<Sear
             title: r.title,
             url: r.url,
             snippet: r.snippet,
+            source_site: None,
         })
         .collect())
 }
@@ -602,6 +625,132 @@ async fn aimlapi_hits(
     }
     let parsed: AimlapiRunResponse = resp.json().await.map_err(|e| e.to_string())?;
     aimlapi_parse_hits(parsed, max)
+}
+
+#[derive(Deserialize)]
+struct SearchapiResponse {
+    #[serde(default)]
+    search_metadata: Option<SearchapiMetadata>,
+    #[serde(default)]
+    error: Option<serde_json::Value>,
+    #[serde(default)]
+    organic_results: Option<Vec<SearchapiResult>>,
+}
+
+#[derive(Deserialize)]
+struct SearchapiMetadata {
+    #[serde(default)]
+    status: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SearchapiResult {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    link: Option<String>,
+    #[serde(default)]
+    snippet: Option<String>,
+    #[serde(default)]
+    domain: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
+}
+
+impl SearchapiResult {
+    /// The publisher's host, or its name when the row has no `domain`. The name
+    /// can carry an author ("Medium · Jane"), which is not part of the site.
+    fn site(&self) -> Option<String> {
+        let name = self.source.as_deref().and_then(|s| s.split(" · ").next());
+        [self.domain.as_deref(), name]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|site| !site.is_empty())
+            .map(str::to_string)
+    }
+}
+
+/// The `error` text SearchApi sends when Google has nothing for the query.
+const SEARCHAPI_NO_RESULTS: &str = "Google didn't return any results.";
+
+/// Whether `url` is a Google redirect. Its host is not the publisher's, and
+/// fetching it usually returns a Google page instead of the publisher's.
+pub fn is_google_redirect(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|u| {
+        matches!(u.host_str(), Some("google.com" | "www.google.com"))
+            && matches!(u.path(), "/goto" | "/url")
+    })
+}
+
+fn searchapi_request(
+    client: &reqwest::Client,
+    query: &str,
+    api_key: &str,
+) -> Result<reqwest::RequestBuilder, String> {
+    let api_key = api_key.trim();
+    if !api_key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("searchapi_api_key has characters an HTTP header cannot carry".into());
+    }
+    let encoded = urlencoding::encode(query);
+    let url = format!("https://www.searchapi.io/api/v1/search?engine=google&q={encoded}");
+    Ok(client.get(&url).bearer_auth(api_key))
+}
+
+fn searchapi_parse_hits(parsed: SearchapiResponse, max: usize) -> Result<Vec<SearchItem>, String> {
+    match parsed.error {
+        Some(error) if error.as_str() == Some(SEARCHAPI_NO_RESULTS) => return Ok(Vec::new()),
+        Some(_) => return Err("SearchApi reported a failed search".into()),
+        None => {}
+    }
+    let status = parsed.search_metadata.and_then(|m| m.status);
+    if status.as_deref().is_some_and(|s| s != "Success") {
+        return Err("SearchApi did not complete the search".into());
+    }
+    let rows = match parsed.organic_results {
+        Some(rows) => rows,
+        // A finished search without organic results has no list at all.
+        None if status.is_some() => return Ok(Vec::new()),
+        None => return Err("unexpected SearchApi response".into()),
+    };
+    let had_rows = !rows.is_empty();
+    let hits: Vec<SearchItem> = rows
+        .into_iter()
+        .filter_map(|r| {
+            let site = r.site();
+            let url = r.link.filter(|link| !link.trim().is_empty())?;
+            let source_site = site.filter(|_| is_google_redirect(&url));
+            Some(SearchItem {
+                title: r.title.unwrap_or_default(),
+                url,
+                snippet: r.snippet.unwrap_or_default(),
+                source_site,
+            })
+        })
+        .take(max)
+        .collect();
+    if had_rows && hits.is_empty() {
+        return Err("SearchApi returned results without links".into());
+    }
+    Ok(hits)
+}
+
+async fn searchapi_hits(
+    query: &str,
+    api_key: &str,
+    timeout_secs: u64,
+    max: usize,
+) -> Result<Vec<SearchItem>, String> {
+    let client = http_client(timeout_secs);
+    let resp = searchapi_request(&client, query, api_key)?
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    let parsed: SearchapiResponse = resp.json().await.map_err(|e| e.to_string())?;
+    searchapi_parse_hits(parsed, max)
 }
 
 #[cfg(test)]
@@ -819,6 +968,110 @@ mod tests {
     }
 
     #[test]
+    fn searchapi_needs_a_key() {
+        let cfg = SearchProviderConfig {
+            backend: SearchBackend::Searchapi,
+            ..Default::default()
+        };
+        assert_eq!(cfg.effective_backend(), SearchBackend::Duckduckgo);
+
+        let mut cfg: SearchProviderConfig =
+            serde_json::from_str(r#"{"backend": "searchapi", "searchapi_api_key": " sa-test "}"#)
+                .unwrap();
+        cfg.normalize();
+        assert_eq!(cfg.searchapi_api_key, "sa-test");
+        assert_eq!(cfg.effective_backend(), SearchBackend::Searchapi);
+    }
+
+    #[test]
+    fn searchapi_request_sends_the_key_only_in_the_header() {
+        let client = reqwest::Client::new();
+        let req = searchapi_request(&client, "rust & async", " sa-test ")
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(req.method(), reqwest::Method::GET);
+        assert_eq!(
+            req.url().as_str(),
+            "https://www.searchapi.io/api/v1/search?engine=google&q=rust%20%26%20async"
+        );
+        assert_eq!(
+            req.headers().get("Authorization").unwrap(),
+            "Bearer sa-test"
+        );
+
+        for bad in ["sa\ntest", "sa-tést"] {
+            let err = searchapi_request(&client, "rust", bad).unwrap_err();
+            assert!(!err.contains(bad), "{err}");
+        }
+    }
+
+    fn searchapi_parse(body: &str, max: usize) -> Result<Vec<SearchItem>, String> {
+        searchapi_parse_hits(serde_json::from_str(body).unwrap(), max)
+    }
+
+    #[test]
+    fn searchapi_names_the_site_behind_a_redirect() {
+        let body = r#"{"search_metadata": {"status": "Success"}, "organic_results": [
+            {"title": "Rust", "link": "https://rust-lang.org/", "domain": "rust-lang.org",
+             "snippet": "Fast and reliable."},
+            {"title": "Tokio", "link": "https://www.google.com/goto?url=abc",
+             "domain": "tokio.rs", "snippet": "An async runtime."},
+            {"title": "No site", "link": "https://www.google.com/goto?url=def"},
+            {"title": "No link", "snippet": "dropped"},
+            {"title": "Fourth", "link": "https://d.example/", "source": "D"},
+            {"title": "Post", "link": "https://www.google.com/goto?url=ghi",
+             "domain": "", "source": "Medium · Jane"}
+        ]}"#;
+        let hits = searchapi_parse(body, 3).unwrap();
+        assert_eq!(hits.len(), 3);
+        assert_eq!(hits[0].source_site, None);
+        assert_eq!(hits[1].source_site.as_deref(), Some("tokio.rs"));
+        assert_eq!(hits[2].source_site, None);
+        assert_eq!(hits[2].snippet, "");
+        let all = searchapi_parse(body, 20).unwrap();
+        assert_eq!(all.len(), 5);
+        assert_eq!(all[3].source_site, None);
+        assert_eq!(all[4].source_site.as_deref(), Some("Medium"));
+
+        let out = format_search_hits(&hits);
+        assert!(out.contains("1. Rust\n   https://rust-lang.org/\n   Fast and reliable.\n"));
+        assert!(out.contains("2. Tokio (tokio.rs)\n   https://www.google.com/goto?url=abc\n"));
+        assert!(out.contains("3. No site\n"));
+    }
+
+    #[test]
+    fn searchapi_tells_no_results_from_failures() {
+        for empty in [
+            r#"{"error": "Google didn't return any results."}"#,
+            r#"{"search_metadata": {"status": "Success"}}"#,
+            r#"{"search_metadata": {"status": "Success"}, "organic_results": []}"#,
+            r#"{"organic_results": []}"#,
+        ] {
+            assert!(searchapi_parse(empty, 5).unwrap().is_empty(), "{empty}");
+        }
+        for failed in [
+            r#"{"error": "upstream detail", "organic_results": [{"link": "https://a.example"}]}"#,
+            r#"{"search_metadata": {"status": "Processing"}, "organic_results": []}"#,
+            r#"{"search_metadata": {}}"#,
+            r#"{}"#,
+            r#"{"search_metadata": {"status": "Success"}, "organic_results": [{"title": "x"}]}"#,
+        ] {
+            let err = searchapi_parse(failed, 5).unwrap_err();
+            assert!(!err.contains("upstream detail"), "{err}");
+        }
+    }
+
+    #[test]
+    fn google_redirects_are_matched_by_host_and_path() {
+        assert!(is_google_redirect("https://www.google.com/goto?url=abc"));
+        assert!(is_google_redirect("https://google.com/url?q=abc"));
+        assert!(!is_google_redirect("https://www.google.com/maps"));
+        assert!(!is_google_redirect("https://google.com.example/goto?url=a"));
+        assert!(!is_google_redirect("https://a.example/goto?u=google.com"));
+    }
+
+    #[test]
     fn normalize_trims_and_bounds() {
         let mut cfg = SearchProviderConfig {
             backend: SearchBackend::Searxng,
@@ -841,11 +1094,13 @@ mod tests {
                 title: "A".into(),
                 url: "https://a.example".into(),
                 snippet: "sa".into(),
+                source_site: None,
             },
             SearchItem {
                 title: "B".into(),
                 url: "https://b.example".into(),
                 snippet: "sb".into(),
+                source_site: None,
             },
         ];
         let out = format_search_hits(&hits);
