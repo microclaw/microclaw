@@ -16,7 +16,8 @@ use std::collections::BTreeSet;
 use super::{schema_object, Tool, ToolResult};
 use crate::engine::internal::tool_runtime::web_content_validation::WebContentValidationConfig;
 use crate::engine::internal::tool_runtime::web_fetch::WebFetchUrlValidationConfig;
-use crate::engine::internal::tool_runtime::web_search::SearchProviderConfig;
+use crate::engine::internal::tool_runtime::web_html::SearchItem;
+use crate::engine::internal::tool_runtime::web_search::{is_google_redirect, SearchProviderConfig};
 use crate::protocol::llm_types::ToolDefinition;
 
 const MAX_SUB_QUERIES: usize = 6;
@@ -138,7 +139,7 @@ impl Tool for DeepResearchTool {
                             let mut matched = BTreeSet::new();
                             matched.insert(display_idx);
                             sources.push(Source {
-                                domain: domain_of(&hit.url),
+                                domain: domain_of_hit(&hit),
                                 title: hit.title,
                                 url: hit.url,
                                 snippet: hit.snippet,
@@ -167,8 +168,9 @@ impl Tool for DeepResearchTool {
 
         // Fetch full text for the top sources (SSRF-guarded), concurrently.
         if fetch {
-            let fetch_n = DEFAULT_FETCH_TOP_N.min(sources.len());
-            let fetches = sources.iter().take(fetch_n).map(|s| {
+            let to_fetch = fetch_targets(&sources);
+            let fetches = to_fetch.iter().map(|&i| {
+                let s = &sources[i];
                 let url = s.url.clone();
                 let validation = self.validation;
                 let url_validation = self.url_validation.clone();
@@ -184,9 +186,9 @@ impl Tool for DeepResearchTool {
                 }
             });
             let fetched = join_all(fetches).await;
-            for (src, text) in sources.iter_mut().zip(fetched) {
+            for (i, text) in to_fetch.into_iter().zip(fetched) {
                 if let Some(text) = text {
-                    src.excerpt = Some(truncate_chars(text.trim(), EXCERPT_CHARS));
+                    sources[i].excerpt = Some(truncate_chars(text.trim(), EXCERPT_CHARS));
                 }
             }
         }
@@ -295,6 +297,25 @@ fn plural(n: usize) -> &'static str {
         ""
     } else {
         "s"
+    }
+}
+
+/// Indices of the top sources worth fetching. A search-engine redirect does not
+/// return the publisher's page, so it keeps its snippet and the next source is
+/// fetched instead.
+fn fetch_targets(sources: &[Source]) -> Vec<usize> {
+    (0..sources.len())
+        .filter(|&i| !is_google_redirect(&sources[i].url))
+        .take(DEFAULT_FETCH_TOP_N)
+        .collect()
+}
+
+/// The publisher's domain, also when the URL is a redirect that hides it.
+fn domain_of_hit(hit: &SearchItem) -> String {
+    match &hit.source_site {
+        Some(site) => domain_of(site),
+        None if is_google_redirect(&hit.url) => "unknown site".to_string(),
+        None => domain_of(&hit.url),
     }
 }
 
@@ -411,6 +432,39 @@ mod tests {
         assert!(digest.contains("Coverage gap"));
         assert!(digest.contains("excerpt: full text a"));
         assert!(digest.contains("snippet: snip b"));
+    }
+
+    #[test]
+    fn redirects_show_the_publisher_and_are_not_fetched() {
+        let hit = |url: &str, site: Option<&str>| SearchItem {
+            title: "T".into(),
+            url: url.into(),
+            snippet: "s".into(),
+            source_site: site.map(Into::into),
+        };
+        let redirect = "https://www.google.com/goto?url=abc";
+        assert_eq!(
+            domain_of_hit(&hit(redirect, Some("www.tokio.rs"))),
+            "tokio.rs"
+        );
+        assert_eq!(domain_of_hit(&hit(redirect, None)), "unknown site");
+        assert_eq!(
+            domain_of_hit(&hit("https://a.example/x", None)),
+            "a.example"
+        );
+
+        let sources: Vec<Source> = [redirect, "a", redirect, "b", "c", "d", "e"]
+            .iter()
+            .map(|url| Source {
+                title: "T".into(),
+                url: url.to_string(),
+                domain: String::new(),
+                snippet: String::new(),
+                matched: BTreeSet::new(),
+                excerpt: None,
+            })
+            .collect();
+        assert_eq!(fetch_targets(&sources), vec![1, 3, 4, 5]);
     }
 
     #[test]

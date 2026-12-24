@@ -6,6 +6,8 @@ pub struct SearchItem {
     pub title: String,
     pub url: String,
     pub snippet: String,
+    /// Publisher host or name, set when `url` is a search-engine redirect that hides it.
+    pub source_site: Option<String>,
 }
 
 fn strip_block(mut html: String, tag: &str) -> String {
@@ -192,6 +194,7 @@ pub fn extract_ddg_results(html: &str, max_results: usize) -> Vec<SearchItem> {
                 title,
                 url: href,
                 snippet,
+                source_site: None,
             });
         }
 
