@@ -104,6 +104,7 @@ fn key_page(provider: &str) -> &'static str {
         "xai" => "https://console.x.ai",
         "mistral" => "https://console.mistral.ai/api-keys",
         "aimlapi" => "https://aimlapi.com/app/keys",
+        "martllm" => "https://martllm.com/signup?ref=agent:microclaw&next=/dashboard/keys",
         _ => "",
     }
 }

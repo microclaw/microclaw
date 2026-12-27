@@ -215,6 +215,18 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         models: &["custom-model"],
     },
     ProviderPreset {
+        id: "martllm",
+        label: "MartLLM",
+        protocol: ProviderProtocol::OpenAiCompat,
+        default_base_url: "https://api.martllm.com/v1",
+        models: &[
+            "deepseek/deepseek-v4-pro",
+            "moonshotai/kimi-k3",
+            "z-ai/glm-5.2",
+            "google/gemini-3.5-flash",
+        ],
+    },
+    ProviderPreset {
         id: "minimax",
         label: "MiniMax",
         protocol: ProviderProtocol::OpenAiCompat,
