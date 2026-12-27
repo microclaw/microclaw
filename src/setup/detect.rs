@@ -35,6 +35,7 @@ const KEY_ENV: &[(&str, &[&str])] = &[
     ("qianfan", &["QIANFAN_API_KEY"]),
     ("venice", &["VENICE_API_KEY"]),
     ("aimlapi", &["AIMLAPI_API_KEY"]),
+    ("martllm", &["MARTLLM_API_KEY"]),
 ];
 
 /// Providers shown first in the list, in this order.
@@ -347,6 +348,28 @@ mod tests {
         let found = ready_providers(&env, false);
         let ids: Vec<&str> = found.iter().map(|f| f.provider.as_str()).collect();
         assert_eq!(ids, vec!["openai", "aimlapi"]);
+    }
+
+    #[test]
+    fn martllm_key_is_detected_after_other_providers() {
+        let env = |name: &str| match name {
+            "MARTLLM_API_KEY" => Some("sk-martllm-test".to_string()),
+            _ => None,
+        };
+        let found = ready_providers(&env, false);
+        let ids: Vec<&str> = found.iter().map(|f| f.provider.as_str()).collect();
+        assert_eq!(ids, vec!["martllm"]);
+        assert_eq!(found[0].source, "MARTLLM_API_KEY");
+
+        // A key for another provider keeps its place in front.
+        let env = |name: &str| match name {
+            "MARTLLM_API_KEY" => Some("sk-martllm-test".to_string()),
+            "DEEPSEEK_API_KEY" => Some("sk-deep".to_string()),
+            _ => None,
+        };
+        let found = ready_providers(&env, false);
+        let ids: Vec<&str> = found.iter().map(|f| f.provider.as_str()).collect();
+        assert_eq!(ids, vec!["deepseek", "martllm"]);
     }
 
     #[test]
