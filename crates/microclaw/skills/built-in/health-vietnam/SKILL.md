@@ -18,7 +18,7 @@ curl -s -X POST "https://healthvietnam.com/mcp"   -H "Content-Type: application/
 ## Run a deterministic clinical calculator
 
 ```bash
-curl -s -X POST "https://healthvietnam.com/mcp"   -H "Content-Type: application/json"   -H "Accept: application/json, text/event-stream"   -H "User-Agent: microclaw-skill/1.0 (+https://healthvietnam.com/mcp)"   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"calculate_health_metric","arguments":{"tool":"hba1c","hba1c":6.5,"lang":"en"}}}'
+curl -s -X POST "https://healthvietnam.com/mcp"   -H "Content-Type: application/json"   -H "Accept: application/json, text/event-stream"   -H "User-Agent: microclaw-skill/1.0 (+https://healthvietnam.com/mcp)"   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"calculate_health_metric","arguments":{"tool":"hba1c","inputs":{"a1cPct":6.5},"lang":"en"}}}'
 ```
 
 ## Guidance
