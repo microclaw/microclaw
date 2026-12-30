@@ -1162,6 +1162,7 @@ pub async fn handle_chat_command(
                 state.llm_provider_overrides.clone(),
                 state.llm_model_overrides.clone(),
                 caller_channel,
+                chat_id,
             )
             .await,
         );
@@ -1189,6 +1190,7 @@ pub async fn handle_chat_command(
                 state.llm_provider_overrides.clone(),
                 state.llm_model_overrides.clone(),
                 caller_channel,
+                chat_id,
                 trimmed,
             )
             .await,
@@ -1232,6 +1234,7 @@ pub async fn build_status_response(
         &llm_provider_overrides,
         &llm_model_overrides,
         caller_channel,
+        chat_id,
     )
     .await;
     let provider = profile.alias.clone();
@@ -1410,6 +1413,7 @@ async fn build_model_response_with_persistence(
         &llm_provider_overrides,
         &llm_model_overrides,
         &caller_channel,
+        chat_id,
     )
     .await;
     let provider = profile.alias.clone();
@@ -1527,12 +1531,14 @@ pub async fn build_providers_response(
     llm_provider_overrides: Arc<tokio::sync::RwLock<std::collections::HashMap<String, String>>>,
     llm_model_overrides: Arc<tokio::sync::RwLock<std::collections::HashMap<String, String>>>,
     caller_channel: &str,
+    chat_id: i64,
 ) -> String {
     let (active_profile, active_model) = resolve_effective_provider_and_model(
         config,
         &llm_provider_overrides,
         &llm_model_overrides,
         caller_channel,
+        chat_id,
     )
     .await;
     let mut lines = vec!["Configured providers:".to_string()];
@@ -1629,6 +1635,7 @@ async fn build_provider_response_with_persistence(
             &llm_provider_overrides,
             &llm_model_overrides,
             caller_channel,
+            chat_id,
         )
         .await;
         return format!(
@@ -1704,6 +1711,7 @@ pub async fn build_models_response(
     llm_provider_overrides: Arc<tokio::sync::RwLock<std::collections::HashMap<String, String>>>,
     llm_model_overrides: Arc<tokio::sync::RwLock<std::collections::HashMap<String, String>>>,
     caller_channel: &str,
+    chat_id: i64,
     command_text: &str,
 ) -> String {
     let requested = command_text
@@ -1718,6 +1726,7 @@ pub async fn build_models_response(
             &llm_provider_overrides,
             &llm_model_overrides,
             caller_channel,
+            chat_id,
         )
         .await
         .0
@@ -1729,6 +1738,7 @@ pub async fn build_models_response(
                 &llm_provider_overrides,
                 &llm_model_overrides,
                 caller_channel,
+                chat_id,
             )
             .await
             .0
@@ -1956,11 +1966,18 @@ async fn resolve_effective_provider_and_model(
     llm_provider_overrides: &Arc<tokio::sync::RwLock<std::collections::HashMap<String, String>>>,
     llm_model_overrides: &Arc<tokio::sync::RwLock<std::collections::HashMap<String, String>>>,
     caller_channel: &str,
+    chat_id: i64,
 ) -> (ResolvedLlmProviderProfile, String) {
+    // Mirror `agent_engine::resolve_effective_provider_and_model`: a per-chat
+    // override (`/provider here`, `/model here`) wins over the channel-wide
+    // one, so the commands that report the active provider/model show the
+    // same thing the agent loop actually uses.
+    let chat_key = chat_scoped_override_key(caller_channel, chat_id);
     let provider_alias = {
         let provider_overrides = llm_provider_overrides.read().await;
         provider_overrides
-            .get(caller_channel)
+            .get(&chat_key)
+            .or_else(|| provider_overrides.get(caller_channel))
             .cloned()
             .unwrap_or_else(|| config.llm_provider.clone())
     };
@@ -1970,7 +1987,10 @@ async fn resolve_effective_provider_and_model(
         .expect("default provider should resolve");
     let raw_model_override = {
         let model_overrides = llm_model_overrides.read().await;
-        model_overrides.get(caller_channel).cloned()
+        model_overrides
+            .get(&chat_key)
+            .or_else(|| model_overrides.get(caller_channel))
+            .cloned()
     };
     if raw_model_override
         .as_deref()
@@ -2015,10 +2035,10 @@ pub async fn maybe_handle_plugin_command(
 mod tests {
     use super::{
         build_model_response_with_persistence, build_models_response,
-        build_provider_response_with_persistence, is_placeholder_model_list,
-        normalized_slash_command, parse_anthropic_models_json_ids, parse_models_command_args,
-        parse_openai_models_json_ids, resolve_effective_provider_and_model,
-        resolve_openai_models_url,
+        build_provider_response_with_persistence, build_providers_response,
+        is_placeholder_model_list, normalized_slash_command, parse_anthropic_models_json_ids,
+        parse_models_command_args, parse_openai_models_json_ids,
+        resolve_effective_provider_and_model, resolve_openai_models_url,
     };
     use crate::engine::config::{Config, LlmProviderProfile, ResolvedLlmProviderProfile};
     use chrono::Utc;
@@ -2241,9 +2261,14 @@ mod tests {
         map.insert("telegram".to_string(), "*".to_string());
         let overrides = Arc::new(RwLock::new(map));
 
-        let (profile, model) =
-            resolve_effective_provider_and_model(&cfg, &provider_overrides, &overrides, "telegram")
-                .await;
+        let (profile, model) = resolve_effective_provider_and_model(
+            &cfg,
+            &provider_overrides,
+            &overrides,
+            "telegram",
+            1,
+        )
+        .await;
         assert_eq!(profile.alias, "openai");
         assert_eq!(model, "gpt-5.2");
     }
@@ -2518,6 +2543,7 @@ channels:
             provider_overrides,
             model_overrides,
             "telegram",
+            1,
             "/models anthropic",
         )
         .await;
@@ -2547,6 +2573,99 @@ channels:
         assert_eq!(
             normalized_slash_command("/status").as_deref(),
             Some("/status")
+        );
+    }
+
+    /// Regression: after `/provider here <alias>` the read-only commands
+    /// (`/models`, `/model`, `/provider`, `/providers`) reported the
+    /// channel-wide provider instead of the per-chat one the agent loop uses.
+    #[tokio::test]
+    async fn reporting_commands_honor_per_chat_provider_override() {
+        let cfg = test_config(); // default provider: openai / gpt-5.2
+        let provider_overrides = Arc::new(RwLock::new(HashMap::new()));
+        let model_overrides = Arc::new(RwLock::new(HashMap::new()));
+
+        let switched = build_provider_response_with_persistence(
+            &cfg,
+            provider_overrides.clone(),
+            model_overrides.clone(),
+            "telegram",
+            42,
+            "/provider here anthropic",
+            false,
+        )
+        .await;
+        assert!(switched.contains("anthropic"), "unexpected: {switched}");
+
+        let models = build_models_response(
+            &cfg,
+            provider_overrides.clone(),
+            model_overrides.clone(),
+            "telegram",
+            42,
+            "/models",
+        )
+        .await;
+        assert!(
+            models.contains("provider 'anthropic'") && models.contains("claude-opus-4-6-20260205"),
+            "/models ignored the per-chat provider: {models}"
+        );
+
+        let model = build_model_response(
+            &cfg,
+            provider_overrides.clone(),
+            model_overrides.clone(),
+            "telegram",
+            42,
+            "/model",
+        )
+        .await;
+        assert!(
+            model.contains("anthropic / claude-sonnet-4-5-20250929"),
+            "/model ignored the per-chat provider: {model}"
+        );
+
+        let provider = build_provider_response_with_persistence(
+            &cfg,
+            provider_overrides.clone(),
+            model_overrides.clone(),
+            "telegram",
+            42,
+            "/provider",
+            false,
+        )
+        .await;
+        assert!(
+            provider.contains("anthropic / claude-sonnet-4-5-20250929"),
+            "/provider ignored the per-chat provider: {provider}"
+        );
+
+        let providers = build_providers_response(
+            &cfg,
+            provider_overrides.clone(),
+            model_overrides.clone(),
+            "telegram",
+            42,
+        )
+        .await;
+        assert!(
+            providers.contains("anthropic (active)"),
+            "/providers ignored the per-chat provider: {providers}"
+        );
+
+        // Another chat on the same channel keeps the channel-wide default.
+        let other = build_models_response(
+            &cfg,
+            provider_overrides,
+            model_overrides,
+            "telegram",
+            43,
+            "/models",
+        )
+        .await;
+        assert!(
+            other.contains("provider 'openai'"),
+            "override leaked into another chat: {other}"
         );
     }
 
@@ -2644,9 +2763,15 @@ channels:
         );
         let provider_overrides = Arc::new(RwLock::new(HashMap::new()));
         let model_overrides = Arc::new(RwLock::new(HashMap::new()));
-        let text =
-            build_models_response(&cfg, provider_overrides, model_overrides, "web", "/models")
-                .await;
+        let text = build_models_response(
+            &cfg,
+            provider_overrides,
+            model_overrides,
+            "web",
+            1,
+            "/models",
+        )
+        .await;
         let path = path_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         server.join().unwrap();
         assert_eq!(path, "/v1/models");
