@@ -6,6 +6,9 @@ pub struct CommandSpec {
     /// Landlock rules applied to the child before `exec` (local sandbox
     /// fallback on Linux without bubblewrap).
     pub landlock: Option<std::sync::Arc<crate::engine::internal::tool_runtime::landlock::Ruleset>>,
+    /// The command `wxc-exec` runs in place of `args` (MXC sandbox on
+    /// Windows); see [`CommandSpec::prepare`].
+    pub mxc: Option<std::sync::Arc<crate::engine::internal::tool_runtime::mxc::Launch>>,
     /// Set when the command runs under the local OS sandbox: credential-like
     /// variables are withheld from the child (see [`EnvFilter`]).
     pub env_filter: Option<std::sync::Arc<EnvFilter>>,
@@ -18,6 +21,15 @@ impl CommandSpec {
         self.env_filter
             .as_ref()
             .is_none_or(|filter| !filter.withholds(name))
+    }
+
+    /// Last step before `cmd` (from [`build_command`]) is spawned, once its
+    /// environment is complete. An error means the command must not run.
+    pub fn prepare(&self, cmd: &mut tokio::process::Command) -> Result<(), String> {
+        match &self.mxc {
+            Some(launch) => launch.prepare(cmd),
+            None => Ok(()),
+        }
     }
 }
 
@@ -93,6 +105,7 @@ pub fn shell_command(command: &str) -> CommandSpec {
                 command.to_string(),
             ],
             landlock: None,
+            mxc: None,
             env_filter: None,
         }
     } else {
@@ -100,6 +113,7 @@ pub fn shell_command(command: &str) -> CommandSpec {
             program: unix_shell().to_string(),
             args: vec!["-c".to_string(), command.to_string()],
             landlock: None,
+            mxc: None,
             env_filter: None,
         }
     }

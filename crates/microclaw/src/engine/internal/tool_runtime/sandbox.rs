@@ -89,6 +89,10 @@ pub enum SandboxBackend {
     /// The operating system's own sandbox: bubblewrap on Linux, Seatbelt on
     /// macOS (see [`crate::engine::internal::tool_runtime::local_sandbox`]).
     Local,
+    /// Microsoft MXC on Windows (see
+    /// [`crate::engine::internal::tool_runtime::mxc`]). Never chosen by
+    /// `auto`, and never falls back to the host.
+    Mxc,
 }
 
 /// Container security profile controlling Linux capabilities and privilege escalation.
@@ -219,18 +223,26 @@ pub struct LocalSandbox {
 impl LocalSandbox {
     /// `None` when this machine has no working OS sandbox.
     pub fn detect(config: &SandboxConfig, working_dir: &Path) -> Option<Self> {
-        use crate::engine::internal::tool_runtime::local_sandbox::{detect, LocalPolicy};
-        let kind = detect()?;
+        let kind = crate::engine::internal::tool_runtime::local_sandbox::detect()?;
+        Some(Self::new(kind, config, working_dir))
+    }
+
+    fn new(
+        kind: crate::engine::internal::tool_runtime::local_sandbox::LocalSandboxKind,
+        config: &SandboxConfig,
+        working_dir: &Path,
+    ) -> Self {
+        use crate::engine::internal::tool_runtime::local_sandbox::LocalPolicy;
         let extra: Vec<PathBuf> = config
             .writable_roots
             .iter()
             .map(|p| PathBuf::from(shellexpand::tilde(p).into_owned()))
             .collect();
-        Some(Self {
+        Self {
             kind,
             policy: LocalPolicy::for_workspace(working_dir, &extra, !config.no_network)
                 .with_env_allowlist(&config.credential_env_allowlist),
-        })
+        }
     }
 
     /// The OS mechanism in use.
@@ -349,7 +361,7 @@ fn pick_runtime(
         SandboxBackend::Auto => docker_available.then_some(ContainerRuntime::Docker),
         SandboxBackend::Docker => docker_available.then_some(ContainerRuntime::Docker),
         SandboxBackend::Podman => podman_available.then_some(ContainerRuntime::Podman),
-        SandboxBackend::Local => None,
+        SandboxBackend::Local | SandboxBackend::Mxc => None,
     }
 }
 
@@ -366,6 +378,7 @@ pub fn runtime_available_for_backend(backend: SandboxBackend) -> bool {
         SandboxBackend::Local => {
             crate::engine::internal::tool_runtime::local_sandbox::detect().is_some()
         }
+        SandboxBackend::Mxc => crate::engine::internal::tool_runtime::mxc::status().is_ok(),
         SandboxBackend::Auto => {
             resolve_runtime(backend).is_some()
                 || crate::engine::internal::tool_runtime::local_sandbox::detect().is_some()
@@ -395,10 +408,16 @@ fn missing_sandbox_description(backend: SandboxBackend) -> String {
         SandboxBackend::Podman => {
             "sandbox.backend is `podman` but Podman is not available (`podman info` failed)".into()
         }
+        SandboxBackend::Mxc => format!(
+            "sandbox.backend is `mxc` but {}",
+            crate::engine::internal::tool_runtime::mxc::status()
+                .err()
+                .unwrap_or("MXC is not available")
+        ),
     }
 }
 
-/// Startup check for the Server: on Windows there is no OS sandbox, so
+/// Startup check for the Server: Windows has no OS sandbox by default, so
 /// `sandbox.mode: all` without a working container runtime is refused
 /// instead of running shell commands unconfined.
 pub fn startup_check(config: &SandboxConfig) -> Result<(), String> {
@@ -414,16 +433,19 @@ pub fn startup_check(config: &SandboxConfig) -> Result<(), String> {
 fn windows_refusal(backend: SandboxBackend) -> String {
     format!(
         "sandbox.mode is `all` but shell commands cannot be sandboxed on this Windows machine: {}. \
-         Windows has no OS-level shell sandbox in MicroClaw. Use the Docker backend \
+         MicroClaw uses no OS-level shell sandbox on Windows by default. Use the Docker backend \
          (`sandbox.backend: docker` with Docker Desktop running), run MicroClaw inside WSL2 \
-         (where `sandbox.backend: local` uses bubblewrap), or set `sandbox.mode: off` and keep \
+         (where `sandbox.backend: local` uses bubblewrap), opt in to MXC \
+         (`sandbox.backend: mxc`; a separate install that sends required telemetry to Microsoft, \
+         see {}), or set `sandbox.mode: off` and keep \
          approval mode on (`high_risk_tool_user_confirmation_required: true`). \
          `microclaw doctor sandbox` shows what is available.",
         if backend == SandboxBackend::Local {
             "`sandbox.backend: local` is not available on Windows".to_string()
         } else {
             missing_sandbox_description(backend)
-        }
+        },
+        crate::engine::internal::tool_runtime::mxc::DOCS_URL
     )
 }
 
@@ -606,7 +628,7 @@ pub struct SandboxRouter {
 impl SandboxRouter {
     pub fn new(config: SandboxConfig, working_dir: &Path, extra_mounts: Vec<ExtraMount>) -> Self {
         let container = match (config.mode, config.backend) {
-            (_, SandboxBackend::Local) => None,
+            (_, SandboxBackend::Local | SandboxBackend::Mxc) => None,
             // `mode: auto` with `backend: auto` uses the OS sandbox only: no
             // image pulls, the same files as the host.
             (SandboxMode::Auto, SandboxBackend::Auto) => None,
@@ -627,15 +649,32 @@ impl SandboxRouter {
                 warned_missing_runtime: AtomicBool::new(false),
             }
         } else {
+            use crate::engine::internal::tool_runtime::local_sandbox::LocalSandboxKind;
             // `local`, or `auto` without a container runtime: the OS sandbox.
+            // `mxc` stays selected when it cannot run, so that every path
+            // refuses the command instead of using the host.
             let local = if config.mode == SandboxMode::Off
-                || !matches!(config.backend, SandboxBackend::Local | SandboxBackend::Auto)
-            {
+                || !matches!(
+                    config.backend,
+                    SandboxBackend::Local | SandboxBackend::Auto | SandboxBackend::Mxc
+                ) {
                 None
+            } else if config.backend == SandboxBackend::Mxc {
+                let mxc = LocalSandbox::new(LocalSandboxKind::Mxc, &config, working_dir);
+                Some(Arc::new(mxc))
             } else {
                 LocalSandbox::detect(&config, working_dir).map(Arc::new)
             };
             match (&local, config.mode) {
+                (Some(_), _) if config.backend == SandboxBackend::Mxc => {
+                    match crate::engine::internal::tool_runtime::mxc::status() {
+                        Ok(_) => tracing::info!("sandbox.backend mxc: shell commands run in MXC"),
+                        Err(_) => tracing::error!(
+                            "{}; shell commands will be refused",
+                            missing_sandbox_description(config.backend)
+                        ),
+                    }
+                }
                 (Some(local), SandboxMode::Auto) => tracing::info!(
                     backend = local.kind().name(),
                     "sandbox.mode auto: shell commands run in the local OS sandbox"
@@ -644,7 +683,8 @@ impl SandboxRouter {
                     "sandbox.mode auto: this machine has no OS sandbox ({}); shell commands \
                      run on the host",
                     if cfg!(windows) {
-                        "Windows has none in MicroClaw yet; use WSL2 or the Docker backend"
+                        "Windows has none by default; use WSL2, the Docker backend, or opt in to \
+                         `sandbox.backend: mxc`"
                     } else {
                         "install bubblewrap, or use a kernel with Landlock"
                     }
@@ -835,6 +875,7 @@ async fn exec_host_spec(
     for (k, v) in &opts.envs {
         cmd.env(k, v);
     }
+    spec.prepare(&mut cmd).map_err(anyhow::Error::msg)?;
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
     cmd.stdin(std::process::Stdio::null());
@@ -1143,6 +1184,10 @@ mod tests {
         assert!(refusal.contains("not available on Windows"), "{refusal}");
         assert!(
             refusal.contains("WSL2") && refusal.contains("Docker"),
+            "{refusal}"
+        );
+        assert!(
+            refusal.contains("`sandbox.backend: mxc`") && refusal.contains("telemetry"),
             "{refusal}"
         );
     }

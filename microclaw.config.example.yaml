@@ -472,13 +472,13 @@ web_session_idle_ttl_seconds: 300
 # neither is available instead of running them on the host.
 #
 # Lighter alternative without containers: the OS sandbox (bubblewrap, else
-# Landlock, on Linux; Seatbelt on macOS; not available on Windows, use Docker
-# or WSL2). Commands keep the host toolchain but write only the working
-# directory, the temp directory and common tool caches; cannot read ~/.ssh,
-# ~/.aws, ~/.config/gh, ~/.npmrc, ~/.microclaw (except the working directory
-# inside it) and similar credential paths; and do not inherit credential-like
-# environment variables (*_API_KEY, *TOKEN*, *SECRET*, MICROCLAW_*, ...)
-# unless listed in credential_env_allowlist.
+# Landlock, on Linux; Seatbelt on macOS; not available on Windows, use Docker,
+# WSL2 or the separate MXC opt-in below). Commands keep the host toolchain but
+# write only the working directory, the temp directory and common tool caches;
+# cannot read ~/.ssh, ~/.aws, ~/.config/gh, ~/.npmrc, ~/.microclaw (except the
+# working directory inside it) and similar credential paths; and do not
+# inherit credential-like environment variables (*_API_KEY, *TOKEN*, *SECRET*,
+# MICROCLAW_*, ...) unless listed in credential_env_allowlist.
 # sandbox:
 #   mode: "all"
 #   backend: "local"
@@ -486,6 +486,15 @@ web_session_idle_ttl_seconds: 300
 #   require_runtime: true          # false = run on the host (with a notice) when no sandbox works
 #   writable_roots: []             # extra writable directories, e.g. ["~/.m2"]
 #   credential_env_allowlist: []
+#
+# Windows: the same rules with Microsoft MXC, which you install yourself. It
+# needs a recent Windows 11 and official builds send required telemetry to
+# Microsoft, so "auto" never picks it. Commands are refused when it cannot
+# run. See https://microclaw.org/docs/configuration#mxc-on-windows-backend-mxc
+# sandbox:
+#   mode: "all"
+#   backend: "mxc"
+#   no_network: true
 
 # Concurrent sub-agents (the "specialist team" that runs tasks in the background).
 # All fields are optional and shown with their defaults.

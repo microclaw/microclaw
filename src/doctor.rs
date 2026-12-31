@@ -1670,6 +1670,7 @@ enum ActiveSandbox {
     Seatbelt,
     Bubblewrap,
     Landlock,
+    Mxc,
     Docker,
     Podman,
     None,
@@ -1681,6 +1682,7 @@ impl ActiveSandbox {
             Self::Seatbelt => "Seatbelt",
             Self::Bubblewrap => "bubblewrap",
             Self::Landlock => "Landlock",
+            Self::Mxc => "MXC",
             Self::Docker => "Docker",
             Self::Podman => "Podman",
             Self::None => "none",
@@ -1697,13 +1699,15 @@ struct SandboxFacts<'a> {
     mode_auto: bool,
     backend: SandboxBackend,
     local: Option<microclaw::engine::tool_runtime::local_sandbox::LocalSandboxKind>,
+    /// Why MXC cannot run, when `backend: mxc` is configured and it cannot.
+    mxc_error: Option<&'a str>,
     docker_cli: bool,
     podman_cli: bool,
     approvals_on: bool,
 }
 
 /// State plainly which shell sandbox is active (Seatbelt / bubblewrap /
-/// Landlock / Docker / Podman / none), and what to do when it is none.
+/// Landlock / MXC / Docker / Podman / none), and what to do when it is none.
 fn describe_active_shell_sandbox(
     facts: &SandboxFacts<'_>,
 ) -> (ActiveSandbox, CheckStatus, String, Option<String>) {
@@ -1713,6 +1717,7 @@ fn describe_active_shell_sandbox(
         LocalSandboxKind::Seatbelt => ActiveSandbox::Seatbelt,
         LocalSandboxKind::Bubblewrap => ActiveSandbox::Bubblewrap,
         LocalSandboxKind::Landlock => ActiveSandbox::Landlock,
+        LocalSandboxKind::Mxc => ActiveSandbox::Mxc,
     };
     let container = match facts.backend {
         SandboxBackend::Podman if facts.podman_cli => Some(ActiveSandbox::Podman),
@@ -1726,8 +1731,9 @@ fn describe_active_shell_sandbox(
     } else {
         "approval mode is OFF (high_risk_tool_user_confirmation_required: false)"
     };
-    let windows_note = "Windows has no OS-level shell sandbox in MicroClaw (no Seatbelt, bubblewrap or Landlock equivalent yet).";
-    let windows_alternatives = "Alternatives on Windows: the Docker backend (`sandbox.mode: all`, `sandbox.backend: docker`, with Docker Desktop running) and approval mode (`high_risk_tool_user_confirmation_required: true`, the default).";
+    let windows_note =
+        "Windows has no OS-level shell sandbox in MicroClaw by default (MXC is a separate opt-in).";
+    let windows_alternatives = "Alternatives on Windows: the Docker backend (`sandbox.mode: all`, `sandbox.backend: docker`, with Docker Desktop running), MXC (`sandbox.mode: all`, `sandbox.backend: mxc`; a separate install that needs a recent Windows 11 and sends required telemetry to Microsoft, see the Sandbox section of the configuration docs) and approval mode (`high_risk_tool_user_confirmation_required: true`, the default).";
 
     let local_active = || {
         if windows {
@@ -1736,6 +1742,22 @@ fn describe_active_shell_sandbox(
             facts.local.map(local_kind).unwrap_or(ActiveSandbox::None)
         }
     };
+    if facts.backend == SandboxBackend::Mxc && (facts.mode_all || facts.mode_auto) {
+        return match facts.mxc_error {
+            None => (
+                ActiveSandbox::Mxc,
+                CheckStatus::Pass,
+                "active: MXC (OS sandbox: read-only drives, writable workspace, credential directories hidden)".to_string(),
+                None,
+            ),
+            Some(reason) => (
+                ActiveSandbox::None,
+                CheckStatus::Fail,
+                format!("active: none — shell commands are refused: sandbox.backend is `mxc` but {reason}. {approvals}."),
+                Some(format!("Fix MXC (see {}), or choose another `sandbox.backend`.", microclaw::engine::tool_runtime::mxc::DOCS_URL)),
+            ),
+        };
+    }
     let active = if facts.mode_auto {
         match facts.backend {
             SandboxBackend::Auto | SandboxBackend::Local => local_active(),
@@ -1871,6 +1893,9 @@ fn check_active_shell_sandbox(report: &mut DoctorReport) {
         mode_auto,
         backend,
         local: microclaw::engine::tool_runtime::local_sandbox::detect(),
+        mxc_error: (backend == SandboxBackend::Mxc)
+            .then(|| microclaw::engine::tool_runtime::mxc::status().err())
+            .flatten(),
         docker_cli: command_exists("docker"),
         podman_cli: command_exists("podman"),
         approvals_on,
@@ -1946,6 +1971,24 @@ fn check_docker_runtime(report: &mut DoctorReport) {
         SandboxBackend::Auto => &["docker"],
         SandboxBackend::Docker => &["docker"],
         SandboxBackend::Podman => &["podman"],
+        SandboxBackend::Mxc => {
+            let status = microclaw::engine::tool_runtime::mxc::status();
+            report.push(
+                "sandbox.mxc",
+                "MXC",
+                if status.is_ok() {
+                    CheckStatus::Pass
+                } else {
+                    CheckStatus::Fail
+                },
+                match status {
+                    Ok(exe) => format!("available: {}", exe.display()),
+                    Err(reason) => reason.to_string(),
+                },
+                None,
+            );
+            return;
+        }
         SandboxBackend::Local => {
             let detected = microclaw::engine::tool_runtime::local_sandbox::detect();
             report.push(
@@ -2059,12 +2102,12 @@ fn check_sandbox_image(report: &mut DoctorReport) {
         return;
     }
     let backend = config.sandbox.backend;
-    if backend == SandboxBackend::Local
+    if matches!(backend, SandboxBackend::Local | SandboxBackend::Mxc)
         || (backend == SandboxBackend::Auto
             && selected_runtime_cli(backend).is_none()
             && microclaw::engine::tool_runtime::local_sandbox::detect().is_some())
     {
-        // The local OS sandbox uses no image.
+        // The OS sandboxes use no image.
         return;
     }
     let Some(cli) = selected_runtime_cli(backend) else {
@@ -2438,6 +2481,7 @@ mod tests {
             mode_auto: false,
             backend,
             local: None,
+            mxc_error: None,
             docker_cli: false,
             podman_cli: false,
             approvals_on: true,
@@ -2573,6 +2617,27 @@ mod tests {
             detail.contains("Windows has no OS-level shell sandbox"),
             "{detail}"
         );
+    }
+
+    #[test]
+    fn test_mxc_is_active_or_refuses_commands() {
+        for mode_auto in [false, true] {
+            let mut mxc = facts("windows", !mode_auto, SandboxBackend::Mxc);
+            mxc.mode_auto = mode_auto;
+            let (active, status, _, _) = describe_active_shell_sandbox(&mxc);
+            assert_eq!((active, status), (ActiveSandbox::Mxc, CheckStatus::Pass));
+            mxc.mxc_error = Some("wxc-exec.exe was not found");
+            let (active, status, detail, _) = describe_active_shell_sandbox(&mxc);
+            assert_eq!((active, status), (ActiveSandbox::None, CheckStatus::Fail));
+            assert!(detail.contains("commands are refused"), "{detail}");
+            assert!(detail.contains("was not found"), "{detail}");
+        }
+        // The other Windows messages say how to turn it on.
+        let (_, _, _, fix) =
+            describe_active_shell_sandbox(&facts("windows", false, SandboxBackend::Auto));
+        let fix = fix.unwrap();
+        assert!(fix.contains("`sandbox.backend: mxc`"), "{fix}");
+        assert!(fix.contains("telemetry"), "{fix}");
     }
 
     #[test]

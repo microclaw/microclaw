@@ -18,6 +18,7 @@
   - `auto`: Docker only (preserves existing behavior)
   - `docker`: Docker only
   - `podman`: Podman only
+  - `mxc`: Microsoft MXC on Windows only. A separate opt-in, because official MXC builds send required telemetry; `auto` never picks it. Commands are refused when it cannot run, also with `require_runtime = false`. See [the configuration guide](../../site/docs/configuration.md#mxc-on-windows-backend-mxc).
 - Enable quickly: `microclaw setup --enable-sandbox`.
 - Verify readiness: `microclaw doctor sandbox`.
 - Security profile (`sandbox.security_profile`) controls capability posture:

@@ -133,7 +133,7 @@ web_enabled: true
 
 ### Optional: require a sandbox for shell commands
 
-Shell commands run in a sandbox by default (`sandbox.mode: "auto"`): the local OS sandbox (Seatbelt on macOS, bubblewrap or Landlock on Linux) when the machine has one, otherwise on the host with a warning at startup. Windows has no local OS sandbox; use Docker or WSL2.
+Shell commands run in a sandbox by default (`sandbox.mode: "auto"`): the local OS sandbox (Seatbelt on macOS, bubblewrap or Landlock on Linux) when the machine has one, otherwise on the host with a warning at startup. Windows has no local OS sandbox by default; use Docker or WSL2, or opt in to [MXC](./configuration#mxc-on-windows-backend-mxc).
 
 To require a sandbox for every command and refuse commands when none works:
 
@@ -147,7 +147,7 @@ This sets the following in `microclaw.config.yaml`:
 ```yaml
 sandbox:
   mode: "all"
-  backend: "auto" # auto|docker|podman|local
+  backend: "auto" # auto|docker|podman|local|mxc
   no_network: true
   require_runtime: true
 ```
@@ -169,6 +169,7 @@ Backend behavior:
 - `backend: "docker"` requires the Docker runtime.
 - `backend: "podman"` requires the Podman runtime.
 - `backend: "local"` uses the local OS sandbox, without containers.
+- `backend: "mxc"` uses Microsoft MXC on Windows; a separate opt-in that `auto` never picks.
 
 Quick verification for the Docker backend:
 

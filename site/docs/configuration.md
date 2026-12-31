@@ -333,7 +333,8 @@ English elsewhere; `en`, `zh` or `bilingual` fix it for every chat.
 Since 1.4 shell commands run in the sandbox by default (`mode: auto`). On
 macOS (Seatbelt) and Linux (bubblewrap, or Landlock) that needs nothing
 installed; on a machine without an OS sandbox (Windows outside WSL2) commands
-run on the host and startup, `doctor` and the Web console warn.
+run on the host and startup, `doctor` and the Web console warn. On Windows,
+[MXC](#mxc-on-windows-backend-mxc) is a separate opt-in; `auto` never uses it.
 
 The sandbox can be left per command or per chat:
 
@@ -353,7 +354,7 @@ To run `bash` tool calls in containers, set:
 ```yaml
 sandbox:
   mode: "all"
-  backend: "auto" # auto|docker|podman|local
+  backend: "auto" # auto|docker|podman|local|mxc
   security_profile: "hardened" # hardened|standard|privileged
   # cap_add: ["SETUID", "SETGID", "CHOWN"]
   image: "ubuntu:25.10"
@@ -375,6 +376,7 @@ Behavior:
   - `backend: "docker"`: Docker only
   - `backend: "podman"`: Podman only
   - `backend: "local"`: the local OS sandbox only
+  - `backend: "mxc"`: [MXC on Windows](#mxc-on-windows-backend-mxc) only; never chosen by `auto`, never falls back to the host
 - `sandbox.mode: "all"` + no sandbox available:
   - `require_runtime: true` (default): fail fast, with an error naming what is missing.
   - `require_runtime: false`: run on the host; logged at startup, and every command result ends with a note that it ran without a sandbox.
@@ -399,9 +401,9 @@ sandbox:
 | Linux | bubblewrap (`bwrap`, needs unprivileged user namespaces) | yes | network namespace |
 | Linux without working bwrap | Landlock (kernel 5.13+) | **no** (write confinement only) | TCP blocked on kernel 6.7+ |
 | macOS | Seatbelt (`/usr/bin/sandbox-exec`) | yes | denied, DNS included |
-| Windows | none | — | — |
+| Windows | none (MXC is a separate opt-in, see below) | — | — |
 
-On Windows there is no OS sandbox: use the Docker backend (Docker Desktop) or run MicroClaw inside WSL2, where the Linux row applies. The Server refuses to start with `sandbox.mode: all` on Windows when neither works, instead of running commands unconfined.
+On Windows `backend: local` has no OS sandbox: use the Docker backend (Docker Desktop), run MicroClaw inside WSL2, where the Linux row applies, or opt in to [MXC](#mxc-on-windows-backend-mxc). The Server refuses to start with `sandbox.mode: all` on Windows when none of these works, instead of running commands unconfined.
 
 What a sandboxed command can and cannot do:
 
@@ -417,6 +419,40 @@ To switch from the default `auto` to `mode: all` (always sandboxed, fail when no
 microclaw setup --enable-sandbox   # writes sandbox.mode: all, backend: auto, no_network: true, require_runtime: true
 microclaw doctor sandbox
 ```
+
+### MXC on Windows (`backend: mxc`)
+
+[MXC](https://github.com/microsoft/mxc) is Microsoft's open-source sandbox. It confines commands on native Windows without Docker, WSL2 or administrator rights. MicroClaw does not install it and never turns it on by itself.
+
+```yaml
+sandbox:
+  mode: "all"
+  backend: "mxc"
+  no_network: true
+```
+
+Before you turn it on:
+
+- **Telemetry.** Official MXC builds send required diagnostic data to Microsoft, and no setting turns that off ([what is sent](https://github.com/microsoft/mxc/blob/main/docs/telemetry.md)). That is why MXC is a separate choice: `mode: all`, `mode: auto`, `backend: auto` and `microclaw setup --enable-sandbox` do not start it.
+- **Windows version.** It needs Windows 11 build 26100.9278 (24H2), 26200.9278 (25H2), 26300.9550 or 28000.2804 (26H1), or later. On an older version commands are refused; use Docker or WSL2 there.
+- **Install.** Get `wxc-exec.exe` from the [MXC releases](https://github.com/microsoft/mxc/releases) (`mxc-release-binaries.zip`) or the npm package `@microsoft/mxc-sdk` (`bin\x64`). Set `MXC_BIN_DIR` to the folder that contains `x64\wxc-exec.exe`; `PATH` is not searched. Commands are refused if they could write to that folder, so keep it out of the working directory, `writable_roots`, the temp folder and the tool caches.
+- **No fallback.** When MXC is missing, Windows is too old, or a rule cannot be enforced, commands are refused with the reason. `mode: auto` and `require_runtime: false` do not change that.
+
+Then restart MicroClaw and run `microclaw doctor sandbox`.
+
+The rules are those of the local OS sandbox above, with the Windows locations added: `%LOCALAPPDATA%\npm-cache`, `pip` and `go-build` are writable, and `%APPDATA%\gcloud`, `GitHub CLI` and `gnupg`, the `Microsoft\Credentials` folders and `~\_netrc` are hidden. With `no_network: true` connections to this computer (`localhost`) are blocked too.
+
+Limits:
+
+- The working directory and `writable_roots` must be folders on a local drive, not a whole drive or a network share.
+- The command and its environment variables together must fit in about 24 KB.
+- Only listed paths are hidden. Other places that hold credentials, such as the Windows Credential Manager service, are not covered.
+- MicroClaw keeps a folder open while it runs when a hidden path lies deeper inside a writable folder, or when the working directory or a writable root lies inside another writable folder. That folder cannot be renamed or deleted until MicroClaw stops.
+- Commands are refused when the working directory or a writable root goes through a link inside a writable folder. Your own links elsewhere work.
+- In a hidden directory around the working directory (`~/.microclaw` by default) commands cannot open the other files and folders, but can see their names. A file added there while a command runs is hidden from the next command on.
+- ACP targets with `sandbox: true` do not use MXC; they are still refused on Windows.
+
+To turn it off, set `backend` back to `auto` and restart.
 
 Optional hardening files:
 - mount allowlist: `~/.microclaw/sandbox-mount-allowlist.txt`

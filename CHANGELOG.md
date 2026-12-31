@@ -4,6 +4,11 @@ All notable changes to this project should be recorded in this file.
 
 The format is loosely based on Keep a Changelog. Dates use UTC.
 
+## Unreleased
+
+### Added
+- **MXC sandbox for shell commands on Windows (`sandbox.backend: mxc`).** Commands get the rules of the macOS and Linux sandboxes (writable workspace, hidden credential paths, network off) without Docker or WSL2. It is a separate opt-in that `auto` never picks: you install [MXC](https://github.com/microsoft/mxc) yourself, and official builds send required telemetry to Microsoft. It needs a recent Windows 11 update; when MXC cannot run, commands are refused, never run on the host. See [MXC on Windows](site/docs/configuration.md#mxc-on-windows-backend-mxc).
+
 ## 1.8.7 - 2026-12-10
 
 A security patch for new `serde_json` advisories, with one contributed provider.

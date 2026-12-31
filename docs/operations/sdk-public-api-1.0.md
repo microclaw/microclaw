@@ -146,6 +146,7 @@ Feature: `standard`
   - variant `Bubblewrap`
   - variant `Landlock`
   - variant `Container`
+  - variant `Mxc`
   - `fn name(self) -> &'static str`
   - `fn is_sandboxed(self) -> bool`
   - implements: Clone, Copy, Debug, Display, Eq, Hash, PartialEq, StructuralPartialEq

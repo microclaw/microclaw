@@ -6,6 +6,7 @@ pub mod env_file;
 pub mod landlock;
 pub mod local_sandbox;
 pub mod media_client;
+pub mod mxc;
 pub mod path_guard;
 pub mod runtime;
 pub mod sandbox;

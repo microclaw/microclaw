@@ -502,6 +502,10 @@ fn looks_sandbox_blocked(error_text: &str) -> bool {
         "could not resolve host",
         "network is unreachable",
         "temporary failure in name resolution",
+        // PowerShell and cmd.exe.
+        "access is denied",
+        "access to the path",
+        "could not be resolved",
     ]
     .iter()
     .any(|marker| lower.contains(marker))

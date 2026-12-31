@@ -352,6 +352,7 @@ impl ProcessRegistry {
         for (k, v) in envs.iter().filter(|(k, _)| spec.env_allowed(k)) {
             cmd.env(k, v);
         }
+        spec.prepare(&mut cmd)?;
         // A foreground command gets no stdin, like the plain foreground path
         // (a command that reads it sees end-of-input instead of hanging).
         let stdin = if foreground {

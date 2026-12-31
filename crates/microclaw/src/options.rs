@@ -125,10 +125,12 @@ pub enum SandboxBackend {
     Landlock,
     /// A container runtime (Docker or Podman) selected in a configuration file.
     Container,
+    /// Microsoft MXC on Windows, selected in a configuration file (`sandbox.backend: mxc`).
+    Mxc,
 }
 
 impl SandboxBackend {
-    /// Lower-case name: `none`, `seatbelt`, `bubblewrap`, `landlock` or `container`.
+    /// Lower-case name: `none`, `seatbelt`, `bubblewrap`, `landlock`, `container` or `mxc`.
     pub fn name(self) -> &'static str {
         match self {
             Self::None => "none",
@@ -136,6 +138,7 @@ impl SandboxBackend {
             Self::Bubblewrap => "bubblewrap",
             Self::Landlock => "landlock",
             Self::Container => "container",
+            Self::Mxc => "mxc",
         }
     }
 
@@ -149,6 +152,7 @@ impl SandboxBackend {
             "seatbelt" => Self::Seatbelt,
             "bubblewrap" => Self::Bubblewrap,
             "landlock" => Self::Landlock,
+            "mxc" => Self::Mxc,
             _ => Self::None,
         }
     }

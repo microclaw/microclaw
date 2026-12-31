@@ -25,8 +25,8 @@ Removed along the way, so that work goes into these two products: MicroClaw Code
 - Drive external coding agents from chat (ACP sub-agents in their own git
   worktrees, with approvals, steering and merge). The first parts shipped in
   1.5 to 1.7; it is still the active plan in `docs/roadmap`.
-- Close the Windows gap: there is no OS sandbox for shell commands on Windows
-  yet.
+- Close the Windows gap: shell commands on Windows have an OS sandbox only with
+  the separate MXC opt-in (`sandbox.backend: mxc`).
 - Keep Server and SDK applications on one provider-neutral Agent Engine.
 
 ## Design constraints

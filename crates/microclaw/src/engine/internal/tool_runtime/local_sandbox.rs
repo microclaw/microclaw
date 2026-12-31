@@ -25,6 +25,9 @@
 //! the working directory at `~/.microclaw/working_dir`) stays hidden: only
 //! the path down to the workspace can be looked up, and the workspace itself
 //! is usable. The Landlock fallback cannot hide anything.
+//!
+//! On Windows the same policy can be enforced by MXC, a separate opt-in
+//! (`sandbox.backend: mxc`, see [`mxc`]); [`detect`] never returns it.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -32,6 +35,7 @@ use std::sync::OnceLock;
 use std::sync::Arc;
 
 use crate::engine::internal::tool_runtime::command_runner::{CommandSpec, EnvFilter};
+use crate::engine::internal::tool_runtime::mxc;
 
 /// The OS mechanism a [`LocalPolicy`] is enforced with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +45,8 @@ pub enum LocalSandboxKind {
     /// Linux fallback without bubblewrap: write confinement (and TCP
     /// blocking on newer kernels) through Landlock; cannot hide directories.
     Landlock,
+    /// Windows, only with `sandbox.backend: mxc`.
+    Mxc,
 }
 
 impl LocalSandboxKind {
@@ -49,6 +55,7 @@ impl LocalSandboxKind {
             Self::Bubblewrap => "bubblewrap",
             Self::Seatbelt => "seatbelt",
             Self::Landlock => "landlock",
+            Self::Mxc => "mxc",
         }
     }
 
@@ -85,6 +92,13 @@ const HIDDEN_HOME_DIRS: &[&str] = &[
     ".microclaw",
     // Retired MicroClaw Code home; still hidden to protect leftover installs.
     ".mccode",
+    // Windows.
+    "_netrc",
+    "AppData/Roaming/gcloud",
+    "AppData/Roaming/GitHub CLI",
+    "AppData/Roaming/gnupg",
+    "AppData/Roaming/Microsoft/Credentials",
+    "AppData/Local/Microsoft/Credentials",
 ];
 
 /// Home-relative tool caches commands may write (package downloads, build
@@ -101,6 +115,10 @@ const DEFAULT_WRITABLE_HOME_DIRS: &[&str] = &[
     ".m2",
     "go",
     "Library/Caches",
+    // Windows.
+    "AppData/Local/npm-cache",
+    "AppData/Local/pip",
+    "AppData/Local/go-build",
 ];
 
 /// Which mechanism is available on this machine, probed once. On Linux the
@@ -172,6 +190,9 @@ fn canonical(path: &Path) -> Option<PathBuf> {
 }
 
 fn home_dir() -> Option<PathBuf> {
+    if cfg!(windows) {
+        return std::env::home_dir();
+    }
     std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)
@@ -186,7 +207,7 @@ impl LocalPolicy {
         if cfg!(target_os = "macos") {
             writable_roots.push(PathBuf::from("/private/tmp"));
             writable_roots.push(PathBuf::from("/private/var/folders"));
-        } else {
+        } else if cfg!(unix) {
             writable_roots.push(PathBuf::from("/tmp"));
         }
         if let Some(home) = &home {
@@ -214,14 +235,14 @@ impl LocalPolicy {
     /// Canonical workspace and existing writable roots, deduplicated; hidden
     /// paths that exist. A hidden path may contain the workspace: the
     /// mechanisms hide it and then expose the workspace again.
-    fn resolved(&self) -> (PathBuf, Vec<PathBuf>, Vec<PathBuf>) {
+    pub(super) fn resolved(&self) -> (PathBuf, Vec<PathBuf>, Vec<PathBuf>) {
         let workspace = canonical(&self.workspace).unwrap_or_else(|| self.workspace.clone());
         let mut writable: Vec<PathBuf> = Vec::new();
         for root in &self.writable_roots {
             let Some(root) = canonical(root) else {
                 continue;
             };
-            if root == Path::new("/")
+            if root.parent().is_none()
                 || writable.iter().any(|w| root.starts_with(w))
                 || root.starts_with(&workspace)
             {
@@ -246,6 +267,7 @@ pub fn wrap(
         LocalSandboxKind::Bubblewrap => bubblewrap(policy, spec, cwd),
         LocalSandboxKind::Seatbelt => seatbelt(policy, spec),
         LocalSandboxKind::Landlock => landlock(policy, spec),
+        LocalSandboxKind::Mxc => mxc::wrap(policy, spec, cwd),
     };
     wrapped.env_filter = Some(Arc::new(EnvFilter::new(&policy.env_allowlist)));
     wrapped
@@ -269,6 +291,7 @@ fn landlock(policy: &LocalPolicy, spec: &CommandSpec) -> CommandSpec {
             program: spec.program.clone(),
             args: spec.args.clone(),
             landlock: Some(Arc::new(rules)),
+            mxc: None,
             env_filter: None,
         },
         // Never run unconfined when the sandbox was requested.
@@ -281,6 +304,7 @@ fn landlock(policy: &LocalPolicy, spec: &CommandSpec) -> CommandSpec {
                 ),
             ],
             landlock: None,
+            mxc: None,
             env_filter: None,
         },
     }
@@ -329,6 +353,7 @@ fn bubblewrap(policy: &LocalPolicy, spec: &CommandSpec, cwd: &Path) -> CommandSp
         program: "bwrap".into(),
         args,
         landlock: None,
+        mxc: None,
         env_filter: None,
     }
 }
@@ -436,6 +461,7 @@ fn seatbelt(policy: &LocalPolicy, spec: &CommandSpec) -> CommandSpec {
         program: SEATBELT.into(),
         args,
         landlock: None,
+        mxc: None,
         env_filter: None,
     }
 }
