@@ -114,7 +114,8 @@ impl ShellSandbox {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum SandboxBackend {
-    /// No sandbox: commands run on the host.
+    /// No sandbox: commands run on the host, or are refused when the configured sandbox
+    /// cannot run and the host is not allowed.
     None,
     /// macOS Seatbelt (`sandbox-exec`).
     Seatbelt,

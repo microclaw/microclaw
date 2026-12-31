@@ -742,8 +742,9 @@ impl SandboxRouter {
         self.config.mode
     }
 
-    /// Whether commands actually run confined: the mode is not `off` and a
-    /// sandbox backend can run here.
+    /// Whether commands go through a sandbox instead of the host: the mode is
+    /// not `off` and a sandbox backend can run here. Also true for `mxc` when
+    /// it cannot run: it refuses the commands.
     pub fn is_active(&self) -> bool {
         self.config.mode != SandboxMode::Off && self.backend.is_real()
     }
@@ -757,8 +758,11 @@ impl SandboxRouter {
         self.backend.backend_name()
     }
 
+    /// Whether the sandbox backend can run commands here.
     pub fn runtime_available(&self) -> bool {
         self.backend.is_real()
+            && (self.config.backend != SandboxBackend::Mxc
+                || runtime_available_for_backend(SandboxBackend::Mxc))
     }
 
     pub async fn exec(

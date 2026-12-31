@@ -27,6 +27,12 @@ use crate::engine::internal::tool_runtime::command_runner::CommandSpec;
 use crate::engine::internal::tool_runtime::local_sandbox::LocalPolicy;
 
 const WXC_EXEC: &str = "wxc-exec.exe";
+/// The folder of [`WXC_EXEC`] below `MXC_BIN_DIR`.
+const ARCH_DIR: &str = if cfg!(target_arch = "aarch64") {
+    "arm64"
+} else {
+    "x64"
+};
 const BIN_DIR_ENV: &str = "MXC_BIN_DIR";
 /// `wxc-exec --config-env` reads its request from this variable, so the
 /// command's environment is on no command line and in no file.
@@ -51,10 +57,12 @@ pub fn status() -> Result<&'static Path, &'static str> {
             if !cfg!(windows) {
                 return Err("MXC runs on Windows only".into());
             }
-            let exe = find_wxc_exec(std::env::var_os(BIN_DIR_ENV).as_deref()).ok_or(
-                "wxc-exec.exe was not found: install MXC, then set MXC_BIN_DIR to the folder \
-                 that contains x64\\wxc-exec.exe",
-            )?;
+            let exe = find_wxc_exec(std::env::var_os(BIN_DIR_ENV).as_deref()).ok_or_else(|| {
+                format!(
+                    "wxc-exec.exe was not found: install MXC, then set MXC_BIN_DIR to the folder \
+                     that contains {ARCH_DIR}\\{WXC_EXEC}"
+                )
+            })?;
             check_probe(&probe(&exe)?)?;
             Ok(exe)
         })
@@ -67,12 +75,7 @@ pub fn status() -> Result<&'static Path, &'static str> {
 /// `PATH` is not searched: commands can write to folders that are often on it
 /// (`~/.cargo/bin`), and could leave a program there for the next start.
 fn find_wxc_exec(bin_dir: Option<&OsStr>) -> Option<PathBuf> {
-    let arch = if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "x64"
-    };
-    let exe = Path::new(bin_dir?).join(arch).join(WXC_EXEC);
+    let exe = Path::new(bin_dir?).join(ARCH_DIR).join(WXC_EXEC);
     if !exe.is_absolute() || !exe.is_file() {
         return None;
     }
@@ -334,6 +337,8 @@ fn goes_through_link_in(path: &Path, folders: &[PathBuf]) -> bool {
     };
     // Links can form a loop.
     for _ in 0..40 {
+        // Without a trailing separator, which would follow the link on Unix.
+        path = path.components().collect();
         let ancestors: Vec<&Path> = path.ancestors().collect();
         let link = ancestors
             .into_iter()
@@ -513,6 +518,19 @@ mod tests {
         assert!(check_probe("not json").is_err());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_probe_that_exits_with_an_error_is_not_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let answer = r#"{"tier": "base-container"}"#;
+        for (code, accepted) in [(0, true), (3, false)] {
+            let exe = dir.path().join(format!("probe{code}.cmd"));
+            std::fs::write(&exe, format!("@echo {answer}\r\n@exit /b {code}\r\n")).unwrap();
+            let result = probe(&exe).and_then(|stdout| check_probe(&stdout));
+            assert_eq!(result.is_ok(), accepted, "{code}: {result:?}");
+        }
+    }
+
     #[test]
     fn wxc_exec_is_found_in_an_absolute_mxc_bin_dir_only() {
         let dir = tempfile::tempdir().unwrap();
@@ -678,6 +696,7 @@ mod tests {
             };
             let router = SandboxRouter::new(config, dir.path(), vec![]);
             assert!(router.is_active());
+            assert!(!router.runtime_available());
             let error = try_run(&router, dir.path(), "echo hi > ran.txt")
                 .await
                 .unwrap_err()
@@ -698,11 +717,29 @@ mod tests {
         assert!(!dir.path().join("ran.txt").exists());
     }
 
+    /// Whether the tests with real commands can run. Without MXC, or on a
+    /// Windows that is too old for it, they are skipped; any other reason why
+    /// MXC does not work here is a failure.
+    fn mxc_works() -> bool {
+        if !cfg!(windows) || std::env::var_os(BIN_DIR_ENV).is_none() {
+            eprintln!("MXC_BIN_DIR is not set, or this is not Windows; skipping");
+            return false;
+        }
+        match status() {
+            Ok(_) => true,
+            // The probe worked and named a tier that older versions have.
+            Err(reason) if reason.contains("MXC tier: \"appcontainer-") => {
+                eprintln!("{reason}; skipping");
+                false
+            }
+            Err(reason) => panic!("MXC_BIN_DIR is set but {reason}"),
+        }
+    }
+
     /// The router for `ws` as the configuration builds it, or `None` where
-    /// MXC cannot run.
+    /// the tests with real commands are skipped.
     fn mxc_router(ws: &Path, no_network: bool) -> Option<SandboxRouter> {
-        if let Err(reason) = status() {
-            eprintln!("{reason}; skipping");
+        if !mxc_works() {
             return None;
         }
         let config = SandboxConfig {
@@ -732,10 +769,11 @@ mod tests {
 
         // The workspace is in the temp directory, which commands can write.
         let remove = format!(
-            "Set-Location ..; Remove-Item -Recurse -Force '{}'",
+            "'started'; Set-Location ..; Remove-Item -Recurse -Force '{}'",
             dir.path().display()
         );
-        run(&router, dir.path(), &remove).await;
+        let out = run(&router, dir.path(), &remove).await;
+        assert_eq!(out.stdout.trim(), "started", "{}", out.stderr);
         assert!(dir.path().is_dir());
         release(dir.path());
     }
@@ -744,8 +782,7 @@ mod tests {
     /// unreadable, also after a folder above them is renamed.
     #[tokio::test]
     async fn mxc_protects_files_outside_the_workspace_and_hidden_ones() {
-        if let Err(reason) = status() {
-            eprintln!("{reason}; skipping");
+        if !mxc_works() {
             return;
         }
         // Not in the temp directory: commands may write there.
@@ -776,8 +813,14 @@ mod tests {
             async move { cmd.output().await.unwrap() }
         };
 
-        let written = run(format!("Set-Content '{}' changed", outside.display())).await;
+        // Each command first prints `started`: it ran, and was then stopped.
+        let written = run(format!(
+            "'started'; Set-Content '{}' changed",
+            outside.display()
+        ))
+        .await;
         assert!(!written.status.success());
+        assert_eq!(String::from_utf8_lossy(&written.stdout).trim(), "started");
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "dummy-value");
         // The workspace is usable although the directory around it is hidden.
         assert!(run("Set-Content new.txt x".into()).await.status.success());
@@ -788,9 +831,9 @@ mod tests {
             "Get-Content inner\\hidden.txt".into(),
             "Rename-Item inner moved; Get-Content moved\\hidden.txt".into(),
         ] {
-            let out = run(command.clone()).await;
+            let out = run(format!("'started'; {command}")).await;
             let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-            assert!(!stdout.contains("dummy-value"), "{command}: {stdout}");
+            assert_eq!(stdout.trim(), "started", "{command}");
         }
         assert!(nested.exists());
         release(&ws.join("inner"));

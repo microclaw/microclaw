@@ -60,7 +60,7 @@ commands under the operating system's sandbox:
 | macOS | Seatbelt (`sandbox-exec`) | |
 | Linux | bubblewrap (`bwrap`) | probed by running it once |
 | Linux without bubblewrap | Landlock | confines writes; cannot hide directories from reads |
-| Windows | none | a configuration file can select MXC (`sandbox.backend: mxc`) |
+| Windows | none | a configuration file can select MXC (`sandbox.backend: mxc`); when it cannot run, commands are refused and `sandbox_backend()` reports `None` |
 
 Sandboxed commands may read the machine except credential directories
 (`~/.ssh`, `~/.aws`, `~/.microclaw`, …) and write only the working directory,

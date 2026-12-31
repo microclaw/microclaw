@@ -253,6 +253,7 @@ impl BashTool {
 
         // A detachable foreground run combines stderr into stdout.
         let error_text = if stderr.is_empty() { &stdout } else { &stderr };
+        let sandbox = self.router_for(host).filter(|router| router.is_active());
         if exit_code == 127
             && error_text
                 .to_ascii_lowercase()
@@ -263,10 +264,8 @@ impl BashTool {
             }
             result_text.push_str(command_not_found_hint(self.router_for(host)));
         } else if exit_code != 0
-            && self
-                .router_for(host)
-                .is_some_and(|router| router.is_active())
-            && looks_sandbox_blocked(error_text)
+            && sandbox
+                .is_some_and(|router| looks_sandbox_blocked(error_text, router.backend_name()))
         {
             if !result_text.ends_with('\n') {
                 result_text.push('\n');
@@ -493,8 +492,18 @@ async fn rtk_rewrite(binary_path: &str, command: &str) -> Option<String> {
 /// Appended when a sandboxed command failed in a way the sandbox causes.
 const SANDBOX_BLOCKED_HINT: &str = "[microclaw] This command ran in the sandbox, which may have blocked it (writes outside the workspace and network access are confined). If it must run outside the sandbox, call bash again with \"sandbox\": false; the user approves that.";
 
-fn looks_sandbox_blocked(error_text: &str) -> bool {
+fn looks_sandbox_blocked(error_text: &str, backend: &str) -> bool {
     let lower = error_text.to_ascii_lowercase();
+    // PowerShell and cmd.exe.
+    let mxc_markers: &[&str] = if backend == "mxc" {
+        &[
+            "access is denied",
+            "access to the path",
+            "the remote name could not be resolved",
+        ]
+    } else {
+        &[]
+    };
     [
         "operation not permitted",
         "read-only file system",
@@ -502,12 +511,9 @@ fn looks_sandbox_blocked(error_text: &str) -> bool {
         "could not resolve host",
         "network is unreachable",
         "temporary failure in name resolution",
-        // PowerShell and cmd.exe.
-        "access is denied",
-        "access to the path",
-        "could not be resolved",
     ]
     .iter()
+    .chain(mxc_markers)
     .any(|marker| lower.contains(marker))
 }
 
@@ -928,6 +934,43 @@ mod tests {
             .await;
         assert!(!ran.is_error, "{}", ran.content);
         assert!(ran.content.contains("hi"));
+    }
+
+    #[test]
+    fn windows_errors_get_the_sandbox_hint_with_mxc_only() {
+        use crate::engine::internal::tool_runtime::sandbox::{
+            SandboxBackend, SandboxConfig, SandboxExecResult, SandboxMode,
+        };
+        let blocked = [
+            "Access is denied.",
+            "Set-Content : Access to the path 'C:\\x.txt' is denied.",
+            "Invoke-WebRequest : The remote name could not be resolved: 'example.com'",
+        ];
+        let unrelated = "error: the dependency `left-pad` could not be resolved";
+        let config = SandboxConfig {
+            mode: SandboxMode::All,
+            backend: SandboxBackend::Mxc,
+            ..Default::default()
+        };
+        let router = Arc::new(SandboxRouter::new(config, Path::new("."), Vec::new()));
+        let tool = BashTool::new(".").with_sandbox_router(router);
+        let hinted = |stderr: &str| {
+            let output = SandboxExecResult {
+                stdout: String::new(),
+                stderr: stderr.into(),
+                exit_code: 1,
+            };
+            let result = tool.finish_output(output, &[], false);
+            result.content.contains(SANDBOX_BLOCKED_HINT)
+        };
+        for error in blocked {
+            assert!(hinted(error), "{error}");
+            for backend in ["seatbelt", "bubblewrap", "landlock", "docker", "podman"] {
+                assert!(!looks_sandbox_blocked(error, backend), "{backend}: {error}");
+            }
+        }
+        assert!(!hinted(unrelated));
+        assert!(looks_sandbox_blocked("Permission denied", "bubblewrap"));
     }
 
     #[tokio::test]

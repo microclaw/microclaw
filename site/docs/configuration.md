@@ -85,7 +85,7 @@ A config that still has a removed channel section (`feishu`, `weixin`, `irc`, `d
 | `user_message_language` | `auto` | Language of approval prompts, alerts and other notices: `auto` (Chinese in a chat whose people write Chinese, English elsewhere), `en`, `zh`, `bilingual` |
 | `sandbox.mode` | `auto` | Bash execution mode: `auto` uses the local OS sandbox when this machine has one, else runs on the host with a startup warning; `all` always sandboxes (container or local OS sandbox); `off` runs on the host |
 | `sandbox.unsandboxed_requests` | `approval` | What happens when the model asks to run one command outside the sandbox (bash `sandbox: false`): `approval` (a person approves each), `allow`, `deny` |
-| `sandbox.backend` | `auto` | Sandbox backend: `auto` (Docker when it runs, else the local OS sandbox), `docker`, `podman`, `local` (bubblewrap/Landlock on Linux, Seatbelt on macOS; see [Sandbox](#sandbox)) |
+| `sandbox.backend` | `auto` | Sandbox backend: `auto` (Docker when it runs, else the local OS sandbox), `docker`, `podman`, `local` (bubblewrap/Landlock on Linux, Seatbelt on macOS; see [Sandbox](#sandbox)), `mxc` (Windows only, a separate opt-in that `auto` never picks; see [MXC on Windows](#mxc-on-windows-backend-mxc)) |
 | `sandbox.writable_roots` | `[]` | Local OS sandbox: extra directories commands may write, besides the working directory, the temp directory and common tool caches |
 | `sandbox.credential_env_allowlist` | `[]` | Exact names of credential-like environment variables that sandboxed commands still receive (both backends) |
 | `sandbox.image` | `ubuntu:25.10` | Base image used for sandbox containers |
@@ -93,7 +93,7 @@ A config that still has a removed channel section (`feishu`, `weixin`, `irc`, `d
 | `sandbox.security_profile` | `hardened` | Sandbox privilege profile: `hardened` (`--cap-drop ALL --security-opt no-new-privileges`), `standard` (default container caps), `privileged` (`--privileged`) |
 | `sandbox.cap_add` | `[]` | Optional extra Linux capabilities added with `--cap-add` (applies to `hardened` and `standard`) |
 | `sandbox.no_network` | `true` | If true, sandboxed commands have no network: containers run with `--network=none`; the local sandbox unshares the network (bubblewrap), denies it and DNS (Seatbelt) or blocks TCP (Landlock, newer kernels) |
-| `sandbox.require_runtime` | `true` | If true and no sandbox can run while `sandbox.mode=all`, commands fail fast instead of running on the host; with `false` they run on the host, a warning is logged at startup and each result carries a notice |
+| `sandbox.require_runtime` | `true` | If true and no sandbox can run while `sandbox.mode=all`, commands fail fast instead of running on the host; with `false` they run on the host, a warning is logged at startup and each result carries a notice. With `sandbox.backend=mxc`, commands are refused in that case whatever this says |
 | `sandbox.mount_allowlist_path` | unset | Optional external mount allowlist file (one allowed root path per line) |
 | `max_tokens` | `8192` | Max tokens per LLM response |
 | `max_tool_iterations` | `0` | Most model calls in one turn; `0` = no limit (the watchdog, `alerts.*`, reports runaway loops and token burn instead) |
@@ -379,7 +379,7 @@ Behavior:
   - `backend: "mxc"`: [MXC on Windows](#mxc-on-windows-backend-mxc) only; never chosen by `auto`, never falls back to the host
 - `sandbox.mode: "all"` + no sandbox available:
   - `require_runtime: true` (default): fail fast, with an error naming what is missing.
-  - `require_runtime: false`: run on the host; logged at startup, and every command result ends with a note that it ran without a sandbox.
+  - `require_runtime: false`: run on the host; logged at startup, and every command result ends with a note that it ran without a sandbox. With `backend: "mxc"` commands are refused here too.
 - Credential-like variables (`*API_KEY*`, `*_KEY`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*CREDENTIAL*`, …) from tool and skill dotenv files are withheld unless named in `credential_env_allowlist`.
 
 ### Local OS sandbox (`backend: local`)
@@ -435,18 +435,18 @@ Before you turn it on:
 
 - **Telemetry.** Official MXC builds send required diagnostic data to Microsoft, and no setting turns that off ([what is sent](https://github.com/microsoft/mxc/blob/main/docs/telemetry.md)). That is why MXC is a separate choice: `mode: all`, `mode: auto`, `backend: auto` and `microclaw setup --enable-sandbox` do not start it.
 - **Windows version.** It needs Windows 11 build 26100.9278 (24H2), 26200.9278 (25H2), 26300.9550 or 28000.2804 (26H1), or later. On an older version commands are refused; use Docker or WSL2 there.
-- **Install.** Get `wxc-exec.exe` from the [MXC releases](https://github.com/microsoft/mxc/releases) (`mxc-release-binaries.zip`) or the npm package `@microsoft/mxc-sdk` (`bin\x64`). Set `MXC_BIN_DIR` to the folder that contains `x64\wxc-exec.exe`; `PATH` is not searched. Commands are refused if they could write to that folder, so keep it out of the working directory, `writable_roots`, the temp folder and the tool caches.
+- **Install.** Get `wxc-exec.exe` from the [MXC releases](https://github.com/microsoft/mxc/releases) (`mxc-release-binaries.zip`) or the npm package `@microsoft/mxc-sdk` (its `bin` folder). Set `MXC_BIN_DIR` to the folder that contains `x64\wxc-exec.exe`, or `arm64\wxc-exec.exe` for a native Arm build of MicroClaw; `PATH` is not searched. Commands are refused if they could write to that folder, so keep it out of the working directory, `writable_roots`, the temp folder and the tool caches.
 - **No fallback.** When MXC is missing, Windows is too old, or a rule cannot be enforced, commands are refused with the reason. `mode: auto` and `require_runtime: false` do not change that.
 
 Then restart MicroClaw and run `microclaw doctor sandbox`.
 
-The rules are those of the local OS sandbox above, with the Windows locations added: `%LOCALAPPDATA%\npm-cache`, `pip` and `go-build` are writable, and `%APPDATA%\gcloud`, `GitHub CLI` and `gnupg`, the `Microsoft\Credentials` folders and `~\_netrc` are hidden. With `no_network: true` connections to this computer (`localhost`) are blocked too.
+The rules are those of the local OS sandbox above, with the Windows locations added: in `~\AppData\Local`, `npm-cache`, `pip` and `go-build` are writable; in `~\AppData\Roaming`, `gcloud`, `GitHub CLI` and `gnupg` are hidden, and so are `Microsoft\Credentials` in both folders and `~\_netrc`. With `no_network: true` connections to this computer (`localhost`) are blocked too.
 
 Limits:
 
 - The working directory and `writable_roots` must be folders on a local drive, not a whole drive or a network share.
 - The command and its environment variables together must fit in about 24 KB.
-- Only listed paths are hidden. Other places that hold credentials, such as the Windows Credential Manager service, are not covered.
+- Only listed paths are hidden, and `AppData` is expected in your home folder: if Windows keeps it elsewhere, the paths in it are not covered. Other places that hold credentials, such as the Windows Credential Manager service, are not covered.
 - MicroClaw keeps a folder open while it runs when a hidden path lies deeper inside a writable folder, or when the working directory or a writable root lies inside another writable folder. That folder cannot be renamed or deleted until MicroClaw stops.
 - Commands are refused when the working directory or a writable root goes through a link inside a writable folder. Your own links elsewhere work.
 - In a hidden directory around the working directory (`~/.microclaw` by default) commands cannot open the other files and folders, but can see their names. A file added there while a command runs is hidden from the next command on.

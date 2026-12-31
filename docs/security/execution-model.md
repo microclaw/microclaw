@@ -28,7 +28,7 @@
 - Optional capability overrides via `sandbox.cap_add` for `hardened` / `standard`.
 - If sandbox is enabled but runtime is unavailable:
   - `require_runtime = true`: fail closed.
-  - `require_runtime = false`: warn and fall back to host execution.
+  - `require_runtime = false`: warn and fall back to host execution (never with `mxc`, which refuses the command).
 
 ## Tool execution policy tags
 

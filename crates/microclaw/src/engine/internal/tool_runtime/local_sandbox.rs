@@ -92,7 +92,10 @@ const HIDDEN_HOME_DIRS: &[&str] = &[
     ".microclaw",
     // Retired MicroClaw Code home; still hidden to protect leftover installs.
     ".mccode",
-    // Windows.
+];
+
+/// The same for the places Windows programs use; applied on Windows only.
+const WINDOWS_HIDDEN_HOME_DIRS: &[&str] = &[
     "_netrc",
     "AppData/Roaming/gcloud",
     "AppData/Roaming/GitHub CLI",
@@ -115,7 +118,10 @@ const DEFAULT_WRITABLE_HOME_DIRS: &[&str] = &[
     ".m2",
     "go",
     "Library/Caches",
-    // Windows.
+];
+
+/// The same for Windows; applied on Windows only.
+const WINDOWS_WRITABLE_HOME_DIRS: &[&str] = &[
     "AppData/Local/npm-cache",
     "AppData/Local/pip",
     "AppData/Local/go-build",
@@ -210,13 +216,16 @@ impl LocalPolicy {
         } else if cfg!(unix) {
             writable_roots.push(PathBuf::from("/tmp"));
         }
+        let mut hidden = Vec::new();
         if let Some(home) = &home {
             writable_roots.extend(DEFAULT_WRITABLE_HOME_DIRS.iter().map(|d| home.join(d)));
+            hidden.extend(HIDDEN_HOME_DIRS.iter().map(|d| home.join(d)));
+            if cfg!(windows) {
+                writable_roots.extend(WINDOWS_WRITABLE_HOME_DIRS.iter().map(|d| home.join(d)));
+                hidden.extend(WINDOWS_HIDDEN_HOME_DIRS.iter().map(|d| home.join(d)));
+            }
         }
         writable_roots.extend(extra_writable.iter().cloned());
-        let hidden = home
-            .map(|home| HIDDEN_HOME_DIRS.iter().map(|d| home.join(d)).collect())
-            .unwrap_or_default();
         Self {
             workspace: workspace.to_path_buf(),
             writable_roots,
@@ -588,6 +597,32 @@ mod tests {
         }
         // The cargo cache stays writable; only its credentials are hidden.
         assert!(p.writable_roots.contains(&home.join(".cargo")));
+    }
+
+    #[test]
+    fn windows_locations_are_in_the_policy_on_windows_only() {
+        let Some(home) = home_dir() else {
+            return;
+        };
+        let p = LocalPolicy::for_workspace(Path::new("/nonexistent-ws"), &[], false);
+        for rel in [
+            "_netrc",
+            "AppData/Roaming/gcloud",
+            "AppData/Roaming/GitHub CLI",
+            "AppData/Roaming/gnupg",
+            "AppData/Roaming/Microsoft/Credentials",
+            "AppData/Local/Microsoft/Credentials",
+        ] {
+            assert_eq!(p.hidden.contains(&home.join(rel)), cfg!(windows), "{rel}");
+        }
+        for rel in [
+            "AppData/Local/npm-cache",
+            "AppData/Local/pip",
+            "AppData/Local/go-build",
+        ] {
+            let writable = p.writable_roots.contains(&home.join(rel));
+            assert_eq!(writable, cfg!(windows), "{rel}");
+        }
     }
 
     #[test]
