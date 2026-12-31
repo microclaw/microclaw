@@ -18,6 +18,13 @@ pub struct ProviderPreset {
 // this order verbatim.
 pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
     ProviderPreset {
+        id: "aiapi-network",
+        label: "AI API (aiapi.network)",
+        protocol: ProviderProtocol::OpenAiCompat,
+        default_base_url: "https://api.aiapi.network/v1",
+        models: &["deepseek-v4.1-flash", "glm-5.3-flash", "gpt-6.1-terra"],
+    },
+    ProviderPreset {
         id: "aimlapi",
         label: "AI/ML API",
         protocol: ProviderProtocol::OpenAiCompat,
