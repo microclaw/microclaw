@@ -35,6 +35,7 @@ const KEY_ENV: &[(&str, &[&str])] = &[
     ("qianfan", &["QIANFAN_API_KEY"]),
     ("venice", &["VENICE_API_KEY"]),
     ("aimlapi", &["AIMLAPI_API_KEY"]),
+    ("aiapi-network", &["AIAPI_NETWORK_API_KEY"]),
 ];
 
 /// Providers shown first in the list, in this order.
@@ -347,6 +348,28 @@ mod tests {
         let found = ready_providers(&env, false);
         let ids: Vec<&str> = found.iter().map(|f| f.provider.as_str()).collect();
         assert_eq!(ids, vec!["openai", "aimlapi"]);
+    }
+
+    #[test]
+    fn aiapi_network_key_is_detected_after_other_providers() {
+        let env = |name: &str| match name {
+            "AIAPI_NETWORK_API_KEY" => Some("aiapi-test".to_string()),
+            _ => None,
+        };
+        let found = ready_providers(&env, false);
+        let ids: Vec<&str> = found.iter().map(|f| f.provider.as_str()).collect();
+        assert_eq!(ids, vec!["aiapi-network"]);
+        assert_eq!(found[0].source, "AIAPI_NETWORK_API_KEY");
+
+        // A key for another provider keeps its place in front.
+        let env = |name: &str| match name {
+            "AIAPI_NETWORK_API_KEY" => Some("aiapi-test".to_string()),
+            "OPENAI_API_KEY" => Some("sk-test".to_string()),
+            _ => None,
+        };
+        let found = ready_providers(&env, false);
+        let ids: Vec<&str> = found.iter().map(|f| f.provider.as_str()).collect();
+        assert_eq!(ids, vec!["openai", "aiapi-network"]);
     }
 
     #[test]
