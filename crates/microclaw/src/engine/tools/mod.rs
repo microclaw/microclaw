@@ -1189,9 +1189,10 @@ impl ToolRegistry {
                 .with_error_type("egress_policy_blocked");
             }
         }
-        if let Err(msg) =
-            validate_execution_policy(name, self.sandbox_mode, self.sandbox_runtime_available)
-        {
+        // An OS sandbox that is selected but cannot run (MXC) refuses commands
+        // itself; it is not a fallback to the host.
+        let sandboxed = self.sandbox_runtime_available || self.sandbox_backend.is_some();
+        if let Err(msg) = validate_execution_policy(name, self.sandbox_mode, sandboxed) {
             return ToolResult::error(msg).with_error_type("execution_policy_blocked");
         }
         let mut input = input;

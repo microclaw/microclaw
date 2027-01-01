@@ -185,7 +185,7 @@ async fn handle_sandbox_command(
     arg: &str,
     sender_id: Option<&str>,
 ) -> String {
-    use crate::engine::internal::tool_runtime::sandbox::SandboxMode;
+    use crate::engine::internal::tool_runtime::sandbox::{SandboxBackend, SandboxMode};
     let key = crate::engine::tools::bash::chat_sandbox_key(chat_id);
     match arg {
         "" => {
@@ -200,6 +200,7 @@ async fn handle_sandbox_command(
             let os_sandbox = crate::engine::internal::tool_runtime::local_sandbox::detect();
             let configured = match state.config.sandbox.mode {
                 SandboxMode::Off => "off".to_string(),
+                _ if state.config.sandbox.backend == SandboxBackend::Mxc => "mxc".to_string(),
                 SandboxMode::All => "all".to_string(),
                 SandboxMode::Auto => match os_sandbox {
                     Some(kind) => format!("auto ({})", kind.name()),

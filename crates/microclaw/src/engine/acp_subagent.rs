@@ -656,6 +656,7 @@ fn sandboxed_agent_command(
         program: command.to_string(),
         args: args.to_vec(),
         landlock: None,
+        mxc: None,
         env_filter: None,
     };
     Ok(build_command(

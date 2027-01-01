@@ -4,7 +4,7 @@
 
 This is the complete list of public items of the `microclaw` library with the features `full` and `test-support`: the surface that 1.0 commits to under semantic versioning. Items reachable only with `server-internals` or `cli` are not part of it.
 
-**674 public items**: 104 types, traits, functions and constants, plus their public fields, variants and methods.
+**675 public items**: 104 types, traits, functions and constants, plus their public fields, variants and methods.
 
 Every item is available at the crate root (`microclaw::Name`) unless its section names a module. The *Feature* line gives the smallest feature that provides the section. Trait implementations are listed by name; derived and hand-written ones are both part of the API. Signatures are abbreviated: paths are shortened to their last segment and `where` clauses are omitted (see docs.rs for the exact declarations).
 
@@ -146,6 +146,7 @@ Feature: `standard`
   - variant `Bubblewrap`
   - variant `Landlock`
   - variant `Container`
+  - variant `Mxc`
   - `fn name(self) -> &'static str`
   - `fn is_sandboxed(self) -> bool`
   - implements: Clone, Copy, Debug, Display, Eq, Hash, PartialEq, StructuralPartialEq

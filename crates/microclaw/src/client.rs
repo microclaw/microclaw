@@ -210,8 +210,9 @@ impl MicroClaw {
     }
 
     /// The mechanism that confines the agent's shell commands right now.
-    /// [`SandboxBackend::None`] means commands run on the host: no sandbox was requested, or
-    /// the fallback was allowed and no sandbox is available.
+    /// [`SandboxBackend::None`] means that nothing confines them: no sandbox was requested, or
+    /// none is available. Commands then run on the host, or are refused when the configuration
+    /// does not allow that.
     pub fn sandbox_backend(&self) -> Result<SandboxBackend, Error> {
         use crate::engine::config::SandboxBackend as Configured;
         use crate::engine::tool_runtime::sandbox::SandboxMode;
@@ -219,6 +220,8 @@ impl MicroClaw {
         let (mode, local, runtime_available) = engine.sandbox_state();
         Ok(match (mode, local) {
             (SandboxMode::Off, _) => SandboxBackend::None,
+            // MXC is configured but cannot run: commands are refused.
+            (_, Some(_)) if !runtime_available => SandboxBackend::None,
             (SandboxMode::All | SandboxMode::Auto, Some(name)) => {
                 SandboxBackend::from_local_name(name)
             }

@@ -402,14 +402,18 @@ pub(super) async fn api_config_self_check(
         });
     } else if !sandbox_runtime_available {
         let auto = state.app_state.config.sandbox.mode == crate::config::SandboxMode::Auto;
+        let mxc = backend == crate::config::SandboxBackend::Mxc;
         warnings.push(ConfigWarning {
             code: "sandbox_runtime_unavailable",
-            severity: if !auto && state.app_state.config.sandbox.require_runtime {
+            severity: if mxc || !auto && state.app_state.config.sandbox.require_runtime {
                 "high"
             } else {
                 "medium"
             },
-            message: if auto {
+            message: if mxc {
+                "Sandbox backend is mxc but MXC cannot run here; shell commands are refused. `microclaw doctor sandbox` says why."
+                    .to_string()
+            } else if auto {
                 "Sandbox mode is auto but no sandbox backend (bubblewrap, Seatbelt, Docker) is available here; shell commands run on the host."
                     .to_string()
             } else {
